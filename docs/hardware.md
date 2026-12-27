@@ -7,7 +7,8 @@ Addresses are physical. "Measured" means seen on a camera, "traced" means read f
 - Sony CXD90014, 4x Cortex-A5. RAM starts at 0x80000000, GIC at 0xf8001000, L2 cache controller (PL310) at 0xf8002000.
 - Sony runs Linux 3.0.27 on it with a real-time system ("LIRO") inside. The camera program is `av-cam.bin`, position-independent Thumb-2.
 - After a normal start Sony's Linux uses 0x80000000-0x8fffffff and 0x9c000000-0xbfffffff. The camera program owns 0x82d90000-0x84141000 and 0x8e680000-0x90000000. 0x90f00000-0x912fffff was unused.
-- A normal start gives every core a 500 ms watchdog (0xf8000620). It must be stopped before the switch.
+- A normal start turns on two kinds of watchdog, 500 ms each (`wdt.c` in Sony's kernel). Every core has its own (0xf8000620). A second one watches the whole camera (0xf2402000), and only core 0 feeds it, from its timer tick. All must be fed or stopped during the switch.
+- Sony's kernel log at 0x834e0000 (128 KB) survives restarts. It shows how far a failed switch got.
 - Writing the L2 controller's offset 0x77c throws away unsaved data. 0x7fc saves it first. On a running system the first one resets the camera.
 - Restart: write 0x11 to 0xf2915044.
 

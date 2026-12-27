@@ -17,10 +17,17 @@ from pmca.usb.sony import (SonyMtpExtCmdDevice, SonyMscExtCmdDevice, SonySenserD
                            SonySenserAuthDevice, SonySenserCamera)
 
 
+problem = None  # why the last scan failed: a device that is just appearing cannot be opened yet
+
+
 def scan(driver):
+    global problem
     try:
-        return list(listDevices(driver, True))
-    except Exception:
+        found = list(listDevices(driver, True))
+        problem = None
+        return found
+    except Exception as e:
+        problem = '%s: %s' % (type(e).__name__, e)
         return []
 
 
@@ -57,9 +64,9 @@ def to_senser(driver):
         auth = SonySenserAuthDevice(dev.driver)
         auth.start()
         auth.authenticate()
-        dev = wait_for(driver, SonySenserDevice, 20)
+        dev = wait_for(driver, SonySenserDevice, 45)
         if not dev:
-            raise SystemExit('camera did not reach service mode')
+            raise SystemExit('camera did not reach service mode, last scan: %s' % (problem or 'no service device'))
     print('authenticating service mode', flush=True)
     auth = SonySenserAuthDevice(dev.driver)
     auth.start()

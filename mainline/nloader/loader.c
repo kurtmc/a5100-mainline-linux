@@ -42,7 +42,7 @@ extern const u8 stub_start[], stub_end[];
 
 /* The picture hardware, for check.h: all blocks. The per-core watchdog keeps running during the check, so a hang restarts the camera. */
 #include "blocks.h"
-static struct block { u32 at, size; volatile u8 *map; } blocks[] = { BLOCK_LIST, { 0xf8000000, 0x1000 } };
+static struct block { u32 at, size; volatile u8 *map; } blocks[] = { BLOCK_LIST, { 0xf2402000, 0x1000 }, { 0xf8000000, 0x1000 } };
 #define BLOCKS (sizeof(blocks) / sizeof(blocks[0]))
 static u32 watchdog_count;
 
@@ -57,11 +57,13 @@ static volatile u32 *reg(u32 a)
 static u32 rd(u32 a) { u32 v = *reg(a); asm volatile("dmb" : : : "memory"); return v; }
 static void wr(u32 a, u32 v) { asm volatile("dsb" : : : "memory"); *reg(a) = v; }
 
-/* What Sony's kernel does on every timer tick. Only after its software was stopped. */
+/* What Sony's kernel does on every timer tick (watchdog_tick in its wdt.c), only after its software was stopped. There are two kinds of watchdog, 500 ms each: one per core, and one for the
+ * whole camera that only core 0 feeds. Core 0 does not take ticks during the check, so the core that runs the check feeds that one. */
 static void pet(void)
 {
 	if (watchdog_count)
 		*reg(0xf8000620) = watchdog_count;
+	*reg(0xf2402004) = 0x10;
 }
 
 #include "check.h"
@@ -164,6 +166,11 @@ int init_module(void)
 		return -ENOMEM;
 	check_sony(check_log);
 	printk("a5100-nload: starting the mainline kernel\n");
+#ifdef REHEARSAL	/* the emulated kernel does not start the watchdog that is on after a normal start (cxd90014_wdt_start in Sony's wdt.c) */
+	*reg(0xf2402000) = 0x80000012;
+	*reg(0xf2402008) = 500500;
+	*reg(0xf2402000) = 0x80001012;
+#endif
 	smp_call_function(go, 0, 0);
 	asm volatile("cpsid if" : : : "memory");
 	watchdog_count = *reg(0xf8000620);

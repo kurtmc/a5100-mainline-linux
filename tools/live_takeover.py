@@ -18,6 +18,10 @@ def build():
     with open('build/check_test.bin', 'wb') as f: subprocess.run(['build/check_test'], check=True, stdout=f)
     for script in ('tools/build_helpers.sh', 'tools/build_nloader.sh'): subprocess.run(['bash', script], check=True, stdout=subprocess.DEVNULL)
     say('helpers and loader module built from the current sources')
+def film():
+    """One webcam picture a second of the camera's screen (lower half only), so that a restart during the switch can be seen afterwards."""
+    try: return subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-f', 'v4l2', '-video_size', '1920x1080', '-input_format', 'mjpeg', '-i', '/dev/video0', '-t', '300', '-vf', 'fps=1,crop=iw:ih/2:0:ih/2', OUT + '/screen-%03d.jpg'], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e: say('no webcam:', e)
 def start(cam, sh):
     for _ in range(3):  # left over from an earlier recording
         if SNAP not in sh('cat /proc/mounts'): break
@@ -28,7 +32,7 @@ def start(cam, sh):
     sh('chmod 755 %s/livesnap %s/regsnap' % (WV, WV), 1); sizes = sh('ls -l %s' % WV)
     for name, local in FILES.items():
         if not any(l.split()[-1] == name and str(os.path.getsize(local)) in l.split() for l in sizes.splitlines() if l.split()): raise SystemExit('%s did not arrive whole, nothing started\n%s' % (name, sizes))
-    sh('%s/livesnap %s 420 600 999999 %s/livejump.sh' % (WV, SNAP, WV), 1); time.sleep(3); log = sh('cat %s/log' % SNAP); print(log)
+    sh('%s/livesnap %s 3600 600 999999 %s/livejump.sh' % (WV, SNAP, WV), 1); time.sleep(3); log = sh('cat %s/log' % SNAP); print(log)
     if 'round, pages changed 0' not in log: raise SystemExit('the watcher did not start')
 def sony_log(cam, sh): log = sh('cat %s/log' % SNAP); print(log); open(OUT + '/log', 'w').write(log)
 def sample(raw):
@@ -90,18 +94,26 @@ def tests(port=None, scripts=TESTS, back=True):
 if __name__ == '__main__':
     build(); OUT = next(d for d in ('build/live/take%d' % n for n in range(2, 1000)) if not os.path.exists(d))  # build/live/take is the snapshot that live_call.py works from
     os.makedirs(OUT, mode=0o700); h = ls.h; say('results go to', OUT)
-    if '054c:08e7' in h.usb():  # run on a fresh start only: the battery has emptied after about 20 minutes before
+    if '054c:08e7' in h.usb() and 'now' not in sys.argv:  # run on a fresh start only: the battery has emptied after about 20 minutes before
         say('the camera is already on, waiting until it is switched off')
         while '054c:08e7' in h.usb(): time.sleep(1)
     say('waiting for the camera to be switched on')
     if not h.wait_usb('054c:08e7', int(sys.argv[1]) if len(sys.argv) > 1 else 7200): raise SystemExit('not switched on')
-    time.sleep(10); ls.service(start); say('READY: unplug the cable, wait for Linux text on the camera, plug it in again'); end = time.time() + 600
+    time.sleep(10)
+    for left in (3, 2, 1, 0):  # the change to service mode sometimes fails; it can be tried again without a restart
+        try: ls.service(start); break
+        except (SystemExit, Exception) as e:
+            say('service mode failed: %s %s, tries left %d' % (type(e).__name__, e, left))
+            if not left: raise
+            time.sleep(5)
+            if not h.usb() and not any(h.wait_usb(i, 1) for i in ('054c:08e7', '054c:0336', '054c:02a9') * 400): raise
+    say('READY: unplug the cable, wait for Linux text on the camera, plug it in again'); end = time.time() + 3600
     gone = None if h.wait_usb('054c:08e7', 30) else time.time() - 30  # leaving service mode makes the camera drop off for a moment
     while time.time() < end:
         now = ' '.join(h.usb())
         if '0525:a4a7' in now: say('mainline is running'); time.sleep(2); collect(); say('COLLECTED'); tests(); break
         if '054c' in now: seen = gone and time.time() - gone > 8; gone = gone if seen else None
-        elif not gone: gone = time.time()
+        elif not gone: gone = time.time(); say('cable out'); film()
         if '054c:08e7' in now and gone and time.time() - gone > 8: say('Sony software came back instead'); time.sleep(6); ls.service(sony_log); break
         time.sleep(.5)
     else: say('nothing came back')
