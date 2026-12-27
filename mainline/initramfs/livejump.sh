@@ -1,9 +1,9 @@
 # Runs on Sony's system, started by livesnap once live view is up: livejump.sh DIR. Samples the picture hardware, then starts mainline from memory.
-# DIR is a RAM disk. Next to it: regsnap, regs.txt, regs2.txt, payload.bin, mod.ko. Writes nothing to flash.
+# DIR is a RAM disk. Next to it: regsnap, regs.txt, regs2.txt, regs3.txt, payload.bin, mod.ko. Writes nothing to flash.
 snap=$1; wv=${1%/*}; mem=/dev/mem
 echo "sampling registers"
-at=593680 # page number of 0x90f10000, above the memory mainline uses. The second sample goes to 0x90f60000. regs2 is separate so a refused read there costs only that sample.
-for r in regs regs2; do
+at=593680 # page number of 0x90f10000, above the memory mainline uses. The next samples go to 0x90f60000 and 0x90fb0000, which ends where the kernel goes. The lists are separate so a refused read costs only that sample.
+for r in regs regs2 regs3; do
   "$wv/regsnap" "$mem" "$wv/$r.txt" "$snap/$r" 120 2; echo "$r: regsnap returned $?"
   dd if="$snap/$r" of=/dev/mem bs=4096 count=80 seek=$at 2> /dev/null || { echo "STOPPED: could not keep the sample"; exit 1; }
   at=$((at + 80))

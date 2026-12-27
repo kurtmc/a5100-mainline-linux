@@ -1,9 +1,10 @@
 /*
- * frames MS [c][2][d][k][o][s]: do the work that Sony's software does for every picture frame, after a switch to mainline during live view.
+ * frames MS [c][2][d][k][o][s][t]: do the work that Sony's software does for every picture frame, after a switch to mainline during live view.
  *
  * It always acknowledges the front end's events (Sony's interrupt 136). c: ask the front end for the next frame, bank by bank (5c0724). 2: only at every second tick (25 pictures a second, 50 ticks).
  * d: load the bank first, from the copy commands that Sony left in memory (3a1b68). k: restart the line timer (interrupt 36).
  * o: acknowledge the two measuring units (interrupts 67 and 68). s: start the front end first (5c0904).
+ * t: read and acknowledge the sync captures (interrupt 83, 186998), which shows whether the frame sync still runs. The fc0a3 counters are what Sony's debug print calls OPB sums and counts: they can only move when sensor lines arrive.
  * Every write here was traced in Sony's code with tools/live_call.py. It stops if the live view clocks are not on.
  */
 #define EVENTS		14
@@ -16,7 +17,8 @@ static const struct event { unsigned int status, bit, clear; } events[EVENTS] = 
 	[11] = { 0xfc080104, 1, 0xfc080104 }, [12] = { 0xfc080110, 1, 0xfc080110 }, [13] = { 0xfc01f018, 0x80000000, 0xfc01f01c },
 };
 static const unsigned int chain[2] = { 0x9391b100, 0x9391b1e0 };	/* Sony's copy commands for bank 0 and 1: size - 1, from, to, .., next | 1 */
-static const unsigned int watched[] = { 0xf3000040, 0xf3000044, 0xf3000410, 0xf3002400, 0xf3002404, 0xf3020284, 0xf3030120, 0xf3030164, 0xf3040008, 0xfc0100f0, 0xfc0100f8, 0xfc0100fc };
+static const unsigned int watched[] = { 0xf3000040, 0xf3000044, 0xf3000410, 0xf3002400, 0xf3002404, 0xf3020284, 0xf3030120, 0xf3030164, 0xf3040008, 0xfc0100f0, 0xfc0100f8, 0xfc0100fc,
+	0xfc088904, 0xfc0a3900, 0xfc0a3910, 0xfc0a3950, 0xfc0a3a00, 0xfc0a3a10, 0xfc0a3a20, 0xfc0a3a30, 0xfc0a3a48, 0xfc0a3a58 };
 #define WATCHED (sizeof(watched) / sizeof(watched[0]))
 
 #ifdef SIMULATE
@@ -104,8 +106,8 @@ static void restart_timer(unsigned int status)
 int main(int argc, char **argv)
 {
 	const char *flags = argc > 2 ? argv[2] : "";
-	int commit = !!strchr(flags, 'c'), load = !!strchr(flags, 'd'), kick = !!strchr(flags, 'k'), other = !!strchr(flags, 'o'), half = !!strchr(flags, '2'), bank = 0, lines = 0;
-	unsigned int count[EVENTS] = { 0 }, last[WATCHED], changes[WATCHED] = { 0 }, high[WATCHED], asked = 0, busy = 0, kicks[2] = { 0 }, acks[2] = { 0 }, begin, ms;
+	int commit = !!strchr(flags, 'c'), load = !!strchr(flags, 'd'), kick = !!strchr(flags, 'k'), other = !!strchr(flags, 'o'), half = !!strchr(flags, '2'), sync = !!strchr(flags, 't'), bank = 0, lines = 0;
+	unsigned int count[EVENTS] = { 0 }, last[WATCHED], changes[WATCHED] = { 0 }, high[WATCHED], asked = 0, busy = 0, kicks[2] = { 0 }, acks[2] = { 0 }, syncs[8] = { 0 }, first[8], latest[8], begin, ms;
 
 	if (argc < 2 || (ms = strtoul(argv[1], 0, 10)) > 20000)
 		return 1;
@@ -158,6 +160,14 @@ int main(int argc, char **argv)
 				wr(0xf3030104 + i * 0x40, v);
 				acks[i]++;
 			}
+		v = sync ? rd(0xf3c30004) & 0xf0 : 0;
+		for (int i = 4; i < 8; i++)
+			if (v >> i & 1) {
+				wr(0xf3c30008, 1u << i);
+				latest[i] = rd(0xf3c30020 + 4 * i);
+				if (syncs[i]++ == 1)	/* the first one was left over from Sony */
+					first[i] = latest[i];
+			}
 		for (unsigned int i = 0; i < WATCHED; i++)
 			if ((v = rd(watched[i])) != last[i]) {
 				changes[i]++;
@@ -171,6 +181,11 @@ int main(int argc, char **argv)
 		if (count[i])
 			printf(" %d x%u", i, count[i]);
 	printf(", asked %u times, busy %u, timer restarts %u and %u, measuring %u and %u\n", asked, busy, kicks[0], kicks[1], acks[0], acks[1]);
+	for (int i = 4; i < 8; i++)
+		if (syncs[i] > 2)
+			printf("  sync %d: %u times, the last %u in %u us\n", i, syncs[i], syncs[i] - 2, (latest[i] - first[i]) >> 1);
+		else if (sync)
+			printf("  sync %d: %u times\n", i, syncs[i]);
 	for (unsigned int i = 0; i < WATCHED; i++)
 		printf("  %08x: %u changes, now %08x, highest %08x\n", watched[i], changes[i], last[i], high[i]);
 	return 0;
