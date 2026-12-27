@@ -173,6 +173,22 @@ static void cxd_misc_write(void *opaque, hwaddr addr, uint64_t value, unsigned s
     }
 }
 
+/* The camera's free running 2 MHz counter at f3c300e0, which times the picture work. */
+static uint64_t cxd_count_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return (uint32_t)(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 500);
+}
+
+static void cxd_count_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+}
+
+static const MemoryRegionOps cxd_count_ops = {
+    .read = cxd_count_read,
+    .write = cxd_count_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
 static const MemoryRegionOps cxd_misc_ops = {
     .read = cxd_misc_read,
     .write = cxd_misc_write,
@@ -242,7 +258,7 @@ static void buttons_create(void)
 static void cxd90014_init(MachineState *machine)
 {
     MemoryRegion *sysmem = get_system_memory();
-    MemoryRegion *rom = g_new(MemoryRegion, 1), *esram = g_new(MemoryRegion, 1), *misc = g_new(MemoryRegion, 1);
+    MemoryRegion *rom = g_new(MemoryRegion, 1), *esram = g_new(MemoryRegion, 1), *misc = g_new(MemoryRegion, 1), *count = g_new(MemoryRegion, 1);
     DeviceState *mpcore;
     ssize_t initrd_size = 0;
 
@@ -256,6 +272,8 @@ static void cxd90014_init(MachineState *machine)
     memory_region_add_subregion(sysmem, 0, rom);
     memory_region_init_io(misc, NULL, &cxd_misc_ops, NULL, "cxd90014-misc", 0x1000);
     memory_region_add_subregion(sysmem, 0xf2915000, misc);
+    memory_region_init_io(count, NULL, &cxd_count_ops, NULL, "cxd90014-count", 4);
+    memory_region_add_subregion(sysmem, 0xf3c300e0, count);
 
     for (int i = 0; i < NUM_CPUS; i++) {
         Object *cpu = object_new(machine->cpu_type);

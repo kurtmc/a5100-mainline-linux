@@ -12,6 +12,12 @@ FILES = {'livesnap': 'build/livesnap', 'regsnap': 'build/regsnap', 'livejump.sh'
 SAMPLES = {'regs': 0x90f10000, 'regs2': 0x90f60000, 'regs3': 0x90fb0000}  # where livejump.sh keeps them
 PICTURES = {'live-a': 0x93022000, 'live-b': 0x930ed800}; FRAME = 640 * 360 * 2  # found in the first recording
 WATCH = [a + 0x28000 for a in PICTURES.values()] + [0x930c4000, 0x9318f800, 0x94a78000, 0x94d28000, 0x9336d000, 0x96578000]
+def build():
+    """Always build what goes to the camera: run 6 lost a test because the module was older than its source."""
+    subprocess.run(['gcc', '-Wall', '-Wno-parentheses', '-o', 'build/check_test', 'mainline/nloader/check_test.c'], check=True)
+    with open('build/check_test.bin', 'wb') as f: subprocess.run(['build/check_test'], check=True, stdout=f)
+    for script in ('tools/build_helpers.sh', 'tools/build_nloader.sh'): subprocess.run(['bash', script], check=True, stdout=subprocess.DEVNULL)
+    say('helpers and loader module built from the current sources')
 def start(cam, sh):
     for _ in range(3):  # left over from an earlier recording
         if SNAP not in sh('cat /proc/mounts'): break
@@ -57,7 +63,7 @@ def collect(port=None):
     if off: return say('hardware sample skipped: look at the clocks first')  # reading a block without its clock can stop the camera
     for n, s in got.items():
         if s: snap(n + '-mainline', s[0], 120, 2)
-TESTS = ['frames 1000 gt', 'frames 1500 cg2dkot', 'build/live/play/b-mode', 'frames 1500 scG2dkot']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
+TESTS = ['frames 2000 m', 'frames 2000', 'frames 2000 dms', 'build/live/play/b-mode', 'frames 2000 dm']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
 BUFFERS = {'raw-a': (0x94a28800, 0x2b0800), 'raw-b': (0x94cd9000, 0x2b0800), 'live-a': (PICTURES['live-a'], FRAME), 'live-b': (PICTURES['live-b'], FRAME)}
 def tests(port=None, scripts=TESTS, back=True):
     """Run the prepared scripts one after another and look for new pictures after each. Then restart into Sony's software, so the battery is not left running."""
@@ -78,11 +84,11 @@ def tests(port=None, scripts=TESTS, back=True):
         s = sample(open('%s/%s.bin' % (OUT, n), 'rb').read())
         if not s: continue
         cam.push((' '.join('%x' % a for a in s[0]) + '\n').encode(), '/tmp/l')
-        said = run('/tmp/frames 4000 cg2dkot > /tmp/f & sleep 1; /tmp/regsnap /dev/mem /tmp/l /tmp/o 120 10; echo returned $?; wait; grep events: /tmp/f'); open('%s/%s-frames.bin' % (OUT, n), 'wb').write(cam.pull('/tmp/o')); say(n, 'sampled with the helper:', said)
+        said = run('/tmp/frames 4000 m > /tmp/f & sleep 1; /tmp/regsnap /dev/mem /tmp/l /tmp/o 120 10; echo returned $?; wait; grep STARTED /tmp/f'); open('%s/%s-frames.bin' % (OUT, n), 'wb').write(cam.pull('/tmp/o')); say(n, 'sampled with the helper:', said)
     print(run('dmesg | tail -4'))
     if back: run('(sleep 1; reboot -f) > /dev/null 2>&1 &', 5); say('going back to Sony software')
 if __name__ == '__main__':
-    OUT = next(d for d in ('build/live/take%d' % n for n in range(2, 1000)) if not os.path.exists(d))  # build/live/take is the snapshot that live_call.py works from
+    build(); OUT = next(d for d in ('build/live/take%d' % n for n in range(2, 1000)) if not os.path.exists(d))  # build/live/take is the snapshot that live_call.py works from
     os.makedirs(OUT, mode=0o700); h = ls.h; say('results go to', OUT)
     if '054c:08e7' in h.usb():  # run on a fresh start only: the battery has emptied after about 20 minutes before
         say('the camera is already on, waiting until it is switched off')

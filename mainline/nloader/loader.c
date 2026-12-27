@@ -40,15 +40,18 @@ extern const u8 stub_start[], stub_end[];
 #define ENOMEM		12
 #define ECANCELED	125
 
-/* The picture hardware, for check.h. The per-core watchdog keeps running during the check, so a hang restarts the camera. */
-static volatile u8 *front_end, *sync_timer, *link, *core;	/* fc010000, f3c30000, f3120000, f8000000 */
+/* The picture hardware, for check.h: all blocks. The per-core watchdog keeps running during the check, so a hang restarts the camera. */
+#include "blocks.h"
+static struct block { u32 at, size; volatile u8 *map; } blocks[] = { BLOCK_LIST, { 0xf8000000, 0x1000 } };
+#define BLOCKS (sizeof(blocks) / sizeof(blocks[0]))
 static u32 watchdog_count;
 
 static volatile u32 *reg(u32 a)
 {
-	volatile u8 *base = a >> 20 == 0xfc0 ? front_end + (a - 0xfc010000u) : (a >> 12 == 0xf3c30 ? sync_timer : link) + (a & 0xfff);
-
-	return (volatile u32 *)base;
+	for (u32 i = 0; i < BLOCKS; i++)
+		if (a - blocks[i].at < blocks[i].size)
+			return (volatile u32 *)(blocks[i].map + (a - blocks[i].at));
+	return (volatile u32 *)blocks[BLOCKS - 1].map;	/* never reached: check_test.c runs the same code with the same list */
 }
 
 static u32 rd(u32 a) { u32 v = *reg(a); asm volatile("dmb" : : : "memory"); return v; }
@@ -58,7 +61,7 @@ static void wr(u32 a, u32 v) { asm volatile("dsb" : : : "memory"); *reg(a) = v; 
 static void pet(void)
 {
 	if (watchdog_count)
-		*(volatile u32 *)(core + 0x620) = watchdog_count;
+		*reg(0xf8000620) = watchdog_count;
 }
 
 #include "check.h"
@@ -83,12 +86,20 @@ static u32 checksum(const volatile u32 *p, u32 size)
 	return sum;
 }
 
+static volatile u32 checked;
+
 static void go(void *unused)
 {
 	u32 cpu = cp_read(c0, 0, c0, 5) & 3;
 	u32 ttbr = cp_read(c2, 0, c0, 0);
+	u32 count;
 
 	asm volatile("cpsid if" : : : "memory");
+	/* Core 0 starts mainline and gives up if the others do not park in time. If the check runs on another core, wait here until it is over. */
+	count = *reg(0xf8000620);
+	while (!cpu && !checked)
+		if (count)
+			*reg(0xf8000620) = count;
 	barrier_all();
 	cp_write((ttbr & 0x3fff) | table_phys, c2, 0, c0, 0);
 	barrier_all();
@@ -146,19 +157,19 @@ int init_module(void)
 	printk("a5100-nload: dry run passed, nothing started\n");
 	return -ECANCELED;
 #endif
-	front_end = __arm_ioremap(0xfc010000u, 0xa0000, MT_DEVICE);
-	sync_timer = __arm_ioremap(0xf3c30000u, 0x1000, MT_DEVICE);
-	link = __arm_ioremap(0xf3120000u, 0x1000, MT_DEVICE);
-	core = __arm_ioremap(0xf8000000u, 0x1000, MT_DEVICE);
-	check_log = __arm_ioremap(CHECK_LOG, CHECK_SIZE, MT_DEVICE);
-	if (!front_end || !sync_timer || !link || !core || !check_log)
+	for (u32 i = 0; i < BLOCKS; i++)
+		if (!(blocks[i].map = __arm_ioremap(blocks[i].at, blocks[i].size, MT_DEVICE)))
+			return -ENOMEM;
+	if (!(check_log = __arm_ioremap(CHECK_LOG, CHECK_SIZE, MT_DEVICE)))
 		return -ENOMEM;
 	check_sony(check_log);
 	printk("a5100-nload: starting the mainline kernel\n");
 	smp_call_function(go, 0, 0);
 	asm volatile("cpsid if" : : : "memory");
-	watchdog_count = *(volatile u32 *)(core + 0x620);
+	watchdog_count = *reg(0xf8000620);
 	check_stopped(check_log);
+	checked = 1;
+	asm volatile("dsb" : : : "memory");
 	go(0);
 	return 0;
 }

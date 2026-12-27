@@ -1,16 +1,13 @@
 /*
- * frames MS [c][2][d][k][o][s][t][g|G]: do the work that Sony's software does for every picture frame, after a switch to mainline during live view.
+ * frames MS [d][m][s]: do the work that Sony's camera software does for every live view picture (picture.h), after a switch to mainline during live view, and report what the hardware did.
  *
- * It always acknowledges the front end's events (Sony's interrupt 136). c: ask the front end for the next frame, bank by bank (5c0724). 2: only at every second tick (25 pictures a second, 50 ticks).
- * d: load the bank first, from the copy commands that Sony left in memory (3a1b68). k: restart the line timer (interrupt 36).
- * o: acknowledge the two measuring units (interrupts 67 and 68). s: start the front end first (5c0904).
- * t: read and acknowledge the sync captures (interrupt 83, 186998), which shows whether the frame sync still runs. The fc0a3 counters (Sony's debug print calls them OPB sums and counts) read 0 in Sony's own live view too, so they prove nothing.
- * g: start each picture (56d732). At one tick Sony arms three writes that the hardware makes by itself at the next frame sync: fc0a2210 = 1 and a pulse on fc02a00c. 2 ms after they fired it disarms them and asks for the frame. G: also set the picture's timing again, as Sony does each time.
- * Every write here was traced in Sony's code with tools/live_call.py. It stops if the live view clocks are not on.
+ * d: load the front end's bank first, from the copy commands that Sony left in memory (3a1b68). m: load the sensor message for each picture. s: start the front end first (5c0904).
+ * Every write here was traced in Sony's code. It stops if the live view clocks are not on.
  */
 static const unsigned int chain[2] = { 0x9391b100, 0x9391b1e0 };	/* Sony's copy commands for bank 0 and 1: size - 1, from, to, .., next | 1 */
-static const unsigned int watched[] = { 0xf3000040, 0xf3000044, 0xf3000410, 0xf3002400, 0xf3002404, 0xf3020284, 0xf3030120, 0xf3030164, 0xf3040008, 0xfc0100f0, 0xfc0100f8, 0xfc0100fc,
-	0xfc080104, 0xfc0a2210, 0xfc01d000, 0xfc01d014, 0xfc01d018, 0xfc01d01c, 0xfc088300, 0xfc088904, 0xfc0a3900, 0xfc0a3a10 };
+#define START		0xfc0a2210	/* bit 0: a start waits, bit 16: the picture runs */
+static const unsigned int watched[] = { START, 0xfc080104, 0xfc088300, 0xfc0100f0, 0xfc0100f8, 0xfc0100fc, 0xf3000040, 0xf3000044, 0xf3000410, 0xf3002400, 0xf3002404, 0xf3020284, 0xf3020610, 0xf3020c00,
+	0xf3030120, 0xf3030164, 0xf3040008, 0xf3120038, 0xf3120048, 0xf3402028, 0xfc0a2218 };
 #define WATCHED (sizeof(watched) / sizeof(watched[0]))
 
 #ifdef SIMULATE
@@ -77,127 +74,65 @@ static int load_bank(int bank, int check)
 
 #include "picture.h"
 
-static void restart_timer(unsigned int status)
-{
-	static int second;	/* Sony sets the two positions in turn, 98f was next at the switch */
-
-	wr(0xf3000048, status);
-	wr(0xf3000010, status >> 24);
-	if (status & 0x8000000) {
-		wr(0xf3002000, 0x10);
-		wr(0xf3002000, 0x10000);
-		wr(0xf3002000, 0x100000);
-	}
-	wr(0xf3000014, status >> 24);
-	if (status & 0x4000000) {
-		wr(0xf3000010, 8);
-		wr(0xf3000024, second ? 0x3298f : 0x98f);
-		second ^= 1;
-		wr(0xf3000014, 8);
-	}
-}
-
 int main(int argc, char **argv)
 {
 	const char *flags = argc > 2 ? argv[2] : "";
-	int commit = !!strchr(flags, 'c'), load = !!strchr(flags, 'd'), kick = !!strchr(flags, 'k'), other = !!strchr(flags, 'o'), half = !!strchr(flags, '2'), sync = !!strchr(flags, 't'), again = !!strchr(flags, 'G'), start = again || strchr(flags, 'g'), bank = 0, lines = 0;
-	unsigned int count[EVENTS] = { 0 }, last[WATCHED], changes[WATCHED] = { 0 }, high[WATCHED], asked = 0, started = 0, due = 0, ask = 0, busy = 0, kicks[2] = { 0 }, acks[2] = { 0 }, syncs[8] = { 0 }, first[8], latest[8], begin, ms;
+	unsigned int events_seen[EVENTS] = { 0 }, acks[UNITS] = { 0 }, last[WATCHED], changes[WATCHED] = { 0 }, high[WATCHED], ran = 0, begin, ms, lines = 0, v;
+	struct cycle c;
 
 	if (argc < 2 || (ms = strtoul(argv[1], 0, 10)) > 20000)
 		return 1;
 	need(0xf2a300b0, 0xf7ffffee);
 	need(0xf2a30020, 0x0107030e);
-	if (load && (!load_bank(0, 1) || !load_bank(1, 1))) {
+	if (strchr(flags, 'd') && (!load_bank(0, 1) || !load_bank(1, 1))) {
 		printf("STOP: Sony's copy commands are not in memory\n");
 		return 1;
 	}
 	for (unsigned int i = 0; i < WATCHED; i++)
 		last[i] = high[i] = rd(watched[i]);
 	if (strchr(flags, 's')) {
-		unsigned int v = rd(FE_REQUEST) & ~0x110001u;
-
+		v = rd(FE_REQUEST) & ~0x110001u;
 		wr(0xfc0100f4, 0);
 		wr(FE_REQUEST, v);
 		wr(FE_REQUEST, rd(FE_REQUEST) | 0x10000000);
 		wr(0xfc01e018, 0x8000000);
 		printf("  front end started, status %08x\n", rd(FE_STATUS));
 	}
-	bank = rd(FE_REQUEST) >> 4 & 1;	/* the last one asked for: a request still waiting is repeated, otherwise it is the other bank's turn */
-	if (!(rd(FE_REQUEST) & 1))
-		bank ^= 1;
+	cycle_begin(&c);
 	begin = now_us();
-	while (now_us() - begin < ms * 1000) {
-		unsigned int n = rd(0xfc01ff00), v;
+	while (now_us() - begin < ms * 1000 || c.armed) {
+		int n = front_end_event(), step = cycle_step(&c, !!strchr(flags, 'm'));
 
-		if (n < EVENTS && events[n].status && (v = rd(events[n].status) & events[n].bit)) {
-			wr(events[n].clear, v);
-			if (count[n]++ < 6 && lines++ < 40)
-				printf("  %6u us event %u, status %08x, frame %08x\n", now_us() - begin, n, rd(FE_STATUS), rd(0xfc0100f0));
-			wr(0xfc01ff00, 1);
-			if (n == 12 && start && count[12] & 1) {
-				arm(again);
-				started++;
-			} else if (start && started && (n == 12 || n == 11) && !due)
-				due = now_us() | 1;
-			if (n == 12 && commit && !start && (!half || count[12] & 1))
-				ask = 1;
-		}
-		if (due && now_us() - due > 2000) {	/* as late after the tick as in the recording of Sony's live view */
-			disarm();
-			due = 0;
-			ask = commit;
-		}
-		if (ask) {
-			ask = 0;
-			if (rd(FE_STATUS) & 0x10u << bank)
-				busy++;
-			else {
-				if (load)
-					load_bank(bank, 0);
-				wr(FE_REQUEST, (rd(FE_REQUEST) & ~BANK_BITS) | bank << 4 | 1);
-				asked++;
-				bank ^= 1;
-			}
-		}
-		v = rd(0xf3000048) & 0xc000000;
-		if (kick && v) {
-			kicks[0] += !!(v & 0x4000000);
-			kicks[1] += !!(v & 0x8000000);
-			restart_timer(v);
-		}
-		for (int i = 0; other && i < 2; i++)
-			if ((v = rd(0xf3030104 + i * 0x40))) {
-				wr(0xf3030104 + i * 0x40, v);
-				acks[i]++;
-			}
-		v = sync ? rd(0xf3c30004) & 0xf0 : 0;
-		for (int i = 4; i < 8; i++)
-			if (v >> i & 1) {
-				wr(0xf3c30008, 1u << i);
-				latest[i] = rd(0xf3c30020 + 4 * i);
-				if (syncs[i]++ == 1)	/* the first one was left over from Sony */
-					first[i] = latest[i];
-			}
+		if (n >= 0 && events_seen[n]++ < 3 && lines++ < 30)
+			printf("  %6u us event %d, status %08x, frame %08x\n", now_us() - begin, n, rd(FE_STATUS), rd(0xfc0100f0));
+		if (step == SETUP && strchr(flags, 'd'))
+			load_bank(c.bank, 0);
+		v = unit_interrupts();
+		for (int i = 0; i < UNITS; i++)
+			acks[i] += v >> i & 1;
 		for (unsigned int i = 0; i < WATCHED; i++)
 			if ((v = rd(watched[i])) != last[i]) {
+				ran += watched[i] == START && v >> 16 & 1 && !(last[i] >> 16 & 1);
 				changes[i]++;
 				last[i] = v;
 				if (v > high[i])
 					high[i] = v;
 			}
+		if (now_us() - begin > ms * 1000 + 100000)
+			break;
 	}
+	if (c.armed)
+		disarm(&c);
+	printf("  pictures prepared %u, STARTED %u, syncs %u, armed %u, messages %u, asked %u, busy %u, late %u\n", c.pictures, ran, c.count[SYNC], c.count[ARM], c.count[MESSAGE], c.count[REQUEST], c.busy, c.late);
 	printf("  events:");
 	for (int i = 0; i < EVENTS; i++)
-		if (count[i])
-			printf(" %d x%u", i, count[i]);
-	if (start)
-		disarm();
-	printf(", started %u, asked %u times, busy %u, timer restarts %u and %u, measuring %u and %u\n", started, asked, busy, kicks[0], kicks[1], acks[0], acks[1]);
-	for (int i = 4; i < 8; i++)
-		if (syncs[i] > 2)
-			printf("  sync %d: %u times, the last %u in %u us\n", i, syncs[i], syncs[i] - 2, (latest[i] - first[i]) >> 1);
-		else if (sync)
-			printf("  sync %d: %u times\n", i, syncs[i]);
+		if (events_seen[i])
+			printf(" %d x%u", i, events_seen[i]);
+	printf(", unit interrupts:");
+	for (int i = 0; i < UNITS; i++)
+		if (acks[i])
+			printf(" %08x/%x x%u", units[i].status, units[i].bit, acks[i]);
+	printf("\n");
 	for (unsigned int i = 0; i < WATCHED; i++)
 		printf("  %08x: %u changes, now %08x, highest %08x\n", watched[i], changes[i], last[i], high[i]);
 	return 0;

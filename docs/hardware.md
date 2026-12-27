@@ -92,6 +92,29 @@ From Sony's code:
 
 - Each picture must be started. 0xfc016fd0 is a table of five address and value pairs that the hardware writes by itself at the next frame sync. Sony fills entries 2 to 4 (0xfc0a2210 = 1 and a pulse on 0xfc02a00c), clears 0xfc080104 bit 4 and sets 0xfc080108 bit 4. After they have fired it clears both again (0x56d732).
 - 0xfc0a2210 bit 0 is the start request of the frame timing generator, bit 16 says that it runs. Under Sony it reads 0x10000 for less than 10 ms of every picture and never 1. Under mainline the table fires and the register stays 1, so the generator takes the request and never runs. Doing Sony's start sequence there, with or without a sensor restart, does not help (measured).
-- The last frame pulse (sync capture 4 at 0xf3c30030) always comes less than 40 ms before the first tick that nobody handled. So pictures stop within about 20 ms of the switch, before any mainline driver runs. Either a step of Sony's software is missing or the switch itself disturbs something. `mainline/nloader/check.h` tells the two apart: it runs the same picture loop before the switch, with Sony's software stopped.
+- The last frame pulse (sync capture 4 at 0xf3c30030) always comes less than 40 ms before the first tick that nobody handled. So pictures stop within about 20 ms of the switch.
+- The switch is not the reason. The same table and request, done before the switch with Sony's software stopped, brought no picture either (measured with `mainline/nloader/check.h`).
+
 - A request is 0xfc0100fc bit 0, with the settings bank in bit 4 (0x5c0724).
-- `mainline/initramfs/frames.c` does both. Code addresses are file offsets in `av-cam.bin`, firmware 3.10.
+
+What was missing, from Sony's code run offline on the memory of a camera in live view. Not yet proven on the camera:
+
+- The capture units must be set up and started again for every picture. The live view task (0x9738) does it: about 550 register writes for the setup and 350 for the start, the last of them being the start bits 0xf3000c10 to 0xf3000410, 0xf3120410 and 0xf3120310. `tools/live_chain.py header` writes them to `mainline/initramfs/chain.h`.
+- They are the same for every picture, apart from two buffer addresses inside the chip (0xf30022a0 and 0xf30024a0) that swap. The registers match samples taken under Sony's live view.
+- A picture lasts two syncs of 20 ms. 0xf3402028 bit 0 tells which half it is. The start waits for the beginning of half 1. The units must be started in half 0, with bit 16 set in 0xf3120038 and 0xf3000038.
+
+The cycle, in ms after the start fires:
+
+| Time | Step |
+|---|---|
+| 0 | half 1 begins, the table fires |
+| 2.4 | disarm the table |
+| 3 | request the next picture |
+| 12.3 | event 8, picture done |
+| 20 | half 0 begins |
+| 21.8 | arm the table |
+| 22.5 | set up the capture units |
+| 36 | start the capture units, then send the sensor message |
+| 40 | next picture |
+
+`mainline/initramfs/picture.h` is this cycle. `frames.c` runs it under mainline and `check.h` runs it before the switch. `frames_sim.h` is a pretend camera that stops at any write that was not traced and at any step in the wrong half. Code addresses are file offsets in `av-cam.bin`, firmware 3.10.

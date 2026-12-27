@@ -1,41 +1,180 @@
-/* The work that Sony's camera software does to start each live view picture, shared by frames.c and the check in the loader module. The includer has rd() and wr(). */
-#define EVENTS		14
+/*
+ * What Sony's camera software does for each live view picture, driven by polling. Shared by frames.c and the check in the loader module. The includer has rd() and wr().
+ *
+ * The sensor link gives a sync every 20 ms, a picture is two of them long. Bit 0 of HALF tells which half it is. Times in ms after the sync, as recorded in Sony's live view (build/live/take6):
+ *   half 0:  0.03 link bits, 1.8 arm the start, 2.5 set up the capture chain, 16 start the chain and load the sensor message
+ *   half 1:  (the start fires by itself) 0.03 link bits, 2.4 disarm, 3.0 ask the front end for the picture
+ * The start only runs if the chain waits for it. Every write was traced in Sony's code with tools/live_call.py and tools/live_chain.py.
+ */
+#include "chain.h"
+
 #define FE_REQUEST	0xfc0100fc
 #define FE_STATUS	0xfc0100f8
 #define BANK_BITS	0x01110011	/* the bits that Sony's request replaces */
+#define HALF		0xf3402028
+#define MESSAGE_WAITS	0xfc088300	/* the sensor message is loaded and not sent yet */
+#define SET(list) for (unsigned int i = 0; i < sizeof(list) / sizeof(list[0]); i++) wr(list[i][0], list[i][1])
 
+/* The table at fc016fd0: address (fcxxxxxx as 01xxxxxx) and value of each write that the hardware makes at the frame sync. */
+static const unsigned int start_table[][2] = { { 0xfc016ff0, 0x010a2210 }, { 0xfc016ff4, 1 }, { 0xfc016fe8, 0x0102a00c }, { 0xfc016fec, 0 }, { 0xfc016fe0, 0x0102a00c }, { 0xfc016fe4, 0xfc0 } };
+
+/* The third message of Sony's live view mode setup (190e68), sent by the hardware at the next frame sync. One byte per register from fc088340. */
+static const unsigned int message_head[][2] = { { 0xfc088800, 0 }, { 0xfc088808, 1 }, { 0xfc088304, 0 }, { 0xfc088308, 2 }, { MESSAGE_WAITS, 1 }, { 0xfc08830c, 0 } };
+static const unsigned char message[] = {
+	0x81, 0x04, 0x81, 0x00, 0x9c, 0x08, 0x81, 0x07, 0x81, 0x01, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x81,
+	0x04, 0x81, 0x00, 0x85, 0x44, 0x81, 0x04, 0x81, 0x00, 0x8d, 0x30, 0x81, 0x04, 0x81, 0x00, 0xa1,
+	0x40, 0x00,
+};
+
+/* The front end's events (interrupt 136): fc01ff00 names the one that waits. */
+#define EVENTS		14
 static const struct event { unsigned int status, bit, clear; } events[EVENTS] = {
 	[0] = { 0xfc088904, 1, 0xfc088904 }, [8] = { 0xfc01f018, 0x4000000, 0xfc01f01c }, [9] = { 0xfc0a0014, 1, 0xfc0a0014 }, [10] = { 0xfc0a0020, 1, 0xfc0a0020 },
 	[11] = { 0xfc080104, 0xffffffff, 0xfc080104 }, [12] = { 0xfc080110, 1, 0xfc080110 }, [13] = { 0xfc01f018, 0x80000000, 0xfc01f01c },
 };
 
-/* The table at fc016fd0: address (fcxxxxxx as 01xxxxxx) and value of each write that the hardware makes at the frame sync. */
-static const unsigned int start_table[][2] = { { 0xfc016ff0, 0x010a2210 }, { 0xfc016ff4, 1 }, { 0xfc016fe8, 0x0102a00c }, { 0xfc016fec, 0 }, { 0xfc016fe0, 0x0102a00c }, { 0xfc016fe4, 0xfc0 } };
-/* Live view timing, mode 21, from Sony's 18ad98 run on the snapshot. Its writes to fc0a2620, fc0a2624 and fc0a2640 depend on the exposure and are left as they are. */
-static const unsigned int timing[][2] = {
-	{ 0xfc0a2224, 0x25d }, { 0xfc0a2238, 0x3ffe3ffe }, { 0xfc0a223c, 0x3ffe3ffe }, { 0xfc0a2240, 0 }, { 0xfc0a2244, 0x1f9025c }, { 0xfc0a2250, 0x3ffe3ffe }, { 0xfc0a2254, 0x3ffe3ffe },
-	{ 0xfc0a2258, 0 }, { 0xfc0a225c, 0x1f9025c }, { 0xfc0a22c0, 0 },
-}, timing2[][2] = {
-	{ 0xfc0a2304, 0 }, { 0xfc0a230c, 0 }, { 0xfc0a2320, 0x267025c }, { 0xfc0a2324, 0x6590267 }, { 0xfc0a2338, 0x3fdc3ffe }, { 0xfc0a233c, 0x3fdc3ffe }, { 0xfc0a2340, 0 }, { 0xfc0a2344, 0x1f9025c },
-	{ 0xfc0a2348, 0 }, { 0xfc0a234c, 0x1f9025c }, { 0xfc0a2350, 0 }, { 0xfc0a2354, 0x1f9025c }, { 0xfc0a2358, 0x3fdc3ffe }, { 0xfc0a235c, 0x3fdc3ffe }, { 0xfc0a2378, 0x1c }, { 0xfc0a237c, 0x1f70259 },
-	{ 0xfc0a23bc, 0x25c0000 }, { 0xfc0a2c14, 1 }, { 0xfc0a2c1c, 0 }, { 0xfc0a2c20, 0x3ffe3ffe }, { 0xfc0a2c44, 0x3ffe3ffe }, { 0xfc0a2c4c, 0 },
-};
-
-#define SET(list) for (unsigned int i = 0; i < sizeof(list) / sizeof(list[0]); i++) wr(list[i][0], list[i][1])
-static void arm(int again)
+/* Returns the number of the event that was acknowledged, or -1. */
+static int front_end_event(void)
 {
-	if (again)
-		SET(timing);
-	SET(start_table);
-	wr(0xfc080104, 0x10);
-	wr(0xfc080108, rd(0xfc080108) | 0x10);
-	if (again)
-		SET(timing2);
+	unsigned int n = rd(0xfc01ff00), v;
+
+	if (n >= EVENTS || !events[n].status || !(v = rd(events[n].status) & events[n].bit))
+		return -1;
+	wr(events[n].clear, v);
+	wr(0xfc01ff00, 1);
+	return n;
 }
 
-static void disarm(void)
+/* The interrupts of the capture chain, with the writes that Sony's handlers make for each bit. */
+#define UNITS		10
+static const struct unit { unsigned int status, bit, writes, write[6][2]; } units[UNITS] = {
+	{ 0xf3000048, 0x4000000, 6, { { 0xf3000048, 0x4000000 }, { 0xf3000010, 4 }, { 0xf3000014, 4 }, { 0xf3000010, 8 }, { 0xf3000024, 0x98f }, { 0xf3000014, 8 } } },		/* 36 */
+	{ 0xf3000048, 0x8000000, 6, { { 0xf3000048, 0x8000000 }, { 0xf3000010, 8 }, { 0xf3002000, 0x10 }, { 0xf3002000, 0x10000 }, { 0xf3002000, 0x100000 }, { 0xf3000014, 8 } } },
+	{ 0xf302042c, 0x2000000, 5, { { 0xf302042c, 0x2003f00 }, { 0xf3020008, 0x1111 }, { 0xf3020000, 0xffff }, { 0xf3020410, 2 }, { 0xf3020414, 2 } } },			/* 72 */
+	{ 0xf302042c, 0x1000000, 4, { { 0xf302042c, 0x100003f }, { 0xf3020410, 1 }, { 0xf3020414, 1 }, { 0xf302041c, 0 } } },
+	{ 0xf302042c, 1, 6, { { 0xf302042c, 0x3000301 }, { 0xf3020008, 0x111 }, { 0xf3020000, 0xfff }, { 0xf3020410, 3 }, { 0xf3020414, 3 }, { 0xf302041c, 0 } } },
+	{ 0xf3030104, 1, 1, { { 0xf3030104, 1 } } }, { 0xf3030104, 2, 1, { { 0xf3030104, 2 } } },										/* 67 */
+	{ 0xf3030144, 1, 1, { { 0xf3030144, 1 } } }, { 0xf3030144, 2, 2, { { 0xf3030144, 2 }, { 0xf30313f4, 0 } } },								/* 68 */
+	{ 0xf3040004, 2, 1, { { 0xf3040004, 2 } } },																/* 73 */
+};
+
+/* Returns the units whose interrupt was acknowledged, one bit each. */
+static unsigned int unit_interrupts(void)
+{
+	static unsigned int second;	/* Sony sets the line of the next interrupt 36 in turn, 98f was next at the switch */
+	unsigned int done = 0;
+
+	for (unsigned int i = 0; i < UNITS; i++) {
+		if (!(rd(units[i].status) & units[i].bit))
+			continue;
+		done |= 1u << i;
+		for (unsigned int k = 0; k < units[i].writes; k++)
+			wr(units[i].write[k][0], units[i].write[k][0] == 0xf3000024 && second++ & 1 ? 0x3298f : units[i].write[k][1]);
+	}
+	return done;
+}
+
+enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, STEPS, NOTHING = -1 };
+static const struct step { unsigned int us; int what; } plan[2][4] = {
+	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16100, MESSAGE } },
+	{ { 2400, DISARM }, { 3000, REQUEST } },
+};
+struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late; };
+
+static unsigned int ticks(void) { return rd(0xf3c300e0); }	/* 2 MHz */
+
+static const unsigned int link_at[3][2] = { { 0xf3120038, 0x101 }, { 0xf3000038, 0x101 }, { 0xf3100038, 0x100 } };
+
+static void cycle_begin(struct cycle *c)
+{
+	for (unsigned int i = 0; i < sizeof(*c) / 4; i++)
+		((unsigned int *)c)[i] = 0;
+	c->bank = (rd(FE_REQUEST) >> 4 & 1) ^ !(rd(FE_REQUEST) & 1);	/* a request that still waits is repeated, otherwise it is the other bank's turn */
+	wr(0xf3c30008, 0x40);	/* an old sync */
+}
+
+static void disarm(struct cycle *c)
 {
 	wr(0xfc080108, rd(0xfc080108) & ~0x10u);
 	for (unsigned int i = 0; i < 6; i++)
 		wr(start_table[i][0], 0);
+	c->armed = 0;
+}
+
+/* Call this all the time. Does what is due and returns that step, or NOTHING. */
+static int cycle_step(struct cycle *c, int send)
+{
+	unsigned int us, v;
+	const struct step *s;
+
+	if (rd(0xf3c30004) & 0x40) {	/* sync 6 */
+		wr(0xf3c30008, 0x40);
+		c->sync_at = rd(0xf3c30038);
+		c->synced = 2;
+	}
+	us = (ticks() - c->sync_at) / 2;
+	if (c->synced == 2 && us >= 30) {
+		c->late += c->next < (c->half ? 2 : 4) && c->count[SYNC];
+		c->synced = 1;
+		c->next = 0;
+		if ((v = rd(0xf3120048)))
+			wr(0xf3120048, v);
+		c->half = rd(HALF) & 1;
+		for (int i = 0; i < 3; i++)	/* interrupt 35, 181b70 */
+			wr(link_at[i][0], link_at[i][1] | c->half << 16);
+		c->count[SYNC]++;
+		return SYNC;
+	}
+	if (c->synced != 1 || c->next >= (c->half ? 2 : 4) || us < plan[c->half][c->next].us)
+		return NOTHING;
+	s = &plan[c->half][c->next++];
+	switch (s->what) {
+	case ARM:
+		SET(start_table);
+		wr(0xfc080104, 0x10);
+		wr(0xfc080108, rd(0xfc080108) | 0x10);
+		c->armed = 1;
+		break;
+	case SETUP:
+		for (unsigned int i = 0; i < sizeof(chain_setup) / 8; i++) {
+			unsigned int a = chain_setup[i][0];
+
+			v = chain_setup[i][1];
+			for (unsigned int k = 0; c->pictures & 1 && k < 2; k++)
+				if (a == chain_swap[k])
+					v ^= 0xc01c6080 ^ 0xc0184200;
+			wr(a, v);
+		}
+		break;
+	case GO:
+		for (int i = 0; i < 3; i++)	/* 1817f0: start at the next sync */
+			wr(link_at[i][0], (rd(link_at[i][0]) & ~0x10000u) | !c->half << 16);
+		SET(chain_go);
+		c->pictures++;
+		break;
+	case MESSAGE:
+		if (!send || rd(MESSAGE_WAITS))
+			return NOTHING;
+		SET(message_head);
+		for (unsigned int i = 0; i < sizeof(message); i++)
+			wr(0xfc088340 + 4 * i, message[i]);
+		break;
+	case DISARM:
+		if (!c->armed)
+			return NOTHING;
+		disarm(c);
+		break;
+	case REQUEST:
+		if (!c->pictures)
+			return NOTHING;
+		if (rd(FE_STATUS) & 0x10u << c->bank) {
+			c->busy++;
+			return NOTHING;
+		}
+		wr(FE_REQUEST, (rd(FE_REQUEST) & ~BANK_BITS) | c->bank << 4 | 1);
+		c->bank ^= 1;
+		break;
+	}
+	c->count[s->what]++;
+	return s->what;
 }
