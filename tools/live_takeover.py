@@ -32,7 +32,7 @@ def start(cam, sh):
     sh('chmod 755 %s/livesnap %s/regsnap' % (WV, WV), 1); sizes = sh('ls -l %s' % WV)
     for name, local in FILES.items():
         if not any(l.split()[-1] == name and str(os.path.getsize(local)) in l.split() for l in sizes.splitlines() if l.split()): raise SystemExit('%s did not arrive whole, nothing started\n%s' % (name, sizes))
-    sh('%s/livesnap %s 3600 600 999999 %s/livejump.sh' % (WV, SNAP, WV), 1); time.sleep(3); log = sh('cat %s/log' % SNAP); print(log)
+    sh('%s/livesnap %s 21600 600 999999 %s/livejump.sh' % (WV, SNAP, WV), 1); time.sleep(3); log = sh('cat %s/log' % SNAP); print(log)
     if 'round, pages changed 0' not in log: raise SystemExit('the watcher did not start')
 def sony_log(cam, sh): log = sh('cat %s/log' % SNAP); print(log); open(OUT + '/log', 'w').write(log)
 def sample(raw):
@@ -107,7 +107,7 @@ if __name__ == '__main__':
             if not left: raise
             time.sleep(5)
             if not h.usb() and not any(h.wait_usb(i, 1) for i in ('054c:08e7', '054c:0336', '054c:02a9') * 400): raise
-    say('READY: unplug the cable, wait for Linux text on the camera, plug it in again'); end = time.time() + 3600
+    say('READY: unplug the cable, wait for Linux text on the camera, plug it in again'); end = time.time() + 21600
     gone = None if h.wait_usb('054c:08e7', 30) else time.time() - 30  # leaving service mode makes the camera drop off for a moment
     while time.time() < end:
         now = ' '.join(h.usb())
