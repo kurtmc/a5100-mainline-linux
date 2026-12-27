@@ -32,6 +32,7 @@ def sample(raw):
     addrs = struct.unpack_from('<%dI' % n, raw, 8); rows = [struct.unpack_from('<%dI' % (n + 1), raw, 8 + 4 * n + k * 4 * (n + 1)) for k in range(rounds) if 8 + 4 * n + (k + 1) * 4 * (n + 1) <= len(raw)]
     return addrs, rows
 def collect(port=None):
+    """Copy what the switch left behind: samples, pictures, clock registers."""
     import camsh
     cam = camsh.Camera(port); run = lambda c, t=30: cam.run(c, t)[1].decode(errors='replace')
     for n in ('regsnap', 'grab'): cam.push(open('build/' + n, 'rb').read(), '/tmp/' + n)
@@ -55,8 +56,25 @@ def collect(port=None):
     if off: return say('hardware sample skipped: look at the clocks first')  # reading a block without its clock can stop the camera
     for n, s in got.items():
         if s: snap(n + '-mainline', s[0], 120, 2)
+TESTS = ['build/live/play/' + n for n in ('a-ack', 'b-mode', 'c-restart', 'd-both')]  # from tools/live_scripts.py
+BUFFERS = {'raw-a': (0x94a28800, 0x2b0800), 'raw-b': (0x94cd9000, 0x2b0800), 'live-a': (PICTURES['live-a'], FRAME), 'live-b': (PICTURES['live-b'], FRAME)}
+def tests(port=None, scripts=TESTS, back=True):
+    """Run the prepared scripts one after another and look for new pictures after each. Then restart into Sony's software, so the battery is not left running."""
+    import camsh
+    for f in scripts: subprocess.run([sys.executable, 'tools/check_script.py', f], check=True, stdout=subprocess.DEVNULL)
+    cam = camsh.Camera(port); run = lambda c, t=30: cam.run(c, t)[1].decode(errors='replace').strip()
+    for n in ('play', 'grab'): cam.push(open('build/' + n, 'rb').read(), '/tmp/' + n)
+    run('chmod 755 /tmp/play /tmp/grab'); sums = lambda: {n: run('/tmp/grab %x %x /tmp/x && md5sum /tmp/x' % b)[:32] for n, b in BUFFERS.items()}
+    old = sums(); report = open(OUT + '/tests.txt', 'w')
+    for f in scripts:
+        n = os.path.basename(f); cam.push(open(f, 'rb').read(), '/tmp/s'); out = run('/tmp/play /tmp/s; echo "exit $?"', 40); new = sums(); fresh = [b for b in new if new[b] != old[b]]; old = new
+        say('test', n, '| new picture data in:', ' '.join(fresh) or 'none'); print(out); report.write('== %s, new: %s\n%s\n' % (n, fresh, out)); report.flush()
+        for b in fresh: run('/tmp/grab %x %x /tmp/x' % BUFFERS[b]); open('%s/%s-%s.mem' % (OUT, n, b), 'wb').write(cam.pull('/tmp/x'))
+    print(run('dmesg | tail -4'))
+    if back: run('(sleep 1; reboot -f) > /dev/null 2>&1 &', 5); say('going back to Sony software')
 if __name__ == '__main__':
-    os.makedirs(OUT, mode=0o700, exist_ok=True); h = ls.h
+    OUT = next(d for d in ('build/live/take%d' % n for n in range(2, 1000)) if not os.path.exists(d))  # build/live/take is the snapshot that live_call.py works from
+    os.makedirs(OUT, mode=0o700); h = ls.h; say('results go to', OUT)
     if '054c:08e7' in h.usb():  # run on a fresh start only: the battery has emptied after about 20 minutes before
         say('the camera is already on, waiting until it is switched off')
         while '054c:08e7' in h.usb(): time.sleep(1)
@@ -66,7 +84,7 @@ if __name__ == '__main__':
     gone = None if h.wait_usb('054c:08e7', 30) else time.time() - 30  # leaving service mode makes the camera drop off for a moment
     while time.time() < end:
         now = ' '.join(h.usb())
-        if '0525:a4a7' in now: say('mainline is running'); time.sleep(2); collect(); say('COLLECTED, the camera is still running mainline'); break
+        if '0525:a4a7' in now: say('mainline is running'); time.sleep(2); collect(); say('COLLECTED'); tests(); break
         if '054c' in now: seen = gone and time.time() - gone > 8; gone = gone if seen else None
         elif not gone: gone = time.time()
         if '054c:08e7' in now and gone and time.time() - gone > 8: say('Sony software came back instead'); time.sleep(6); ls.service(sony_log); break
