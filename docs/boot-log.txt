@@ -1,0 +1,107 @@
+Booting Linux on physical CPU 0x0
+Linux version 7.4.0 (a5100@build) (clang version 23.1.7, LLD 23.1.7) #18 SMP Mon Dec 28 06:49:20 NZDT 2026
+CPU: ARMv7 Processor [410fc051] revision 1 (ARMv7), cr=50c5387d
+CPU: PIPT / VIPT nonaliasing data cache, VIPT aliasing instruction cache
+OF: fdt: Machine model: Sony ILCE-5100
+earlycon: pl11 MMIO:0xf2000000 (options '115200n8')
+printk: legacy bootconsole [pl11] enabled
+Memory policy: Data cache writealloc
+OF: reserved mem: Reserved memory: No reserved-memory node in the DT
+Zone ranges:
+  Normal   [mem 0x0000000080000000-0x000000008fffffff]
+Movable zone start for each node
+Early memory node ranges
+  node   0: [mem 0x0000000080000000-0x000000008fffffff]
+Initmem setup node 0 [mem 0x0000000080000000-0x000000008fffffff]
+percpu: Embedded 11 pages/cpu s14348 r8192 d22516 u45056
+pcpu-alloc: s14348 r8192 d22516 u45056 alloc=11*4096
+pcpu-alloc: [0] 0 [0] 1 [0] 2 [0] 3 
+Kernel command line: earlycon loglevel=8 console=tty0 console=ttyAMA0 console=ttyGS0
+printk: log buffer data + meta data: 131072 + 409600 = 540672 bytes
+Dentry cache hash table entries: 32768 (order: 5, 131072 bytes, linear)
+Inode-cache hash table entries: 16384 (order: 4, 65536 bytes, linear)
+Built 1 zonelists, mobility grouping on.  Total pages: 65536
+mem auto-init: stack:all(zero), heap alloc:off, heap free:off
+SLUB: HWalign=32, Order=0-1, MinObjects=0, CPUs=4, Nodes=1
+rcu: Hierarchical RCU implementation.
+rcu: RCU calculated value of scheduler-enlistment delay is 10 jiffies.
+NR_IRQS: 16, nr_irqs: 16, preallocated irqs: 16
+rcu: srcu_init: Setting srcu_struct sizes based on contention.
+clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+sched_clock: 64 bits at 252MHz, resolution 3ns, wraps every 2199023255551ns
+clocksource: arm_global_timer: mask: 0xffffffffffffffff max_cycles: 0x3a1e718453, max_idle_ns: 440795214724 ns
+Switching to timer-based delay loop, resolution 3ns
+Console: colour dummy device 80x30
+printk: legacy console [tty0] enabled
+Calibrating delay loop (skipped), value calculated using timer frequency.. 504.00 BogoMIPS (lpj=2520000)
+CPU: Testing write buffer coherency: ok
+pid_max: default: 32768 minimum: 301
+Mount-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+Mountpoint-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+VFS: Finished mounting rootfs on nullfs
+CPU0: thread -1, cpu 0, socket 0, mpidr 80000000
+Setting up static identity map for 0x80100000 - 0x80100052
+rcu: Hierarchical SRCU implementation.
+rcu: 	Max phase no-delay instances is 1000.
+smp: Bringing up secondary CPUs ...
+CPU1: thread -1, cpu 1, socket 0, mpidr 80000001
+CPU2: thread -1, cpu 2, socket 0, mpidr 80000002
+CPU3: thread -1, cpu 3, socket 0, mpidr 80000003
+smp: Brought up 1 node, 4 CPUs
+SMP: Total of 4 processors activated (2016.00 BogoMIPS).
+CPU: All CPU(s) started in SVC mode.
+Memory: 205688K/262144K available (3072K kernel code, 528K rwdata, 1300K rodata, 1024K init, 188K bss, 55624K reserved, 0K cma-reserved)
+devtmpfs: initialized
+VFP support v0.3: implementor 41 architecture 2 part 30 variant 5 rev 1
+posixtimers hash table entries: 2048 (order: 2, 16384 bytes, linear)
+futex hash table entries: 1024 (65536 bytes on 1 NUMA nodes, total 64 KiB, linear).
+NET: Registered PF_NETLINK/PF_ROUTE protocol family
+DMA: preallocated 256 KiB pool for atomic coherent allocations
+Serial: AMBA PL011 UART driver
+f2000000.serial: ttyAMA0 MMIO:0xf2000000 (irq = 25, base_baud = 0) is a PL011 rev3
+printk: console [ttyAMA0] enabled
+pps_core: LinuxPPS API ver. 1 registered
+pps_core: Software ver. 5.3.6 - Copyright 2005-2007 Rodolfo Giometti
+PTP clock support registered
+clocksource: Switched to clocksource arm_global_timer
+NET: Registered PF_INET protocol family
+IP idents hash table entries: 4096 (order: 3, 32768 bytes, linear)
+tcp_listen_portaddr_hash hash table entries: 512 (order: 0, 4096 bytes, linear)
+TCP established hash table entries: 2048 (order: 1, 8192 bytes, linear)
+TCP bind hash table entries: 2048 (order: 3, 32768 bytes, linear)
+TCP: Hash tables configured (established 2048 bind 2048)
+UDP hash table entries: 256 (order: 2, 14336 bytes, linear)
+NET: Registered PF_UNIX/PF_LOCAL protocol family
+NET: Registered PF_INET6 protocol family
+Segment Routing with IPv6
+In-situ OAM (IOAM) with IPv6
+Initialise system trusted keyrings
+workingset: timestamp_bits=30 (anon: 25) max_order=16 bucket_order=0 (anon: 0)
+Key type asymmetric registered
+Asymmetric key parser 'x509' registered
+[drm] Initialized cxd90014 1.0.0 for f3441300.display on minor 0
+Console: switching to colour frame buffer device 80x30
+cxd90014-display f3441300.display: [drm] fb0: cxd90014drmfb frame buffer device
+printk: legacy console [ttyGS0] enabled
+printk: legacy bootconsole [pl11] disabled
+g_serial gadget.0: Gadget Serial v2.4
+g_serial gadget.0: g_serial ready
+input: keys-gpio as /devices/platform/keys-gpio/input/input0
+sit: IPv6, IPv4 and MPLS over IPv4 tunneling driver
+NET: Registered PF_PACKET protocol family
+Registering SWP/SWPB emulation handler
+Loading compiled-in X.509 certificates
+input: keys-pad as /devices/platform/keys-pad/input/input1
+input: keys-help as /devices/platform/keys-help/input/input2
+input: keys-zoom as /devices/platform/keys-zoom/input/input3
+clk: Disabling unused clocks
+Freeing unused kernel image (initmem) memory: 1024K
+Run /init as init process
+  with arguments:
+    /init
+  with environment:
+    HOME=/
+    TERM=linux
+f_usb20hdc_udc f0210000.usb: connected at high-speed
+f_usb20hdc_udc f0210000.usb: connected at high-speed
+random: crng init done

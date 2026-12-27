@@ -1,0 +1,9 @@
+.venv/
+.avd/
+.keys/
+build/
+secrets/
+vendor/
+backup/
+app/assets/config.json
+__pycache__/

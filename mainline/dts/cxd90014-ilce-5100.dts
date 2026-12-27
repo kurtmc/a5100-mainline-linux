@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/dts-v1/;
+/* The loader parks the other three cores here. */
+/memreserve/ 0x80000000 0x1000;
+/* Sony's camera program owns these after a normal start. Its hardware may still read or write them. */
+/memreserve/ 0x82d90000 0x13b1000;
+/memreserve/ 0x8e680000 0x1980000;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include "cxd90014.dtsi"
+
+/ {
+	model = "Sony ILCE-5100";
+	compatible = "sony,ilce-5100", "sony,cxd90014";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "earlycon loglevel=8 console=tty0 console=ttyAMA0 console=ttyGS0";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x10000000>;
+	};
+
+	/* Settings 00f90138 and 00f90109. The chip answers on SDIO without it, but never becomes ready. */
+	reg_wifi: regulator-wifi {
+		compatible = "regulator-fixed";
+		regulator-name = "wifi";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio6 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+	};
+
+	/* Settings 00f90365 and 00f90366. */
+	wifi_pwrseq: pwrseq-wifi {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpio1 4 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <200>;
+	};
+
+	/*
+	 * Readings measured on a camera. The ADC driver reports one count as one millivolt.
+	 * The centre button, playback, wheel and flash buttons are not on these inputs.
+	 */
+	keys-pad {
+		compatible = "adc-keys";
+		io-channels = <&adc1 1>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <850000>;
+		poll-interval = <20>;
+
+		button-menu {
+			label = "Menu";
+			linux,code = <KEY_MENU>;
+			press-threshold-microvolt = <0>;
+		};
+
+		button-up {
+			label = "Up";
+			linux,code = <KEY_UP>;
+			press-threshold-microvolt = <177000>;
+		};
+
+		button-left {
+			label = "Left";
+			linux,code = <KEY_LEFT>;
+			press-threshold-microvolt = <354000>;
+		};
+
+		button-down {
+			label = "Down";
+			linux,code = <KEY_DOWN>;
+			press-threshold-microvolt = <506000>;
+		};
+
+		button-right {
+			label = "Right";
+			linux,code = <KEY_RIGHT>;
+			press-threshold-microvolt = <677000>;
+		};
+	};
+
+	keys-help {
+		compatible = "adc-keys";
+		io-channels = <&adc1 0>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <500000>;
+		poll-interval = <20>;
+
+		button-help {
+			label = "Help";
+			linux,code = <KEY_HELP>;
+			press-threshold-microvolt = <10000>;
+		};
+	};
+
+	keys-zoom {
+		compatible = "adc-keys";
+		io-channels = <&adc1 3>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <750000>;
+		poll-interval = <20>;
+
+		button-wide-fast {
+			label = "Zoom out, fast";
+			linux,code = <KEY_ZOOMOUT>;
+			press-threshold-microvolt = <215000>;
+		};
+
+		button-tele-fast {
+			label = "Zoom in, fast";
+			linux,code = <KEY_ZOOMIN>;
+			press-threshold-microvolt = <317000>;
+		};
+
+		button-tele-slow {
+			label = "Zoom in";
+			linux,code = <KEY_ZOOMIN>;
+			press-threshold-microvolt = <410000>;
+		};
+
+		button-wide-slow {
+			label = "Zoom out";
+			linux,code = <KEY_ZOOMOUT>;
+			press-threshold-microvolt = <481000>;
+		};
+	};
+
+	keys-gpio {
+		compatible = "gpio-keys-polled";
+		poll-interval = <10>;
+
+		button-focus {
+			label = "Shutter, half pressed";
+			linux,code = <KEY_CAMERA_FOCUS>;
+			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
+		};
+
+		button-shutter {
+			label = "Shutter";
+			linux,code = <KEY_CAMERA>;
+			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+		};
+
+		button-movie {
+			label = "Movie";
+			linux,code = <KEY_RECORD>;
+			gpios = <&gpio10 10 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&adc1 {
+	status = "okay";
+};
+
+&display {
+	status = "okay";
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&gpio1 {
+	status = "okay";
+};
+
+&gpio6 {
+	status = "okay";
+};
+
+&gpio10 {
+	status = "okay";
+};
+
+/* Atheros AR6003 Wi-Fi */
+&sdif1 {
+	mmc-pwrseq = <&wifi_pwrseq>;
+	vmmc-supply = <&reg_wifi>;
+	bus-width = <4>;
+	max-frequency = <25000000>;
+	non-removable;
+	no-mmc;
+	no-sd;
+	no-1-8-v;
+	status = "okay";
+};

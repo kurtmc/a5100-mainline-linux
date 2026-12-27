@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/* Sony CXD90014 ("BIONZ X"). Addresses come from Sony's GPL Linux 3.0.27 source for this chip. */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&gic>;
+
+	cpus {
+		/* The boot loader parks cores 1 to 3 in the page at 0x80000000. */
+		enable-method = "sony,cxd90014-smp";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a5";
+			reg = <0>;
+		};
+		cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a5";
+			reg = <1>;
+			cpu-release-addr = <0x80000104>;
+		};
+		cpu@2 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a5";
+			reg = <2>;
+			cpu-release-addr = <0x80000108>;
+		};
+		cpu@3 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a5";
+			reg = <3>;
+			cpu-release-addr = <0x8000010c>;
+		};
+	};
+
+	periph_clk: clock-periph {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <252000000>;
+	};
+
+	uart_clk: clock-uart {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <48000000>;
+	};
+
+	/* Left as the boot loader set it: 768 MHz divided by 4, from Sony's divider table. */
+	sdif_pll: clock-sdif {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <192000000>;
+	};
+
+	reboot {
+		compatible = "syscon-reboot";
+		regmap = <&misc>;
+		offset = <0x44>;
+		value = <0x11>;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		clkrst: clock-controller@f2a30000 {
+			compatible = "sony,cxd90014-clkrst";
+			reg = <0xf2a30000 0x100>;
+			clocks = <&sdif_pll>;
+			#clock-cells = <1>;
+		};
+
+		/* Bit 6 keeps the slot 1 pads off while it is set. */
+		sdif1_pads: reset-controller@f2912350 {
+			compatible = "snps,dw-high-reset";
+			reg = <0xf2912350 0x4>;
+			#reset-cells = <1>;
+		};
+
+		/* Fujitsu SD host. Slot 0 is the memory card. */
+		sdif1: mmc@f0301000 {
+			compatible = "fujitsu,mb86s70-sdhci-3.0";
+			reg = <0xf0301000 0x1000>;
+			interrupts = <GIC_SPI 189 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clkrst 1>, <&clkrst 1>;
+			clock-names = "iface", "core";
+			resets = <&sdif1_pads 6>;
+			/* Base clock 192 MHz. The timeout clock is unknown, so claim the fastest one that fits. */
+			sdhci-caps-mask = <0x0 0xffff>;
+			sdhci-caps = <0x0 0xc0bf>;
+			status = "disabled";
+		};
+
+		usb@f0210000 {
+			compatible = "fujitsu,f-usb20hdc";
+			reg = <0xf0210000 0x20000>;
+			interrupts = <GIC_SPI 195 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		uart0: serial@f2000000 {
+			compatible = "arm,pl011", "arm,primecell";
+			arm,primecell-periphid = <0x00341011>;
+			reg = <0xf2000000 0x1000>;
+			interrupts = <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&uart_clk>, <&uart_clk>;
+			clock-names = "uartclk", "apb_pclk";
+		};
+
+		adc0: adc@f2406000 {
+			compatible = "sony,cxd90014-adc";
+			reg = <0xf2406000 0x100>;
+			#io-channel-cells = <1>;
+			status = "disabled";
+		};
+
+		adc1: adc@f2407000 {
+			compatible = "sony,cxd90014-adc";
+			reg = <0xf2407000 0x100>;
+			#io-channel-cells = <1>;
+			status = "disabled";
+		};
+
+		gpio0: gpio@f2910000 {
+			compatible = "sony,cxd90014-gpio";
+			reg = <0xf2910000 0x100>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "disabled";
+		};
+
+		gpio1: gpio@f2910100 {
+			compatible = "sony,cxd90014-gpio";
+			reg = <0xf2910100 0x100>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "disabled";
+		};
+
+		gpio6: gpio@f2910600 {
+			compatible = "sony,cxd90014-gpio";
+			reg = <0xf2910600 0x100>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "disabled";
+		};
+
+		gpio10: gpio@f2910a00 {
+			compatible = "sony,cxd90014-gpio";
+			reg = <0xf2910a00 0x100>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "disabled";
+		};
+
+		/* 640x480, set up by Sony's software before Linux starts. The picture lies above the memory Linux uses. */
+		display: display@f3441300 {
+			compatible = "sony,cxd90014-display";
+			reg = <0xf3441300 0x80>, <0xf2405200 0x200>, <0x92ec0000 0x96000>;
+			reg-names = "reader", "panel", "picture";
+			interrupts = <GIC_SPI 64 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&clkrst 4>, <&clkrst 3>;
+			status = "disabled";
+		};
+
+		misc: syscon@f2915000 {
+			compatible = "syscon";
+			reg = <0xf2915000 0x1000>;
+		};
+
+		scu@f8000000 {
+			compatible = "arm,cortex-a5-scu";
+			reg = <0xf8000000 0x100>;
+		};
+
+		timer@f8000200 {
+			compatible = "arm,cortex-a5-global-timer", "arm,cortex-a9-global-timer";
+			reg = <0xf8000200 0x20>;
+			interrupts = <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_EDGE_RISING)>;
+			clocks = <&periph_clk>;
+		};
+
+		gic: interrupt-controller@f8001000 {
+			compatible = "arm,cortex-a5-gic", "arm,cortex-a9-gic";
+			#interrupt-cells = <3>;
+			#address-cells = <0>;
+			interrupt-controller;
+			reg = <0xf8001000 0x1000>, <0xf8000100 0x100>;
+		};
+	};
+};

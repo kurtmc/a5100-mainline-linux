@@ -1,0 +1,77 @@
+# a5100 hardware notes
+
+Addresses are physical. "Measured" means seen on a camera, "traced" means read from Sony's code or run in an emulator, "inferred" means it fits but is not proven.
+
+## Main chip and memory
+
+- Sony CXD90014, 4x Cortex-A5. RAM starts at 0x80000000, GIC at 0xf8001000, L2 cache controller (PL310) at 0xf8002000.
+- Sony runs Linux 3.0.27 on it with a real-time system ("LIRO") inside. The camera program is `av-cam.bin`, position-independent Thumb-2.
+- After a normal start Sony's Linux uses 0x80000000-0x8fffffff and 0x9c000000-0xbfffffff. The camera program owns 0x82d90000-0x84141000 and 0x8e680000-0x90000000. 0x90f00000-0x912fffff was unused.
+- A normal start gives every core a 500 ms watchdog (0xf8000620). It must be stopped before the switch.
+- Writing the L2 controller's offset 0x77c throws away unsaved data. 0x7fc saves it first. On a running system the first one resets the camera.
+- Restart: write 0x11 to 0xf2915044.
+
+## Clocks and pins
+
+- Clock block 0xf2a30000. Each register has a value word, a set word at +4 and a clear word at +8.
+- SD slot 1 (Wi-Fi): 0x70 bits 8-11. Serial port 1 (screen): 0x30 bit 25 and 0xb0 bit 12.
+- Pin banks at 0xf2910000 + 0x100 x bank: direction +0x00, input +0x10, input enable +0x20, function +0x30 (1 = plain pin, 0 = built-in function), output +0x40. Set and clear words as above.
+
+| Pin | Use |
+|---|---|
+| 0.1 / 0.13 | shutter half / full, active low |
+| 10.10 | movie button, active low |
+| 1.2 | screen serial select |
+| 1.4 | Wi-Fi chip reset |
+| 6.2 | Wi-Fi power. Without it the chip answers but never becomes ready |
+| 0.6 | card power |
+| 3.20 | flash unit. **Do not drive** |
+| 5.4 | lens line. **Do not drive** |
+
+## Buttons
+
+Most buttons are resistor ladders on converter 1 (0xf2407000), channels 0, 1 and 3. The values are in the device tree.
+Centre, playback, wheel and flash buttons go through the power chip (traced, not working yet).
+
+## Screen
+
+- Display block 0xf3440000, timing 0xf3402000 (frame counter 0xf3402098), panel serial port 0xf2405200.
+- 640x480 at 50 frames a second after a normal start. 16 bits a pixel: red, green, blue, opacity, 4 bits each, red in the top bits. 1280 bytes a line.
+- **The picture reader at 0xf3441300 works through one picture and stops.** Writing 3 to it starts the next one. This has to happen every frame, or the screen repeats the last line it was given.
+- Reader registers: +0x00 control, +0x10 current read address, +0x20 picture address, +0x24 bytes a line, +0x2c lines minus one.
+- GIC interrupts 96 and 97 (SPI 64 and 65) pulse for about 60 us at every frame, together with the frame counter.
+- The panel needs 8 serial commands to wake up (`mainline/panel-start.txt`), two frames apart. In them, `fd` selects a page and the rest are register and value pairs.
+- 0xf3440040/48/50/58 set bits and 0xf3440044/4c/54/5c clear them. Reading gives the current state, so writing back what you read switches things off. Doing that to 0xf344004c turned the panel solid white.
+- 0xf3440414 bit 0 selects 32 bits a pixel. 0xf3445538 holds the layer switches.
+- The reader at 0xf3441380 looks the same but belongs to the other output.
+
+## Power chip ("Darwin")
+
+- A separate Cortex-M controller on serial port 3 (0xf2405600), with its own firmware.
+- It is told a state at start: 7 = normal, 4 = update mode. In state 4 it never powers the screen (traced), which is why a kernel started from update mode has a dark screen. The sensor is probably the same (inferred).
+- States 1 and 3 switch off or restart. **Do not send it anything you have not traced.**
+
+## Wi-Fi
+
+- Atheros AR6003 hw 2.1.1 (SDIO 0271:0301) on the second Fujitsu SD controller, 0xf0301000. Mainline `ath6kl` and `sdhci_f_sdh30` drive it.
+- 0xf2912350 bit 6 must be clear for the pads to work.
+- It needs Sony's firmware files from the camera or its update. `tools/wifi_bundle.sh` packs them.
+
+## USB
+
+Fujitsu F_USB20HDC at 0xf0210000. The driver here uses plain register transfers, no DMA.
+
+| USB id | Camera state |
+|---|---|
+| 054c:0994 | off or charging |
+| 054c:08e7 | on, MTP |
+| 054c:07cd | on, mass storage |
+| 054c:0336, 054c:02a9 | service mode |
+| 054c:03e2 | update mode |
+| 0525:a4a7 | mainline Linux from this project |
+
+## Image sensor
+
+- Sony IMX210. Its driver in the camera program is `Camera::Imager::C_Imager_IMX210`: power-on at file offset 0x18f994, power-off at 0x19038c (firmware 3.10).
+- Its control lines are bits in a block at 0xfc029000: level +0x00, direction +0x10, mode +0x20. `tools/av_sensor_pins.py` prints which bit is which.
+- Nothing has been tried on the camera yet.

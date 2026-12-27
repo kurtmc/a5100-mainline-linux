@@ -1,0 +1,5 @@
+{
+  "clientId": "", "clientSecret": "", "refreshToken": "",
+  "tokenUrl": "https://oauth2.googleapis.com/token",
+  "apiBase": "https://photoslibrary.googleapis.com/v1"
+}

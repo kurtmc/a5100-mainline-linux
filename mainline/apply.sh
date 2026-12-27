@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Add CXD90014 support to a mainline kernel tree. Safe to run again.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd); tree=$1; dts=$tree/arch/arm/boot/dts
+grep -q 'config ARCH_CXD90014' "$tree/arch/arm/Kconfig.platforms" || cat >> "$tree/arch/arm/Kconfig.platforms" <<'K'
+
+config ARCH_CXD90014
+	bool "Sony CXD90014 (BIONZ X) cameras"
+	depends on ARCH_MULTI_V7
+	select ARM_AMBA
+	select ARM_GIC
+	select ARM_GLOBAL_TIMER
+	select HAVE_ARM_SCU if SMP
+	select HAVE_ARM_TWD if SMP
+	select MFD_SYSCON
+	help
+	  Support for Sony cameras built on the CXD90014, such as the ILCE-5100.
+K
+mkdir -p "$dts/sony"; cp "$here"/dts/*.dts* "$dts/sony/"
+printf '# SPDX-License-Identifier: GPL-2.0\ndtb-$(CONFIG_ARCH_CXD90014) += cxd90014-ilce-5100.dtb\n' > "$dts/sony/Makefile"
+grep -q '^subdir-y += sony$' "$dts/Makefile" || echo 'subdir-y += sony' >> "$dts/Makefile"
+udc=$tree/drivers/usb/gadget/udc
+cp "$here/drivers/f_usb20hdc_udc.c" "$udc/"
+grep -q USB_F_USB20HDC "$udc/Makefile" || echo 'obj-$(CONFIG_USB_F_USB20HDC) += f_usb20hdc_udc.o' >> "$udc/Makefile"
+grep -q USB_F_USB20HDC "$udc/Kconfig" || sed -i '0,/^config USB_GR_UDC/s//config USB_F_USB20HDC\n\ttristate "Fujitsu F_USB20HDC USB device controller"\n\tdepends on HAS_IOMEM \&\& OF\n\thelp\n\t  USB device controller of the Sony CXD90014.\n\n&/' "$udc/Kconfig"
+mkdir -p "$tree/arch/arm/mach-cxd90014"; cp "$here"/mach/* "$tree/arch/arm/mach-cxd90014/"
+grep -q CONFIG_ARCH_CXD90014 "$tree/arch/arm/Makefile" || sed -i '/^machine-$(CONFIG_ARCH_BCM)/a machine-$(CONFIG_ARCH_CXD90014)	+= cxd90014' "$tree/arch/arm/Makefile"
+cp "$here/drivers/gpio-cxd90014.c" "$tree/drivers/gpio/"; cp "$here/drivers/cxd90014_adc.c" "$tree/drivers/iio/adc/"
+grep -q GPIO_CXD90014 "$tree/drivers/gpio/Makefile" || echo 'obj-$(CONFIG_GPIO_CXD90014) += gpio-cxd90014.o' >> "$tree/drivers/gpio/Makefile"
+grep -q GPIO_CXD90014 "$tree/drivers/gpio/Kconfig" || sed -i '0,/^config GPIO_DWAPB/s//config GPIO_CXD90014\n\tbool "Sony CXD90014 GPIO"\n\tdepends on ARCH_CXD90014\n\tselect GPIO_GENERIC\n\n&/' "$tree/drivers/gpio/Kconfig"
+grep -q CXD90014_ADC "$tree/drivers/iio/adc/Makefile" || echo 'obj-$(CONFIG_CXD90014_ADC) += cxd90014_adc.o' >> "$tree/drivers/iio/adc/Makefile"
+grep -q CXD90014_ADC "$tree/drivers/iio/adc/Kconfig" || sed -i '0,/^config EP93XX_ADC/s//config CXD90014_ADC\n\tbool "Sony CXD90014 ADC"\n\tdepends on ARCH_CXD90014\n\n&/' "$tree/drivers/iio/adc/Kconfig"
+cp "$here/drivers/clk-cxd90014.c" "$tree/drivers/clk/"
+grep -q clk-cxd90014 "$tree/drivers/clk/Makefile" || echo 'obj-$(CONFIG_ARCH_CXD90014) += clk-cxd90014.o' >> "$tree/drivers/clk/Makefile"
+tiny=$tree/drivers/gpu/drm/tiny; cp "$here/drivers/cxd90014_drm.c" "$tiny/"
+grep -q DRM_CXD90014 "$tiny/Makefile" || echo 'obj-$(CONFIG_DRM_CXD90014) += cxd90014_drm.o' >> "$tiny/Makefile"
+grep -q DRM_CXD90014 "$tiny/Kconfig" || printf '\nconfig DRM_CXD90014\n\ttristate "Sony CXD90014 camera screen"\n\tdepends on DRM && MMU && ARCH_CXD90014\n\tselect DRM_CLIENT_SELECTION\n\tselect DRM_GEM_SHMEM_HELPER\n\tselect DRM_KMS_HELPER\n\thelp\n\t  The screen on the back of Sony cameras such as the ILCE-5100.\n' >> "$tiny/Kconfig"
