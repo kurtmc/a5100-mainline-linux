@@ -56,7 +56,7 @@ def collect(port=None):
     if off: return say('hardware sample skipped: look at the clocks first')  # reading a block without its clock can stop the camera
     for n, s in got.items():
         if s: snap(n + '-mainline', s[0], 120, 2)
-TESTS = ['frames 1000 t', 'build/live/play/b-mode', 'frames 1000 sc2dkot', 'build/live/play/e-setup', 'frames 1500 sc2dkot', 'build/live/play/f-power', 'frames 1500 sc2dkot', 'frames 1500 c2dkot', 'frames 1000 cdkot']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
+TESTS = ['frames 1000 gt', 'frames 1500 cg2t', 'frames 1500 cg2dkot', 'frames 1500 cG2dkot', 'build/live/play/b-mode', 'frames 1500 cg2dkot', 'frames 1500 scG2dkot', 'build/live/play/f-power', 'frames 2000 scG2dkot']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
 BUFFERS = {'raw-a': (0x94a28800, 0x2b0800), 'raw-b': (0x94cd9000, 0x2b0800), 'live-a': (PICTURES['live-a'], FRAME), 'live-b': (PICTURES['live-b'], FRAME)}
 def tests(port=None, scripts=TESTS, back=True):
     """Run the prepared scripts one after another and look for new pictures after each. Then restart into Sony's software, so the battery is not left running."""
@@ -77,7 +77,7 @@ def tests(port=None, scripts=TESTS, back=True):
         s = sample(open('%s/%s.bin' % (OUT, n), 'rb').read())
         if not s: continue
         cam.push((' '.join('%x' % a for a in s[0]) + '\n').encode(), '/tmp/l')
-        said = run('/tmp/frames 4000 c2dkot > /tmp/f & sleep 1; /tmp/regsnap /dev/mem /tmp/l /tmp/o 120 10; echo returned $?; wait; grep events: /tmp/f'); open('%s/%s-frames.bin' % (OUT, n), 'wb').write(cam.pull('/tmp/o')); say(n, 'sampled with the helper:', said)
+        said = run('/tmp/frames 4000 cg2dkot > /tmp/f & sleep 1; /tmp/regsnap /dev/mem /tmp/l /tmp/o 120 10; echo returned $?; wait; grep events: /tmp/f'); open('%s/%s-frames.bin' % (OUT, n), 'wb').write(cam.pull('/tmp/o')); say(n, 'sampled with the helper:', said)
     print(run('dmesg | tail -4'))
     if back: run('(sleep 1; reboot -f) > /dev/null 2>&1 &', 5); say('going back to Sony software')
 if __name__ == '__main__':

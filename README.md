@@ -16,7 +16,7 @@ This is a hardware port in progress, not a replacement for Sony's software. **It
 | Shutter (half and full), movie, menu, arrows, help, zoom lever | works | each pressed in a fixed order, kernel started from update mode |
 | Wi-Fi (Atheros AR6003) | works | joined a network, 13 Mbit/s each way, kernel started from update mode |
 | Centre button, playback, wheel, flash button | not yet | they sit behind the power chip |
-| Image sensor (Sony IMX210), photos | not yet | Sony's driver has been located and partly traced |
+| Image sensor (Sony IMX210), photos | not yet | the sensor and picture hardware stay powered after a switch during live view, but no picture arrives yet. See `docs/hardware.md` |
 | Memory card, battery level, sound, HDMI, sleep | not started | |
 
 Everything here was tried on **one camera with firmware 3.10**. Other models use the same chip (CXD90014, "BIONZ X"), but nothing has been tried on them.

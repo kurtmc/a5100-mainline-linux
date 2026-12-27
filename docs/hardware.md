@@ -74,4 +74,22 @@ Fujitsu F_USB20HDC at 0xf0210000. The driver here uses plain register transfers,
 
 - Sony IMX210. Its driver in the camera program is `Camera::Imager::C_Imager_IMX210`: power-on at file offset 0x18f994, power-off at 0x19038c (firmware 3.10).
 - Its control lines are bits in a block at 0xfc029000: level +0x00, direction +0x10, mode +0x20. `tools/av_sensor_pins.py` prints which bit is which.
-- Nothing has been tried on the camera yet.
+- Start order in Sony's program: power on, setup (0x19026c), live view mode (0x190e68). Replaying all of it from mainline runs without errors, but that alone brings no picture.
+
+## Live view pictures
+
+Mainline does not take pictures yet. `tools/live_takeover.py` switches to mainline while Sony's live view runs, so the sensor and the picture hardware are already set up. Live view only runs with the USB cable out.
+
+Measured on the camera, under Sony's software:
+
+- 25 pictures a second. Colour picture 640x360, UYVY, two buffers at 0x93022000 and 0x930ed800. Raw picture 1728x570, compressed, 1152 bytes per line, two buffers at 0x94a28800 and 0x94cd9000.
+- Front end at 0xfc010000. 0xfc01ff00 reads as the number of the waiting event, write 1 when it is handled. Event 12 is a 20 ms tick (0xfc080110), event 8 a finished picture, event 0 a sent sensor message.
+- 0xfc080108 goes 8, 0x18, 8 with every picture (40 ms), and 0xfc0100fc shows a request for the next picture.
+
+Measured under mainline: clocks, power and the 20 ms tick go on, but no picture starts. 0xfc080108 stays 8. The front end takes requests and keeps waiting for a first picture.
+
+From Sony's code, not yet proven on the camera:
+
+- Each picture must be started. 0xfc016fd0 is a table of five address and value pairs that the hardware writes by itself at the next frame sync. Sony fills entries 2 to 4 (0xfc0a2210 = 1 and a pulse on 0xfc02a00c), clears 0xfc080104 bit 4 and sets 0xfc080108 bit 4. After they have fired it clears both again (0x56d732).
+- A request is 0xfc0100fc bit 0, with the settings bank in bit 4 (0x5c0724).
+- `mainline/initramfs/frames.c` does both. Code addresses are file offsets in `av-cam.bin`, firmware 3.10.
