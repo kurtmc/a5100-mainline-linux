@@ -5,7 +5,7 @@ Camera on with the cable in, wait a minute, unplug. Live view comes up, then Lin
 On the camera: mainline/initramfs/livesnap.c waits for live view, livejump.sh samples the hardware and starts mainline."""
 import os, struct, subprocess, sys, time
 sys.path.insert(0, 'tools')
-import live_snap as ls
+import live_check, live_snap as ls
 OUT = 'build/live/take'; WV, SNAP = ls.WV, ls.SNAP; say = ls.say
 FILES = {'livesnap': 'build/livesnap', 'regsnap': 'build/regsnap', 'livejump.sh': 'mainline/initramfs/livejump.sh', 'regs.txt': 'build/live/regs.txt', 'regs2.txt': 'build/live/regs2.txt', 'regs3.txt': 'build/live/regs3.txt',
          'payload.bin': 'build/nloader/payload.bin', 'mod.ko': 'build/nloader/a5100_nload.ko'}
@@ -43,6 +43,7 @@ def collect(port=None):
         open('%s/%s' % (OUT, name), 'wb').write(d); return d
     print(run('uname -r; uptime')); got = {n: sample(memory(n + '.bin', a, 80 * 4096)) for n, a in SAMPLES.items()}
     for n, s in got.items(): say(n, 'sampled under Sony: %d registers, %d rounds, %d ms' % (len(s[0]), len(s[1]), s[1][-1][0] // 1000) if s else 'NOT KEPT')
+    say('check before the switch\n' + live_check.summary(memory('check.bin', 0x90f08000, 0x8000)))
     def snap(name, addrs, rounds, ms): cam.push((' '.join('%x' % a for a in addrs) + '\n').encode(), '/tmp/l'); say(name, run('/tmp/regsnap /dev/mem /tmp/l /tmp/o %d %d; echo returned $?' % (rounds, ms)).strip()); d = cam.pull('/tmp/o'); open('%s/%s.bin' % (OUT, name), 'wb').write(d); return sample(d)
     a, rows = snap('memory', WATCH, 100, 10)
     for i, x in enumerate(a): say('picture memory %x changed %d times in %d ms' % (x, sum(p[i + 1] != q[i + 1] for p, q in zip(rows, rows[1:])), rows[-1][0] // 1000))
@@ -56,7 +57,7 @@ def collect(port=None):
     if off: return say('hardware sample skipped: look at the clocks first')  # reading a block without its clock can stop the camera
     for n, s in got.items():
         if s: snap(n + '-mainline', s[0], 120, 2)
-TESTS = ['frames 1000 gt', 'frames 1500 cg2t', 'frames 1500 cg2dkot', 'frames 1500 cG2dkot', 'build/live/play/b-mode', 'frames 1500 cg2dkot', 'frames 1500 scG2dkot', 'build/live/play/f-power', 'frames 2000 scG2dkot']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
+TESTS = ['frames 1000 gt', 'frames 1500 cg2dkot', 'build/live/play/b-mode', 'frames 1500 scG2dkot']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
 BUFFERS = {'raw-a': (0x94a28800, 0x2b0800), 'raw-b': (0x94cd9000, 0x2b0800), 'live-a': (PICTURES['live-a'], FRAME), 'live-b': (PICTURES['live-b'], FRAME)}
 def tests(port=None, scripts=TESTS, back=True):
     """Run the prepared scripts one after another and look for new pictures after each. Then restart into Sony's software, so the battery is not left running."""

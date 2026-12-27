@@ -40,6 +40,30 @@ extern const u8 stub_start[], stub_end[];
 #define ENOMEM		12
 #define ECANCELED	125
 
+/* The picture hardware, for check.h. The per-core watchdog keeps running during the check, so a hang restarts the camera. */
+static volatile u8 *front_end, *sync_timer, *link, *core;	/* fc010000, f3c30000, f3120000, f8000000 */
+static u32 watchdog_count;
+
+static volatile u32 *reg(u32 a)
+{
+	volatile u8 *base = a >> 20 == 0xfc0 ? front_end + (a - 0xfc010000u) : (a >> 12 == 0xf3c30 ? sync_timer : link) + (a & 0xfff);
+
+	return (volatile u32 *)base;
+}
+
+static u32 rd(u32 a) { u32 v = *reg(a); asm volatile("dmb" : : : "memory"); return v; }
+static void wr(u32 a, u32 v) { asm volatile("dsb" : : : "memory"); *reg(a) = v; }
+
+/* What Sony's kernel does on every timer tick. Only after its software was stopped. */
+static void pet(void)
+{
+	if (watchdog_count)
+		*(volatile u32 *)(core + 0x620) = watchdog_count;
+}
+
+#include "check.h"
+static volatile struct check_log *check_log;
+
 struct params { u32 src, dst, size, park, wdt_us, release, parked[4]; };
 
 #define cp_read(crn, op1, crm, op2) ({ u32 v; \
@@ -122,8 +146,19 @@ int init_module(void)
 	printk("a5100-nload: dry run passed, nothing started\n");
 	return -ECANCELED;
 #endif
+	front_end = __arm_ioremap(0xfc010000u, 0xa0000, MT_DEVICE);
+	sync_timer = __arm_ioremap(0xf3c30000u, 0x1000, MT_DEVICE);
+	link = __arm_ioremap(0xf3120000u, 0x1000, MT_DEVICE);
+	core = __arm_ioremap(0xf8000000u, 0x1000, MT_DEVICE);
+	check_log = __arm_ioremap(CHECK_LOG, CHECK_SIZE, MT_DEVICE);
+	if (!front_end || !sync_timer || !link || !core || !check_log)
+		return -ENOMEM;
+	check_sony(check_log);
 	printk("a5100-nload: starting the mainline kernel\n");
 	smp_call_function(go, 0, 0);
+	asm volatile("cpsid if" : : : "memory");
+	watchdog_count = *(volatile u32 *)(core + 0x620);
+	check_stopped(check_log);
 	go(0);
 	return 0;
 }

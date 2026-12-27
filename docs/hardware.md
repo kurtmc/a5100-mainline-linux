@@ -88,8 +88,10 @@ Measured on the camera, under Sony's software:
 
 Measured under mainline: clocks, power and the 20 ms tick go on, but no picture starts. 0xfc080108 stays 8. The front end takes requests and keeps waiting for a first picture.
 
-From Sony's code, not yet proven on the camera:
+From Sony's code:
 
 - Each picture must be started. 0xfc016fd0 is a table of five address and value pairs that the hardware writes by itself at the next frame sync. Sony fills entries 2 to 4 (0xfc0a2210 = 1 and a pulse on 0xfc02a00c), clears 0xfc080104 bit 4 and sets 0xfc080108 bit 4. After they have fired it clears both again (0x56d732).
+- 0xfc0a2210 bit 0 is the start request of the frame timing generator, bit 16 says that it runs. Under Sony it reads 0x10000 for less than 10 ms of every picture and never 1. Under mainline the table fires and the register stays 1, so the generator takes the request and never runs. Doing Sony's start sequence there, with or without a sensor restart, does not help (measured).
+- The last frame pulse (sync capture 4 at 0xf3c30030) always comes less than 40 ms before the first tick that nobody handled. So pictures stop within about 20 ms of the switch, before any mainline driver runs. Either a step of Sony's software is missing or the switch itself disturbs something. `mainline/nloader/check.h` tells the two apart: it runs the same picture loop before the switch, with Sony's software stopped.
 - A request is 0xfc0100fc bit 0, with the settings bank in bit 4 (0x5c0724).
 - `mainline/initramfs/frames.c` does both. Code addresses are file offsets in `av-cam.bin`, firmware 3.10.

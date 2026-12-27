@@ -248,6 +248,7 @@ static void cxd90014_init(MachineState *machine)
 
     create_unimplemented_device("cxd90014-io", 0xf0000000, 0x04000000);
     create_unimplemented_device("cxd90014-hio", 0xf8000000, 0x00100000);
+    create_unimplemented_device("cxd90014-camera", 0xfc000000, 0x00100000);
     memory_region_add_subregion(sysmem, RAM_BASE, machine->ram);
     memory_region_init_ram(esram, NULL, "cxd90014.esram", 16 * MiB, &error_fatal);
     memory_region_add_subregion(sysmem, 0xc0000000, esram);

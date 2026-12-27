@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static unsigned int t, reg_a[8192], reg_v[8192], pend12, pend8, next12 = 5000, next8, asked_bank, loads, bad_chain, fired, fire, armed, asked_once;
+static unsigned int t, reg_a[8192], reg_v[8192], pend12, pend8, next12 = 5000, next8, asked_bank, loads, bad_chain, fired, fire, armed, asked_once, messages;
 static unsigned int *reg(unsigned int a) { for (int i = 0; i < 8192; i++) { if (reg_a[i] == a) return &reg_v[i]; if (!reg_a[i]) { reg_a[i] = a; return &reg_v[i]; } } abort(); }
 static void fire_table(void)	/* 300 us after the tick, and it reports that with event 11 */
 {
@@ -14,6 +14,7 @@ static void fire_table(void)	/* 300 us after the tick, and it reports that with 
 	for (int i = 0; i < 6; i++)
 		if (*reg(0xfc016fe0 + 4 * i) != want[i]) { printf("BAD: armed with a wrong table\n"); exit(9); }
 	*reg(0xfc080104) |= 0x10;
+	*reg(0xfc088300) = 0;
 	fired = t;
 }
 static unsigned int now_us(void)
@@ -60,6 +61,7 @@ static void wr(unsigned int a, unsigned int v)
 	else if (a == 0xfc080104 && v == 0x10) { *reg(a) &= ~v; cleared = 1; }
 	else if (a == 0xfc080108 && (v == 8 || v == 0x18)) { *reg(a) = v; if (v == 0x18) armed = t; }
 	else if (a >= 0xfc016fe0 && a <= 0xfc016ff4) { if (v && *reg(0xfc080108) & 0x10) { printf("BAD: table changed while armed\n"); exit(9); } *reg(a) = v; }
+	else if (a == 0xfc088800 || a == 0xfc088808 || (a >= 0xfc088300 && a <= 0xfc0883c4)) { if (a == 0xfc088300 && *reg(a)) { printf("BAD: message loaded twice\n"); exit(9); } *reg(a) = v; messages += a == 0xfc0883c4; }
 	else if (a >= 0xfc0a2224 && a <= 0xfc0a2c4c) ;
 	else if (bank >= 0) loads++;
 	else if (a == 0xf3000048) *reg(a) &= ~v;
