@@ -56,20 +56,28 @@ def collect(port=None):
     if off: return say('hardware sample skipped: look at the clocks first')  # reading a block without its clock can stop the camera
     for n, s in got.items():
         if s: snap(n + '-mainline', s[0], 120, 2)
-TESTS = ['build/live/play/' + n for n in ('a-ack', 'b-mode', 'c-restart', 'd-both')]  # from tools/live_scripts.py
+TESTS = ['frames 400', 'frames 600 c', 'frames 600 c2', 'frames 800 c2ko', 'frames 800 c2dko', 'build/live/play/b-mode', 'frames 800 c2dko', 'frames 800 sc2dko', 'frames 800 cdko']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
 BUFFERS = {'raw-a': (0x94a28800, 0x2b0800), 'raw-b': (0x94cd9000, 0x2b0800), 'live-a': (PICTURES['live-a'], FRAME), 'live-b': (PICTURES['live-b'], FRAME)}
 def tests(port=None, scripts=TESTS, back=True):
     """Run the prepared scripts one after another and look for new pictures after each. Then restart into Sony's software, so the battery is not left running."""
     import camsh
-    for f in scripts: subprocess.run([sys.executable, 'tools/check_script.py', f], check=True, stdout=subprocess.DEVNULL)
+    files = [f for f in scripts if not f.startswith('frames ')]
+    for f in files: subprocess.run([sys.executable, 'tools/check_script.py', f], check=True, stdout=subprocess.DEVNULL)
     cam = camsh.Camera(port); run = lambda c, t=30: cam.run(c, t)[1].decode(errors='replace').strip()
-    for n in ('play', 'grab'): cam.push(open('build/' + n, 'rb').read(), '/tmp/' + n)
-    run('chmod 755 /tmp/play /tmp/grab'); sums = lambda: {n: run('/tmp/grab %x %x /tmp/x && md5sum /tmp/x' % b)[:32] for n, b in BUFFERS.items()}
+    for n in ('play', 'grab', 'frames'): cam.push(open('build/' + n, 'rb').read(), '/tmp/' + n)
+    run('chmod 755 /tmp/play /tmp/grab /tmp/frames'); sums = lambda: {n: run('/tmp/grab %x %x /tmp/x && md5sum /tmp/x' % b)[:32] for n, b in BUFFERS.items()}
     old = sums(); report = open(OUT + '/tests.txt', 'w')
-    for f in scripts:
-        n = os.path.basename(f); cam.push(open(f, 'rb').read(), '/tmp/s'); out = run('/tmp/play /tmp/s; echo "exit $?"', 40); new = sums(); fresh = [b for b in new if new[b] != old[b]]; old = new
+    for i, f in enumerate(scripts, 1):
+        n = '%d-%s' % (i, os.path.basename(f).replace(' ', '-')); command = '/tmp/' + f
+        if f in files: cam.push(open(f, 'rb').read(), '/tmp/s'); command = '/tmp/play /tmp/s'
+        out = run(command + '; echo "exit $?"', 40); new = sums(); fresh = [b for b in new if new[b] != old[b]]; old = new
         say('test', n, '| new picture data in:', ' '.join(fresh) or 'none'); print(out); report.write('== %s, new: %s\n%s\n' % (n, fresh, out)); report.flush()
         for b in fresh: run('/tmp/grab %x %x /tmp/x' % BUFFERS[b]); open('%s/%s-%s.mem' % (OUT, n, b), 'wb').write(cam.pull('/tmp/x'))
+    for n in SAMPLES:  # the same registers once more while the helper works, to compare with Sony's own frames (tools/live_compare.py)
+        s = sample(open('%s/%s.bin' % (OUT, n), 'rb').read())
+        if not s: continue
+        cam.push((' '.join('%x' % a for a in s[0]) + '\n').encode(), '/tmp/l')
+        said = run('/tmp/frames 4000 c2dko > /tmp/f & sleep 1; /tmp/regsnap /dev/mem /tmp/l /tmp/o 120 10; echo returned $?; wait; grep events: /tmp/f'); open('%s/%s-frames.bin' % (OUT, n), 'wb').write(cam.pull('/tmp/o')); say(n, 'sampled with the helper:', said)
     print(run('dmesg | tail -4'))
     if back: run('(sleep 1; reboot -f) > /dev/null 2>&1 &', 5); say('going back to Sony software')
 if __name__ == '__main__':
