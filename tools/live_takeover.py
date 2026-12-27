@@ -1,0 +1,74 @@
+"""Switch to mainline Linux while the camera's live view is running, so the image sensor is already set up and sending pictures. Memory only, no flash.
+
+live_takeover.py [SECONDS TO WAIT FOR THE CAMERA]
+Camera on with the cable in, wait a minute, unplug. Live view comes up, then Linux text. Plug the cable in again: this collects the results into build/live/take/.
+On the camera: mainline/initramfs/livesnap.c waits for live view, livejump.sh samples the hardware and starts mainline."""
+import os, struct, subprocess, sys, time
+sys.path.insert(0, 'tools')
+import live_snap as ls
+OUT = 'build/live/take'; WV, SNAP = ls.WV, ls.SNAP; say = ls.say
+FILES = {'livesnap': 'build/livesnap', 'regsnap': 'build/regsnap', 'livejump.sh': 'mainline/initramfs/livejump.sh', 'regs.txt': 'build/live/regs.txt', 'regs2.txt': 'build/live/regs2.txt',
+         'payload.bin': 'build/nloader/payload.bin', 'mod.ko': 'build/nloader/a5100_nload.ko'}
+SAMPLES = {'regs': 0x90f10000, 'regs2': 0x90f60000}  # where livejump.sh keeps them
+PICTURES = {'live-a': 0x93022000, 'live-b': 0x930ed800}; FRAME = 640 * 360 * 2  # found in the first recording
+WATCH = [a + 0x28000 for a in PICTURES.values()] + [0x930c4000, 0x9318f800, 0x94a78000, 0x94d28000, 0x9336d000, 0x96578000]
+def start(cam, sh):
+    for _ in range(3):  # left over from an earlier recording
+        if SNAP not in sh('cat /proc/mounts'): break
+        sh('umount %s' % SNAP, 1)
+    sh('mkdir -p %s; mount -t tmpfs -o size=4m tmpfs %s' % (SNAP, SNAP), 1)
+    if SNAP not in sh('cat /proc/mounts'): raise SystemExit('no RAM disk, nothing started')
+    for name, local in FILES.items(): cam.writeFile(WV + '/' + name, open(local, 'rb').read())
+    sh('chmod 755 %s/livesnap %s/regsnap' % (WV, WV), 1); sizes = sh('ls -l %s' % WV)
+    for name, local in FILES.items():
+        if not any(l.split()[-1] == name and str(os.path.getsize(local)) in l.split() for l in sizes.splitlines() if l.split()): raise SystemExit('%s did not arrive whole, nothing started\n%s' % (name, sizes))
+    sh('%s/livesnap %s 420 600 999999 %s/livejump.sh' % (WV, SNAP, WV), 1); time.sleep(3); log = sh('cat %s/log' % SNAP); print(log)
+    if 'round, pages changed 0' not in log: raise SystemExit('the watcher did not start')
+def sony_log(cam, sh): log = sh('cat %s/log' % SNAP); print(log); open(OUT + '/log', 'w').write(log)
+def sample(raw):
+    if len(raw) < 8: return None
+    n, rounds = struct.unpack_from('<2I', raw)
+    if not 0 < n <= 1200 or not 0 < rounds <= 1000: return None
+    addrs = struct.unpack_from('<%dI' % n, raw, 8); rows = [struct.unpack_from('<%dI' % (n + 1), raw, 8 + 4 * n + k * 4 * (n + 1)) for k in range(rounds) if 8 + 4 * n + (k + 1) * 4 * (n + 1) <= len(raw)]
+    return addrs, rows
+def collect(port=None):
+    import camsh
+    cam = camsh.Camera(port); run = lambda c, t=30: cam.run(c, t)[1].decode(errors='replace')
+    for n in ('regsnap', 'grab'): cam.push(open('build/' + n, 'rb').read(), '/tmp/' + n)
+    run('chmod 755 /tmp/regsnap /tmp/grab')
+    def memory(name, at, size):
+        said = run('/tmp/grab %x %x /tmp/x; echo $?' % (at, size)).strip(); d = cam.pull('/tmp/x')
+        if said != '0' or len(d) != size: say('%s: copy failed, %s, %d of %d bytes' % (name, said, len(d), size))
+        open('%s/%s' % (OUT, name), 'wb').write(d); return d
+    print(run('uname -r; uptime')); got = {n: sample(memory(n + '.bin', a, 80 * 4096)) for n, a in SAMPLES.items()}
+    for n, s in got.items(): say(n, 'sampled under Sony: %d registers, %d rounds, %d ms' % (len(s[0]), len(s[1]), s[1][-1][0] // 1000) if s else 'NOT KEPT')
+    def snap(name, addrs, rounds, ms): cam.push((' '.join('%x' % a for a in addrs) + '\n').encode(), '/tmp/l'); say(name, run('/tmp/regsnap /dev/mem /tmp/l /tmp/o %d %d; echo returned $?' % (rounds, ms)).strip()); d = cam.pull('/tmp/o'); open('%s/%s.bin' % (OUT, name), 'wb').write(d); return sample(d)
+    a, rows = snap('memory', WATCH, 100, 10)
+    for i, x in enumerate(a): say('picture memory %x changed %d times in %d ms' % (x, sum(p[i + 1] != q[i + 1] for p, q in zip(rows, rows[1:])), rows[-1][0] // 1000))
+    for n, at in PICTURES.items(): memory(n + '.uyvy', at, FRAME)
+    say('pictures copied')
+    if not got['regs']: return
+    clocks = [x for x in got['regs'][0] if x >> 16 == 0xf2a3]
+    if not clocks: return say('hardware sample skipped: no clock registers to compare')
+    a, rows = snap('clocks', clocks, 1, 1); before = dict(zip(got['regs'][0], got['regs'][1][-1][1:]))
+    off = {'%x' % x: '%x>%x' % (before[x], v) for x, v in zip(a, rows[0][1:]) if before[x] & ~v}; say('clocks that mainline turned off:', off or 'none')
+    if off: return say('hardware sample skipped: look at the clocks first')  # reading a block without its clock can stop the camera
+    for n, s in got.items():
+        if s: snap(n + '-mainline', s[0], 120, 2)
+if __name__ == '__main__':
+    os.makedirs(OUT, mode=0o700, exist_ok=True); h = ls.h
+    if '054c:08e7' in h.usb():  # run on a fresh start only: the battery has emptied after about 20 minutes before
+        say('the camera is already on, waiting until it is switched off')
+        while '054c:08e7' in h.usb(): time.sleep(1)
+    say('waiting for the camera to be switched on')
+    if not h.wait_usb('054c:08e7', int(sys.argv[1]) if len(sys.argv) > 1 else 7200): raise SystemExit('not switched on')
+    time.sleep(10); ls.service(start); say('READY: unplug the cable, wait for Linux text on the camera, plug it in again'); end = time.time() + 600
+    gone = None if h.wait_usb('054c:08e7', 30) else time.time() - 30  # leaving service mode makes the camera drop off for a moment
+    while time.time() < end:
+        now = ' '.join(h.usb())
+        if '0525:a4a7' in now: say('mainline is running'); time.sleep(2); collect(); say('COLLECTED, the camera is still running mainline'); break
+        if '054c' in now: seen = gone and time.time() - gone > 8; gone = gone if seen else None
+        elif not gone: gone = time.time()
+        if '054c:08e7' in now and gone and time.time() - gone > 8: say('Sony software came back instead'); time.sleep(6); ls.service(sony_log); break
+        time.sleep(.5)
+    else: say('nothing came back')

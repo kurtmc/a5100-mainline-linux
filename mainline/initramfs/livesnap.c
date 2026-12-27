@@ -1,8 +1,8 @@
 /*
- * livesnap DIR SECONDS PAGES [KB TO LEAVE FREE]: record what Sony's camera software does in memory while live view runs. For Sony's 3.0 system, no C library.
+ * livesnap DIR SECONDS PAGES [KB TO LEAVE FREE [SCRIPT]]: record what Sony's camera software does in memory while live view runs. For Sony's 3.0 system, no C library.
  * Goes to the background, so it carries on after the USB cable is out. Watches the memory of the camera program, and once more than PAGES
  * pages change between two frames, twice in a row, saves which pages change and a copy of that memory into DIR (a RAM disk).
- * It only reads camera memory and /proc. It never touches a hardware register.
+ * With SCRIPT it runs that shell script afterwards. It only reads camera memory and /proc. It never touches a hardware register.
  */
 #define PAGE		4096u
 #define PASSES		24
@@ -215,5 +215,15 @@ int main(int argc, char **argv)
 		say("saved area, pages", a, saved);
 	}
 	say("DONE, free KB", free_kb(), 0);
+	if (argc > 5) {
+		char *next[] = { "sh", argv[5], (char *)dir, 0 }, *env[] = { "PATH=/sbin:/bin:/usr/sbin:/usr/bin", 0 };
+
+		dup2(out, 0);		/* the script writes to the same log */
+		dup2(out, 1);
+		dup2(out, 2);
+		execve("/bin/sh", next, env);
+		say("cannot start the script", 0, 0);
+		return 1;
+	}
 	return 0;
 }
