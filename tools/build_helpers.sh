@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build the small programs that are copied to the camera when needed: show (picture on the screen), play (hardware scripts), sample (register timing), keys (button log), livesnap (records live view on Sony's system), regsnap (samples registers), grab (copies memory), frames (Sony's work for every picture frame).
+# Build the small programs that are copied to the camera when needed: show (picture on the screen), play (hardware scripts), sample (register timing), keys (button log), livesnap (records live view on Sony's system), regsnap (samples registers), develop (lets Sony's live view make colour pictures from raw ones), grab (copies memory), frames (Sony's work for every picture frame).
 set -euo pipefail
 p=$(cd "$(dirname "$0")/.." && pwd); k=$p/vendor/mainline/linux-7.4
-for n in show play sample keys livesnap regsnap grab frames; do
+for n in show play sample keys livesnap regsnap grab frames develop; do
   clang --target=arm-linux-gnueabi -march=armv7-a -marm -mfloat-abi=soft -static -nostdlib -fuse-ld=lld -Os -Wall -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables -isystem "$p/build/uapi/include" -include "$k/tools/include/nolibc/nolibc.h" "$p/mainline/initramfs/$n.c" -o "$p/build/$n"
 done

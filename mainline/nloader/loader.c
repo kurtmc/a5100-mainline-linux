@@ -196,15 +196,16 @@ static void thaw(void)
 static void alone(void) { asm volatile("cpsid i" : : : "memory"); }
 static void together(void) { asm volatile("cpsie i" : : : "memory"); }
 
-/* The two raw pictures. A mark in every 16 KB shows afterwards which parts were written after Sony's software stopped. */
+/* The two raw pictures. A mark in every 16 KB shows afterwards which parts were written after Sony's software stopped. Only in the part that live view uses, the rest holds the results of develop.c. */
 #define RAW		0x94a28000u
 #define RAW_SIZE	0x562000u
 static volatile u32 *raw;
 
 static void mark_raw(void)
 {
-	for (u32 i = 0x800 / 4; raw && i < (0x800 + 2 * 0x2b0800) / 4; i += 0x4000 / 4)
-		raw[i] = 0x5a5ac3c3;
+	for (u32 b = 0; raw && b < 2; b++)
+		for (u32 i = 0; i < 570 * 1152 / 4; i += 0x4000 / 4)
+			raw[(0x800 + b * 0x2b0800) / 4 + i] = 0x5a5ac3c3;
 }
 
 #include "check.h"
