@@ -19,21 +19,23 @@
 enum { STAGE = 0xffffff00, EVENT = 0xffffff01, STEP = 0xffffff02, UNIT = 0xffffff03, READY = 0xffffff04, FREEZE = 0xffffff05, RESULT = 0xffffff06, RESCUE = 0xffffff07 };	/* log keys that are not register addresses */
 struct check_log { unsigned int magic, count, lost, still_held, held[4], entry[CHECK_MAX][3]; };	/* held: how many freezes held 0 to 3 other processors. entry: time, key, value */
 
-/* All registers of shot_list, twice in the picture of each swap test and in the first ones of stage 2. The hardware is quiet at these times, Sony's software is not. */
+/* All registers of shot_list, once in the picture of each swap test and in the first ones of stage 2, just before the front end takes the picture or fails. */
 #define SHOT_LOG	0x90fe0000u	/* behind the last register sample */
 #define SHOT_SIZE	0x8000u
 #define SHOT_MAGIC	0x544f4853u
 #define SHOTS		18
-static const unsigned int shot_at[2] = { 4400, 7500 };	/* us after the start */
+#define SHOT_AT		7500	/* us after the start */
 struct shots { unsigned int magic, count, words, spare; struct { unsigned int stage, at, end, value[SHOT_WORDS]; } shot[SHOTS]; };
 _Static_assert(sizeof(struct shots) <= SHOT_SIZE, "too many shots");
 
 static void shoot(volatile struct shots *s, unsigned int stage)
 {
+	static unsigned int last;
 	unsigned int n = s->count, sync_at = rd(0xf3c30038), us = (ticks() - sync_at) / 2, k = 0;
 
-	if (n >= SHOTS || !(rd(HALF) & 1) || us - shot_at[n & 1] >= 200)	/* the late ones wait for the next picture, so that the order stays */
+	if (n >= SHOTS || !(rd(HALF) & 1) || us - SHOT_AT >= 200 || sync_at == last)
 		return;
+	last = sync_at;
 	s->shot[n].stage = stage;
 	s->shot[n].at = us;
 	for (unsigned int i = 0; i < sizeof(shot_list) / sizeof(shot_list[0]); i++)
@@ -124,14 +126,13 @@ static int until_half(unsigned int half)
 }
 
 /* What this processor does in a swap test. Sony's software also finds the interrupts of that time when it goes on. */
-enum { WATCH = 0, ASK_AGAIN, COPY_AGAIN, FRONT_END, SYNC_TOO };
+enum { WATCH = 0, FRONT_END, JOBS_TOO, SYNC_TOO };
 static const struct swap { int us, what; } swaps[] = {	/* us after the start, or before it. The freeze begins up to 0.2 ms late. */
-	{ 4000, WATCH }, { 3400, WATCH },	/* Sony asked for the picture at 3.1 */
-	{ 3400, ASK_AGAIN },		/* take the request back and ask again */
-	{ 3400, COPY_AGAIN },		/* the same, and copy the settings again in between */
-	{ 2100, FRONT_END },		/* before Sony's disarm: disarm, copy and ask */
-	{ 300, FRONT_END },
-	{ -600, SYNC_TOO },		/* also the link bits and the timers */
+	{ 4000, WATCH },		/* Sony asked for the picture at 3.1 */
+	{ 2100, FRONT_END },		/* before Sony's disarm: disarm, copy and ask. This was fine in take14, and from 0.3 it was not */
+	{ 2100, JOBS_TOO },		/* also the writes of the jobs, a second time in this picture: they must not harm */
+	{ 1700, JOBS_TOO }, { 1400, JOBS_TOO }, { 1100, JOBS_TOO }, { 900, JOBS_TOO }, { 700, JOBS_TOO }, { 500, JOBS_TOO }, { 300, JOBS_TOO },
+	{ -600, SYNC_TOO },		/* all of the sync's work */
 	{ -3300, SYNC_TOO },		/* Sony started the chain and loaded the message before */
 };
 #define SWAPS (sizeof(swaps) / sizeof(swaps[0]))
@@ -139,6 +140,16 @@ static const struct swap { int us, what; } swaps[] = {	/* us after the start, or
 static void ask(unsigned int bank)
 {
 	wr(FE_REQUEST, (rd(FE_REQUEST) & ~BANK_BITS) | bank << 4 | 1);
+}
+
+/* The interrupts 72 and 36 that come 0.49 and 0.91 ms after the start, without the line of the next interrupt 36, because it is not known which one is due. */
+static void start_interrupts(void)
+{
+	for (unsigned int i = 0; i <= 2; i += 2)
+		if (rd(units[i].status) & units[i].bit)
+			for (unsigned int k = 0; k < units[i].writes; k++)
+				if (units[i].write[k][0] != 0xf3000024)
+					wr(units[i].write[k][0], units[i].write[k][1]);
 }
 
 /* Sony's software is late after a freeze. If a start is armed and no chain waits for it, disarm it, or it jams for good. next: the time of the start. Keeps only this processor to itself, for 3.5 ms. */
@@ -194,6 +205,8 @@ static int swap_test(volatile struct check_log *log, volatile struct shots *shot
 			look(log, 0);
 			if (rd(0xfc0a0020) && !errors++)
 				note(log, EVENT, 10);
+			if (us < 1000 && now > 0)
+				start_interrupts();
 			if (what == SYNC_TOO && step == 0 && now >= 30) {
 				sync_work(1, rd(0xf3c30038));
 				note(log, STEP, SYNC);
@@ -201,6 +214,10 @@ static int swap_test(volatile struct check_log *log, volatile struct shots *shot
 			}
 			if (what == SYNC_TOO && step == 0)
 				continue;
+			if (what == JOBS_TOO && step == 0) {
+				sync_jobs();
+				step = 1;
+			}
 			if (what >= FRONT_END && step <= 1 && now >= 2400) {
 				disarm(&c);
 				note(log, STEP, DISARM);
@@ -211,16 +228,6 @@ static int swap_test(volatile struct check_log *log, volatile struct shots *shot
 				note(log, STEP, LOAD);
 				step = 3;
 			} else if (what >= FRONT_END && step == 3 && now >= 3000) {
-				ask(bank);
-				note(log, STEP, REQUEST);
-				step = 4;
-			} else if ((what == ASK_AGAIN || what == COPY_AGAIN) && step == 0) {
-				bank ^= 1;	/* the one that Sony asked for */
-				wr(FE_REQUEST, rd(FE_REQUEST) & ~1u);
-				if (what == COPY_AGAIN && bank_ready(bank)) {
-					bank_load(bank);
-					note(log, STEP, LOAD);
-				}
 				ask(bank);
 				note(log, STEP, REQUEST);
 				step = 4;

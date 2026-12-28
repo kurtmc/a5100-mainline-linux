@@ -5,7 +5,7 @@ NAMES = {0xfc01f000: 'front end irq', 0xfc0a0014: 'event 9 bits', 0xfc0a0020: 'e
          0xfc01ff00: 'event waiting', 0xf3120038: 'sensor link', 0xf3c30004: 'sync status', 0xf3c30030: 'frame pulse', 0xf3402028: 'half', 0xf3000410: 'capture', 0xf3020610: 'output', 0xf3000048: 'capture status', 0xf3120048: 'link status', 0xf3881000: 'writer done', 0xf38812a0: 'writer to'}
 STEPS = ('sync', 'arm', 'set up', 'start chain', 'message', 'disarm', 'request', 'copy settings')
 STAGES = {1: 'Sony running', 2: 'my loop takes over Sony\'s picture', 3: 'rest', 4: 'my loop from rest', 5: 'my loop from rest without the sensor message', 6: 'end', 8: 'waiting for a good moment to stop Sony'}
-SWAPS = ('only frozen from +4.0 ms', 'only frozen from +3.4', 'from +3.4, ask again', 'from +3.4, copy and ask again', 'from +2.1, my disarm, copy and request', 'from +0.3, the same', 'from -0.6, also my sync work', 'from -3.3, the same')
+SWAPS = ('only frozen from +4.0 ms', 'from +2.1, my disarm, copy and request', *('from +%.1f, also the writes of the sync jobs' % x for x in (2.1, 1.7, 1.4, 1.1, .9, .7, .5, .3)), 'from -0.6, all of my sync work', 'from -3.3, the same')
 STAGES.update({10 + i: 'swap test: ' + s for i, s in enumerate(SWAPS)})
 def load(raw):
     """Returns (entries lost, {stage: [(ms since the stage began, key, value)]}), or None if the check did not run."""
@@ -33,7 +33,7 @@ def summary(raw):
         out.append('%d %s, %.0f ms: START ran %d times | %s' % (s, STAGES.get(s), rows[-1][0], starts, ', '.join('%s %d' % x for x in sorted(n.items()))))
     return '\n'.join(out)
 def shots(raw):
-    """Compare the registers in the pictures of the swap tests with those where Sony's software did all the work (stages 10 and 11), at the same two moments: only those that were the same in both."""
+    """Compare the registers in the pictures of the swap tests with those where Sony's software did the work of the sync (stages 10 and 11): only those that were the same in both."""
     if len(raw) < 16: return 'no shots'
     magic, count, words = struct.unpack_from('<3I', raw)
     if magic != 0x544f4853 or count > 18: return 'no shots'
@@ -41,12 +41,12 @@ def shots(raw):
     if len(a) != words: return 'the shots were made with another list'
     s = [struct.unpack_from('<%dI' % (words + 3), raw, 16 + k * 4 * (words + 3)) for k in range(count)]
     out = ['shot %d: stage %d, %d to %d us after the start' % (k, *x[:3]) for k, x in enumerate(s)]
-    for phase in (0, 1):
-        sony, mine = [x[3:] for x in s[phase::2] if x[0] in (10, 11)], [x for x in s[phase::2] if x[0] not in (10, 11)]
-        if len(sony) < 2: continue
-        steady = [i for i in range(words) if sony[0][i] == sony[1][i]]
-        for m in mine: out.append("stage %d, moment %d: %d of %d steady registers differ: %s" % (m[0], phase + 1, sum(m[i + 3] != sony[0][i] for i in steady), len(steady), ' '.join('%x=%x(Sony %x)' % (a[i], m[i + 3], sony[0][i]) for i in steady if m[i + 3] != sony[0][i])))
-        if mine: out.append('  not steady under Sony, moment %d: %s' % (phase + 1, ' '.join('%x=%s' % (a[i], '/'.join('%x' % x[i] for x in sony + [m[3:] for m in mine])) for i in range(words) if i not in steady)))
+    sony, mine = [x[3:] for x in s if x[0] in (10, 11)], [x for x in s if x[0] not in (10, 11)]
+    if len(sony) < 2: return '\n'.join(out)
+    steady = [i for i in range(words) if sony[0][i] == sony[1][i]]
+    for m in mine: out.append('stage %d: %d of %d steady registers differ: %s' % (m[0], sum(m[i + 3] != sony[0][i] for i in steady), len(steady), ' '.join('%x=%x(Sony %x)' % (a[i], m[i + 3], sony[0][i]) for i in steady if m[i + 3] != sony[0][i])))
+    out.append('not steady under Sony: ' + ' '.join('%x=%s' % (a[i], '/'.join('%x' % x[i] for x in sony + [m[3:] for m in mine])) for i in range(words) if i not in steady))
+    out.append('what the sync jobs set, under Sony: ' + ' '.join('%x=%x' % (r, sony[0][a.index(r)]) for r in (0xf3003c00, 0xf3003c28, 0xf3003c2c, 0xf3c04100, 0xf3c04104, 0xf3c04108, 0xf3c0410c)))
     return '\n'.join(out)
 if __name__ == '__main__':
     if sys.argv[1] == 'shots': print(shots(open(sys.argv[2], 'rb').read())); sys.exit()

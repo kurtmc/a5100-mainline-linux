@@ -2,7 +2,7 @@
  * What Sony's camera software does for each live view picture, driven by polling. Shared by frames.c and the check in the loader module. The includer has rd() and wr().
  *
  * The sensor link gives a sync every 20 ms, a picture is two of them long. Bit 0 of HALF tells which half it is. Times in ms after the sync, as recorded in Sony's live view (build/live/take6):
- *   both:    0.1 set the timers of the sync unit. Two of them, at 2.5, do not interrupt the processor, so they drive other hardware
+ *   both:    0.1 set the timers of the sync unit. Two of them, at 2.5, do not interrupt the processor, so they drive other hardware. Then the writes of the jobs that Sony's sync interrupt starts
  *   half 0:  0.03 link bits, 1.8 arm the start, 2.5 set up the capture chain and start the engine that writes the picture to memory, 16 start the chain and load the sensor message
  *   half 1:  (the start fires by itself) 0.03 link bits, 2.4 disarm, then copy the settings into the front end's bank and ask it for the picture. The front end begins to take it at 8.9 and reports it at 12.3
  * The settings must be copied for every picture. Without that the front end reports event 10 at 8.5 and takes nothing, and the next start jams (measured in take10).
@@ -137,6 +137,36 @@ static void timers_done(unsigned int sync_at)
 		}
 }
 
+/* What the jobs behind the same interrupt write, in Sony's order: 256e3c, 263758, 291b34 and 254018, the same in both halves. They end about 2 ms after the sync. mask: the bits that Sony's code replaces. ALL is a register that it never reads. */
+#define ALL		0xffffffff
+static const unsigned short tone_curve[96] = {	/* from 0xf3015300 */
+	0xf, 0x1e, 0x2f, 0x43, 0x54, 0x65, 0x76, 0x86, 0x94, 0xa3, 0xb2, 0xc2, 0xce, 0xdd, 0xea, 0xf5,
+	0x100, 0x10b, 0x116, 0x123, 0x130, 0x13d, 0x147, 0x152, 0x15c, 0x167, 0x172, 0x180, 0x189, 0x192, 0x19b, 0x1a5,
+	0x1b8, 0x1cb, 0x1da, 0x1e7, 0x1f4, 0x203, 0x210, 0x21c, 0x227, 0x234, 0x23f, 0x24a, 0x255, 0x261, 0x26c, 0x276,
+	0x28a, 0x29c, 0x2ad, 0x2bc, 0x2cb, 0x2da, 0x2e7, 0x2f3, 0x2ff, 0x309, 0x313, 0x31c, 0x325, 0x32d, 0x335, 0x33d,
+	0x34b, 0x35a, 0x368, 0x374, 0x37f, 0x388, 0x390, 0x398, 0x39f, 0x3a6, 0x3ad, 0x3b3, 0x3b8, 0x3bd, 0x3c1, 0x3c4,
+	0x3cf, 0x3d8, 0x3e0, 0x3e7, 0x3ee, 0x3f4, 0x3fc, 0x3ff, 0x3ff, 0x3ff, 0x3ff, 0x3ff, 0x3ff, 0x3ff, 0x3ff, 0x3ff,
+};
+static const unsigned int jobs[][3] = {	/* address, mask, value */
+	{ 0xf3015494, ALL, 2 }, { 0xf3015498, ALL, 2 }, { 0xf301549c, ALL, 4 }, { 0xf30154a0, ALL, 3 }, { 0xf30154a4, ALL, 4 }, { 0xf30154a8, ALL, 4 }, { 0xf30154ac, ALL, 3 }, { 0xf30154b0, ALL, 4 }, { 0xf30154b4, ALL, 3 },
+	{ 0xf30317e0, ALL, 0x43ec9754 },
+	{ 0xf3003c28, 0xffff0fff, 0xaa0000f0 }, { 0xf3003c2c, 0xf1, 0 }, { 0xf3003c00, 0x0fff3fff, 0x10000 },
+	{ 0xf3c04100, 0x1000, 0x1000 }, { 0xf3c04100, 0x100, 0x100 }, { 0xf3c04104, 0x1100, 0x1000 }, { 0xf3c04108, ALL, 0 },
+	{ 0xf3020b84, ALL, 0x1000100 }, { 0xf3020b88, ALL, 0x1000100 },
+};
+
+static void sync_jobs(void)
+{
+	wr(0xf3015480, 0);
+	wr(0xf3015484, 0);
+	wr(0xf3015488, 0);
+	wr(0xf30154b8, 1);
+	for (unsigned int i = 0; i < 96; i++)
+		wr(0xf3015300 + 4 * i, tone_curve[i]);
+	for (unsigned int i = 0; i < sizeof(jobs) / sizeof(jobs[0]); i++)
+		wr(jobs[i][0], jobs[i][1] == ALL ? jobs[i][2] : (rd(jobs[i][0]) & ~jobs[i][1]) | jobs[i][2]);
+}
+
 enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, STEPS, NOTHING = -1 };
 static const unsigned int plan_steps[3] = { 4, 3, 4 };
 static const struct step { unsigned int us; int what; } plan[3][4] = {
@@ -178,6 +208,7 @@ static void sync_work(unsigned int half, unsigned int sync_at)
 	for (int i = 0; i < 3; i++)	/* 181b70 */
 		wr(link_at[i][0], link_at[i][1] | half << 16);
 	set_timers(sync_at);
+	sync_jobs();
 }
 
 static void disarm(struct cycle *c)
@@ -202,8 +233,10 @@ static void cycle_begin(struct cycle *c)
 	if (rd(START) >> 16 & 1 && !(rd(FE_REQUEST) & 1)) {	/* a picture began and nobody asked for it yet: go on in this half */
 		c->sync_at = rd(0xf3c30038);
 		c->half = c->synced = c->pictures = 1;
-		if ((ticks() - c->sync_at) / 2 < 2000)	/* before they run out, and Sony's software may not have set them */
+		if ((ticks() - c->sync_at) / 2 < 2000) {	/* Sony's software may not have done it yet */
 			set_timers(c->sync_at);
+			sync_jobs();
+		}
 	}
 }
 
@@ -238,6 +271,9 @@ static int cycle_step(struct cycle *c, int send)
 		c->sync_at = rd(0xf3c30038);
 		c->synced = 2;
 	}
+	for (unsigned int bit = 0x10; bit <= 0x20; bit <<= 1)	/* the frame pulse at 0.95 and a mark at 1.19, 186998 */
+		if (rd(0xf3c30004) & bit)
+			wr(0xf3c30008, bit);
 	if (c->synced == 1)
 		timers_done(c->sync_at);
 	us = (ticks() - c->sync_at) / 2;

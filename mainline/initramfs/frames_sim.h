@@ -2,6 +2,7 @@
  * A start that fires while no chain waits jams for good, as on the real camera (build/live/take6 and take9). Any write that is not in Sony's traces ends the test, so does work in the wrong half.
  * The front end takes the picture only if its bank was filled for it before the request, or else reports event 10 and jams the start, as in build/live/take10. The request must be cleared after each picture.
  * The front end also needs the pulses of timers 2 and 3 at 2.5 ms, which must be set at each sync. That they are what it needs is a guess, it was not measured.
+ * NEEDJOBS: the front end takes nothing if the writes of Sony's sync jobs did not come after the last sync. This is a guess too.
  * HIDDEN=US: something unknown that only Sony's software does, US after the start, and without which the front end takes nothing. BADCOPY: the front end refuses settings that were not copied by Sony's software.
  * LATE: after a freeze, Sony's software arms the next two starts and does not get the chain ready for them, as in build/live/take12.
  * The writer takes the picture only if it was started before, and must not be started again until that is acknowledged. NOCHAIN: a chain that never answers. sony_runs: Sony's software makes the pictures, for check_test.c. */
@@ -9,14 +10,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include "chain.h"
-static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy;
+static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done;
 static unsigned int *reg(unsigned int a) { for (int i = 0; i < 8192; i++) { if (reg_a[i] == a) return &reg_v[i]; if (!reg_a[i]) { reg_a[i] = a; return &reg_v[i]; } } abort(); }
 #define FAIL(...) do { printf("BAD at %u us: ", t); printf(__VA_ARGS__); printf("\n"); exit(9); } while (0)
 static void sync_pulse(void)
 {
 	static const unsigned int want[] = { 0x0102a00c, 0xfc0, 0x0102a00c, 0, 0x010a2210, 1 };
 
-	next_sync += 20000; pulses = 0;
+	next_sync += 20000; pulses = jobs_done = 0;
 	*reg(0xf3c30004) |= 0x60; *reg(0xf3c30038) = *reg(0xf3c30034) = 2 * t;
 	*reg(0xf3120048) |= 1; *reg(0xf3402028) ^= 1;
 	if (!(*reg(0xf3402028) & 1))
@@ -30,7 +31,7 @@ static void sync_pulse(void)
 	if (!getenv("NOCHAIN") && !jammed && !broken && *reg(0xfc0a2210) & 1 && *reg(0xf3000410) == 1 && *reg(0xf3020610) == 1 && *reg(0xf3002400) == 0x803 && *reg(0xf3020280) == 3 && *reg(0xf3120038) == 0x10101) {
 		*reg(0xfc0a2210) = *reg(0xf3000410) = *reg(0xf3020610) = 0x10000;
 		*reg(0xf3c30030) = 2 * t + 1920; *reg(0xf3c30004) |= 0x10; *reg(0xfc088300) = 0;
-		ran_at = t; writer = writer == 1 ? 2 : writer;
+		ran_at = t; writer = writer == 1 ? 2 : writer; *reg(0xf302042c) |= 0x2000000;
 	} else if (*reg(0xfc0a2210) & 1 && !jammed++)
 		fprintf(stderr, "sim: JAMMED at %u us\n", t);
 }
@@ -44,6 +45,7 @@ static void sony(void)
 	if (getenv("LATE") && last && t - last > 3000) late = t + 60000;
 	last = t;
 	if (since > 90) pulses = 3;
+	if (since > 1500) jobs_done = 1;
 	if (getenv("HIDDEN") && ran_at && t - ran_at >= (unsigned int)atoi(getenv("HIDDEN"))) helped = 1;
 	if (writer == 3) writer = *reg(0xf3881000) = 0;
 	if (pend8) { pend8 = 0; *reg(0xfc0100fc) &= ~1u; }
@@ -63,7 +65,7 @@ static unsigned int now_us(void)
 	if (sony_runs) sony();
 	if (ran_at && t - ran_at > 8000 && *reg(0xf3000410)) { *reg(0xf3000410) = *reg(0xf3020610) = *reg(0xfc0a2210) = 0; *reg(0xf3002400) = 0x802; *reg(0xf3000048) |= 0x8000000; *reg(0xf302042c) |= 0x3000000; }
 	if (writer == 2 && t - ran_at > 9500) { writer = 3; *reg(0xf3881000) |= 0x10; written++; }
-	if (ran_at && t - ran_at > 8450 && t - ran_at < 12000 && (!asked || pulses != 3 || (getenv("HIDDEN") && !helped) || (getenv("BADCOPY") && own_copy)) && !broken) { broken = pend10 = 1; *reg(0xfc0a0020) = 2; fprintf(stderr, "sim: the front end took nothing at %u us\n", t); }
+	if (ran_at && t - ran_at > 8450 && t - ran_at < 12000 && (!asked || pulses != 3 || (getenv("NEEDJOBS") && !jobs_done) || (getenv("HIDDEN") && !helped) || (getenv("BADCOPY") && own_copy)) && !broken) { broken = pend10 = 1; *reg(0xfc0a0020) = 2; fprintf(stderr, "sim: the front end took nothing at %u us\n", t); }
 	if (ran_at && t - ran_at > 8900 && !broken && !counted) { *reg(0xfc0100f8) += 0x1000000; counted = 1; }
 	if (ran_at && t - ran_at > 12300) { ran_at = helped = counted = 0; if (asked && !broken) { pend8 = 1; asked = 0; frames_done++; *reg(0xf3000048) |= 0x4000000; } }
 	return t;
@@ -91,6 +93,16 @@ static unsigned int rd(unsigned int a)
 	if (a == 0xf3120038 || a == 0xf3000038) return *reg(a) ? *reg(a) : 0x101;
 	return *reg(a);
 }
+static int job_write(unsigned int a, unsigned int v)
+{
+	static const unsigned int words[][2] = { { 0xf30154b8, 1 }, { 0xf30317e0, 0x43ec9754 }, { 0xf3003c28, 0xaa0000f0 }, { 0xf3003c2c, 0 }, { 0xf3003c00, 0x10000 }, { 0xf3c04100, 0x1000 }, { 0xf3c04100, 0x1100 }, { 0xf3c04104, 0x1000 }, { 0xf3c04108, 0 }, { 0xf3020b84, 0x1000100 }, { 0xf3020b88, 0x1000100 } };
+
+	if (a >= 0xf3015300 && a < 0xf3015480) return v <= 0x3ff && (a == 0xf3015300 || v >= *reg(a - 4));	/* a curve only rises */
+	if (a >= 0xf3015480 && a <= 0xf3015488) return !v;
+	if (a >= 0xf3015494 && a <= 0xf30154b4) return v >= 2 && v <= 4;
+	for (unsigned int i = 0; i < sizeof(words) / 8; i++) if (words[i][0] == a && words[i][1] == v) return 1;
+	return 0;
+}
 static int in(const unsigned int (*list)[2], unsigned int n, unsigned int a, unsigned int v) { for (unsigned int i = 0; i < n; i++) if (list[i][0] == a && (list[i][1] == v || ((a == chain_swap[0][0] || a == chain_swap[1][0]) && (v == 0xc01c6080 || v == 0xc0184200)) || (a == chain_swap[2][0] && (v == 0x14a28800 || v == 0x14cd9000)))) return 1; return 0; }
 static void wr(unsigned int a, unsigned int v)
 {
@@ -116,7 +128,7 @@ static void wr(unsigned int a, unsigned int v)
 		*reg(a) = v;
 		if (!(a & 4) && v) { if (since > 2000) FAIL("timer %u set too late", n); if (*reg(a + 4) != *reg(0xf3c30038) + at[n]) FAIL("timer %u has an old time", n); if (n == 2 || n == 3) pulses |= n - 1; } }
 	else if (a == 0xf3c300fc && v) *reg(0xf3c300f4) &= ~v;
-	else if (a == 0xf3c30008 && v == 0x40) *reg(0xf3c30004) &= ~v;
+	else if (a == 0xf3c30008 && (v == 0x40 || v == 0x20 || v == 0x10)) *reg(0xf3c30004) &= ~v;
 	else if (a == 0xfc080104 && v) { *reg(a) &= ~v; cleared = 1; }
 	else if (a == 0xfc080108 && (v == 8 || v == 0x18)) { if (v == 0x18) { if (half) FAIL("armed in the wrong half"); armed_at = t; } *reg(a) = v; }
 	else if (a >= 0xfc016fe0 && a <= 0xfc016ff4) { if (v && *reg(0xfc080108) & 0x10) FAIL("table changed while armed"); *reg(a) = v; }
@@ -149,5 +161,6 @@ static void wr(unsigned int a, unsigned int v)
 		if (a == 0xf3881200 && v == 0x2803) writer = 1;
 		*reg(a) = v; }
 	else if (in(chain_go, sizeof(chain_go) / 8, a, v)) { if (half || *reg(0xf3120038) != 0x10101) FAIL("chain started without the link bits"); *reg(a) = v; }
+	else if (job_write(a, v)) { *reg(a) = v; if (a == 0xf3020b88) jobs_done = 1; }
 	else FAIL("write %08x = %08x", a, v);
 }

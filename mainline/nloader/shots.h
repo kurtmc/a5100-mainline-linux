@@ -1,5 +1,5 @@
-/* Registers that Sony's camera program reads itself, in the blocks of the picture path: first address and count. They were all read safely during live view before. check.h compares them under Sony's software and under picture.h. */
-#define SHOT_WORDS 429
+/* Registers that Sony's camera program reads itself, in the blocks of the picture path: first address and count. They were all read safely during live view before, except those in the last line, which Sony's sync jobs read in every picture. check.h compares them under Sony's software and under picture.h. */
+#define SHOT_WORDS 447
 static const unsigned int shot_list[][2] = {
 	{ 0xf3000048, 2 }, { 0xf3000200, 1 }, { 0xf3000210, 1 }, { 0xf3000218, 1 }, { 0xf3000220, 1 }, { 0xf3000300, 1 }, { 0xf3000310, 1 }, { 0xf3000318, 1 }, { 0xf3000320, 1 },
 	{ 0xf3000400, 1 }, { 0xf3000410, 1 }, { 0xf3000418, 1 }, { 0xf3000420, 1 }, { 0xf3000530, 1 }, { 0xf3000730, 1 }, { 0xf3000800, 1 }, { 0xf3000830, 1 }, { 0xf3000880, 1 },
@@ -15,4 +15,5 @@ static const unsigned int shot_list[][2] = {
 	{ 0xfc029010, 3 }, { 0xfc029020, 3 }, { 0xfc02a00c, 1 }, { 0xfc080100, 6 }, { 0xfc088300, 4 }, { 0xfc088800, 1 }, { 0xfc088808, 1 }, { 0xfc088900, 3 }, { 0xfc0a2210, 1 },
 	{ 0xfc0a2218, 1 }, { 0xfc0a2220, 3 }, { 0xfc0a2244, 1 }, { 0xfc0a22c0, 1 }, { 0xfc0a2620, 1 }, { 0xfc0a2640, 1 }, { 0xfc0a3100, 1 }, { 0xfc0a310c, 1 }, { 0xfc0a3900, 1 },
 	{ 0xfc0a3a00, 1 }, { 0xfc0a3a10, 1 },
+	{ 0xf3003400, 7 }, { 0xf3003c00, 1 }, { 0xf3003c28, 2 }, { 0xf3c04100, 4 }, { 0xfc0a4c00, 3 }, { 0xfc0a4c10, 1 },
 };
