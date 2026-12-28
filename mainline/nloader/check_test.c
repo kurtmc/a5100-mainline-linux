@@ -11,6 +11,7 @@ static void alone(void) { }
 static void together(void) { }
 static void keep_processor(int on) { (void)on; }
 static void name_tasks(void) { }
+static void mark_raw(void) { }
 #define rd(a) rd(in_block(a))
 #define wr(a, v) wr(in_block(a), v)
 #include "check.h"

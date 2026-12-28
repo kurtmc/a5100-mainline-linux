@@ -5,13 +5,14 @@
  * NEEDJOBS: the front end takes nothing if the writes of Sony's sync jobs did not come after the last sync. This is a guess too.
  * HIDDEN=US: something unknown that only Sony's software does, US after the start, and without which the front end takes nothing. BADCOPY: the front end refuses settings that were not copied by Sony's software.
  * PHASE: phase detect autofocus is on. Then the front end also needs its three outputs armed and the unit started, and without PHASE nobody may touch them.
+ * The sensor gives a picture only if its drive was started before and the last message went out. Hardware sends the message 15.7 ms after the start. NOSEND: it does not if Sony's software was stopped.
  * LATE: after a freeze, Sony's software arms the next two starts and does not get the chain ready for them, as in build/live/take12.
  * The writer takes the picture only if it was started before, and must not be started again until that is acknowledged. NOCHAIN: a chain that never answers. sony_runs: Sony's software makes the pictures, for check_test.c. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "chain.h"
-static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done, phase_runs;
+static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done, phase_runs, message_due;
 static const unsigned int phase_regs[5] = { 0xfc0a2710, 0xfc0a2610, 0xfc0a2310, 0xfc098280, 0xfc099110 };
 static unsigned int *reg(unsigned int a) { for (unsigned int n = 0, i = (a >> 2) * 2654435761u >> 19; n < 8192; n++, i = (i + 1) % 8192) { if (reg_a[i] == a) return &reg_v[i]; if (!reg_a[i]) { reg_a[i] = a; return &reg_v[i]; } } abort(); }
 #define getenv(name) ({ static const char *value; static int known; if (!known) { known = 1; value = (getenv)(name); } value; })	/* this is asked at every us */
@@ -31,9 +32,9 @@ static void sync_pulse(void)
 			if (*reg(0xfc016fe0 + 4 * i) != want[i]) FAIL("armed with a wrong table");
 		*reg(0xfc080104) |= 0x10; *reg(0xfc0a2210) |= 1;
 	}
-	if (!getenv("NOCHAIN") && !jammed && !broken && *reg(0xfc0a2210) & 1 && *reg(0xf3000410) == 1 && *reg(0xf3020610) == 1 && *reg(0xf3002400) == 0x803 && *reg(0xf3020280) == 3 && *reg(0xf3120038) == 0x10101) {
+	if (!getenv("NOCHAIN") && !jammed && !broken && *reg(0xfc0a2210) & 1 && (*reg(0xfc0a1110) & 1) && !message_due && *reg(0xf3000410) == 1 && *reg(0xf3020610) == 1 && *reg(0xf3002400) == 0x803 && *reg(0xf3020280) == 3 && *reg(0xf3120038) == 0x10101) {
 		*reg(0xfc0a2210) = *reg(0xf3000410) = *reg(0xf3020610) = 0x10000;
-		*reg(0xf3c30030) = 2 * t + 1920; *reg(0xf3c30004) |= 0x10; *reg(0xfc088300) = 0;
+		*reg(0xf3c30030) = 2 * t + 1920; *reg(0xf3c30004) |= 0x10; *reg(0xfc0a1110) = 0x10000; message_due = *reg(0xfc088300);
 		for (int i = phase_runs = 0; i < 3; i++) if (*reg(phase_regs[i]) == 1) { *reg(phase_regs[i]) = 0x10000; phase_runs++; }
 		ran_at = t; writer = writer == 1 ? 2 : writer; *reg(0xf302042c) |= 0x2000000;
 	} else if (*reg(0xfc0a2210) & 1 && !jammed++)
@@ -59,7 +60,7 @@ static void sony(void)
 	if (!half && sony_step == 0 && since > 1800) { for (int i = 0; i < 6; i++) *reg(0xfc016fe0 + 4 * i) = table[i]; *reg(0xfc080104) = 0; *reg(0xfc080108) = 0x18; armed_at = t; sony_step = 1; for (int i = 0; getenv("PHASE") && i < 3; i++) *reg(phase_regs[i]) = 1; }
 	if (t > late && !half && sony_step == 1 && since > 2600 && !writer) { writer = 1; *reg(0xf3002400) = 0x803; }
 	if (t > late && !half && sony_step == 1 && since > 15800) { *reg(0xf3120038) = 0x10101; *reg(0xf3020280) = 3; *reg(0xf3000410) = 1; sony_step = 2; }
-	if (!half && sony_step == 2 && since > 16200) { *reg(0xf3020610) = *reg(0xfc088300) = 1; sony_step = 3; }
+	if (!half && sony_step == 2 && since > 16200) { *reg(0xfc0a1110) |= 1; *reg(0xf3020610) = *reg(0xfc088300) = 1; sony_step = 3; }
 }
 static unsigned int now_us(void)
 {
@@ -69,6 +70,7 @@ static unsigned int now_us(void)
 	if (t >= next_sync) sync_pulse();
 	if (sony_runs) sony();
 	if (ran_at && t - ran_at > 8000 && *reg(0xf3000410)) { *reg(0xf3000410) = *reg(0xf3020610) = *reg(0xfc0a2210) = 0; *reg(0xf3002400) = 0x802; *reg(0xf3000048) |= 0x8000000; *reg(0xf302042c) |= 0x3000000; }
+	if (message_due && *reg(0xf3402028) & 1 && 20000 - (next_sync - t) > 15700 && 20000 - (next_sync - t) < 15800 && (sony_runs || !getenv("NOSEND"))) message_due = *reg(0xfc088300) = 0;
 	if (writer == 2 && t - ran_at > 9500) { writer = 3; *reg(0xf3881000) |= 0x10; written++; }
 	if (ran_at && t - ran_at > 8450 && t - ran_at < 12000 && (!asked || pulses != 3 || (getenv("PHASE") && (phase_runs != 3 || *reg(0xfc098280) != 1 || *reg(0xfc099110) != 1)) || (getenv("NEEDJOBS") && !jobs_done) || (getenv("HIDDEN") && !helped) || (getenv("BADCOPY") && own_copy)) && !broken) { broken = pend10 = 1; *reg(0xfc0a0020) = 2; fprintf(stderr, "sim: the front end took nothing at %u us\n", t); }
 	if (ran_at && t - ran_at > 8900 && !broken && !counted) { *reg(0xfc0100f8) += 0x1000000; counted = 1; }
@@ -138,8 +140,10 @@ static void wr(unsigned int a, unsigned int v)
 	else if (a == 0xfc080104 && v) { *reg(a) &= ~v; cleared = 1; }
 	else if (a == 0xfc080108 && (v == 8 || v == 0x18)) { if (v == 0x18) { if (half) FAIL("armed in the wrong half"); armed_at = t; } *reg(a) = v; }
 	else if (a >= 0xfc016fe0 && a <= 0xfc016ff4) { if (v && *reg(0xfc080108) & 0x10) FAIL("table changed while armed"); *reg(a) = v; }
+	else if (a == 0xfc088808 && v < 2) { if (!v && (!half || since < 15900)) FAIL("message sent by hand in the wrong place"); if (v && !*reg(a)) message_due = *reg(0xfc088300) = 0; *reg(a) = v; }
 	else if (a == 0xfc088800 || a == 0xfc088808 || (a >= 0xfc088300 && a <= 0xfc0883c4)) { if (a == 0xfc088300 && *reg(a)) FAIL("message loaded twice"); *reg(a) = v; messages += a == 0xfc0883c4; }
 	else if (a == 0xfc0a0020 && v == *reg(a)) { *reg(a) = pend10 = 0; cleared = 1; }
+	else if (a == 0xfc0a1110) { if (half || since < 15000 || !(v & 1) || *reg(a) & 1) FAIL("drive started: %x", v); *reg(a) = v; }
 	else if (a == phase_regs[0] || a == phase_regs[1] || a == phase_regs[2]) { if (!getenv("PHASE") || half || since < 1700 || v != 1) FAIL("phase output %x = %x", a, v); *reg(a) = v; }
 	else if (a == phase_regs[3] || a == phase_regs[4]) { if (!getenv("PHASE") || !half || since < 600 || since > 8000 || v != 1 || *reg(a)) FAIL("phase data started: %x = %x", a, v); *reg(a) = v; }
 	else if (bank >= 0) {	/* the shared table first, then the bank's own three parts */

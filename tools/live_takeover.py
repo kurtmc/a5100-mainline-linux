@@ -55,6 +55,8 @@ def collect(port=None):
     for n, s in got.items(): say(n, 'sampled under Sony: %d registers, %d rounds, %d ms' % (len(s[0]), len(s[1]), s[1][-1][0] // 1000) if s else 'NOT KEPT')
     say('check before the switch\n' + live_check.summary(memory('check.bin', 0x90f08000, 0x8000)) + '\n' + live_check.shots(memory('shots.bin', 0x90fe0000, 0x8000)))
     p = live_profile.load(memory('profile.bin', 0x90fe8000, 0x18000)); say('profile of Sony\'s software:', '%d records of %d tasks' % (len(p[1]), len(p[0])) if p else 'NONE')
+    for n in ('raw-a', 'raw-b'):  # the loader marked both after it stopped Sony's software, so a picture without marks is from its own loop
+        d = memory(n + '-check.mem', *BUFFERS[n]); left = sum(d[i:i + 4] == b'\xc3\xc3\x5a\x5a' for i in range(0, len(d) - 3, 4)); say(n, 'marks left:', left)
     def snap(name, addrs, rounds, ms): cam.push((' '.join('%x' % a for a in addrs) + '\n').encode(), '/tmp/l'); say(name, run('/tmp/regsnap /dev/mem /tmp/l /tmp/o %d %d; echo returned $?' % (rounds, ms)).strip()); d = cam.pull('/tmp/o'); open('%s/%s.bin' % (OUT, name), 'wb').write(d); return sample(d)
     a, rows = snap('memory', WATCH, 100, 10)
     for i, x in enumerate(a): say('picture memory %x changed %d times in %d ms' % (x, sum(p[i + 1] != q[i + 1] for p, q in zip(rows, rows[1:])), rows[-1][0] // 1000))

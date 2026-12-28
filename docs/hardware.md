@@ -122,7 +122,14 @@ The run of 16:35 took a profile of Sony's software in that time. The loader free
 | | 0xfc098280 | bit 0 = 1: load that table (0xfc098284 bit 0: busy) |
 | | 0xfc099110 | bit 0 = 1: start |
 
-Bit 0 and bit 16 of the start registers seem to mean the same as in 0xfc0a2210: waits, and runs. `picture.h` now makes these writes if 0xfc0a2710 showed that phase detection was on, except for the address of the table, which stays as Sony left it. Not yet run on the camera. All runs up to 16:35 were made after a half press of the shutter button, which starts the autofocus. Whether phase detection is also on without it is not known.
+Bit 0 and bit 16 of the start registers seem to mean the same as in 0xfc0a2210: waits, and runs. `picture.h` now makes these writes if 0xfc0a2710 showed that phase detection was on, except for the address of the table, which stays as Sony left it. All runs so far were made after a half press of the shutter button, which starts the autofocus. Without it the camera shows the playback screen after the cable is out, and no live view runs.
+
+**The run of 16:50 took a complete picture without Sony's software** (measured): it was stopped 3.3 ms before a start, and `picture.h` did everything after that. The front end took the picture and reported event 8 at 12.3 ms, and the writer finished. The next picture did not come, START stayed 1. Two things were different from Sony's pictures:
+
+- The sensor message that was loaded before the start did not go out. Under Sony's software the hardware sends it 15.7 ms after each start. What makes it do that is not known.
+- Sony starts one more generator for every picture, 0xfc0a1110 bit 0, in the same job that loads the sensor message (0x2551a0). Its messages call it DrvSGC, so it probably drives the sensor. `picture.h` lacked it.
+
+`picture.h` now starts that generator, and sends the message by software (0xfc088808 = 1, 0, 1, as in 0x18e37c) if it is still there at 17 ms. The swap tests now freeze Sony's software until 16.3 ms and tell whether the message went out. The loader also marks both raw picture buffers after it stopped Sony's software, so a raw picture without marks is from this loop. Not yet run on the camera.
 
 The run of 16:18 gave nothing. The program that waits for live view took the start of the camera for it. It now also counts interrupt 40, which only comes with pictures.
 

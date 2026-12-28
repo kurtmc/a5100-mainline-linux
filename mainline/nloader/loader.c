@@ -196,6 +196,17 @@ static void thaw(void)
 static void alone(void) { asm volatile("cpsid i" : : : "memory"); }
 static void together(void) { asm volatile("cpsie i" : : : "memory"); }
 
+/* The two raw pictures. A mark in every 16 KB shows afterwards which parts were written after Sony's software stopped. */
+#define RAW		0x94a28000u
+#define RAW_SIZE	0x562000u
+static volatile u32 *raw;
+
+static void mark_raw(void)
+{
+	for (u32 i = 0x800 / 4; raw && i < (0x800 + 2 * 0x2b0800) / 4; i += 0x4000 / 4)
+		raw[i] = 0x5a5ac3c3;
+}
+
 #include "check.h"
 static volatile struct check_log *check_log;
 static volatile struct shots *shots;
@@ -294,6 +305,7 @@ int init_module(void)
 	if (!(check_log = __arm_ioremap(CHECK_LOG, CHECK_SIZE, MT_DEVICE)) || !(shots = __arm_ioremap(SHOT_LOG, SHOT_SIZE, MT_DEVICE)) || !(area = __arm_ioremap(PROFILE_LOG, PROFILE_SIZE, MT_DEVICE)))
 		return -ENOMEM;
 	profile_begin(area);
+	raw = __arm_ioremap(RAW, RAW_SIZE, MT_DEVICE);	/* only for the marks, so it may fail */
 	printk("a5100-nload: starting the mainline kernel\n");
 	good = check_sony(check_log, shots);	/* returns at the moment to stop Sony's software, so nothing slow may follow */
 #ifdef REHEARSAL
