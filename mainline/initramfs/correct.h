@@ -5,6 +5,7 @@
  * The result is in a packed format. The display's camera layer reads it (view.c), and so do the scalers (colour.c). The includer has rd() and wr().
  */
 #include "colour.h"
+#include "clocks.h"
 
 #define LIST_A		0x96190180u
 #define LIST_B		0x96199980u

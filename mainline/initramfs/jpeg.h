@@ -2,6 +2,7 @@
 /*
  * A small baseline JPEG writer for the pictures of the camera's output unit: U Y V Y, two bytes a pixel. Keeps their 4:2:2 colour. Only whole numbers and no divisions, the camera's processor has no instruction for either.
  * The tables are the example tables of the JPEG standard (ITU T.81, annex K).
+ * jpeg_write makes a whole file. For a big picture jpeg_head, jpeg_lines and jpeg_end make it in parts, so that each core can do one.
  */
 static const unsigned char jpeg_order[64] = { 0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
 	35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63 };
@@ -38,6 +39,7 @@ struct jpeg {
 	unsigned int size, room, bits, held;	/* bits: not written yet, held: how many */
 	unsigned char quant[2][64];
 	unsigned int inverse[2][64];	/* 2^20 / quant, rounded up */
+	int least[2][64];		/* a smaller value is rounded to 0 */
 	struct { unsigned short code[256]; unsigned char length[256]; } dc[2], ac[2];
 };
 
@@ -90,32 +92,43 @@ static void jpeg_codes(const unsigned char *table, unsigned short *code, unsigne
 		}
 }
 
-/* cos((2x+1)u pi/16) / 2, and / sqrt(8) for u = 0, times 4096 */
-static const short jpeg_cos[8][8] = {
-	{ 1448, 1448, 1448, 1448, 1448, 1448, 1448, 1448 }, { 2009, 1703, 1138, 400, -400, -1138, -1703, -2009 },
-	{ 1892, 784, -784, -1892, -1892, -784, 784, 1892 }, { 1703, -400, -2009, -1138, 1138, 2009, 400, -1703 },
-	{ 1448, -1448, -1448, 1448, 1448, -1448, -1448, 1448 }, { 1138, -2009, 400, 1703, -1703, -400, 2009, -1138 },
-	{ 784, -1892, 1892, -784, -784, 1892, -1892, 784 }, { 400, -1138, 1703, -2009, 2009, -1703, 1138, -400 },
-};
+/* The cosine transform of 8 values that are STEP apart, times 4096. The factors are cos((2x+1)u pi/16) / 2, and 1 / sqrt(8) for u = 0. Even u need only the sums of opposite values, odd u only the differences. */
+static inline __attribute__((always_inline)) void jpeg_cosine(const int *in, unsigned int step, int *out)
+{
+	int s0 = in[0] + in[7 * step], s1 = in[step] + in[6 * step], s2 = in[2 * step] + in[5 * step], s3 = in[3 * step] + in[4 * step];
+	int d0 = in[0] - in[7 * step], d1 = in[step] - in[6 * step], d2 = in[2 * step] - in[5 * step], d3 = in[3 * step] - in[4 * step];
+	int a = s0 + s3, b = s1 + s2, c = s0 - s3, d = s1 - s2;
+
+	out[0] = 1448 * (a + b);
+	out[4] = 1448 * (a - b);
+	out[2] = 1892 * c + 784 * d;
+	out[6] = 784 * c - 1892 * d;
+	out[1] = 2009 * d0 + 1703 * d1 + 1138 * d2 + 400 * d3;
+	out[3] = 1703 * d0 - 400 * d1 - 2009 * d2 - 1138 * d3;
+	out[5] = 1138 * d0 - 2009 * d1 + 400 * d2 + 1703 * d3;
+	out[7] = 400 * d0 - 1138 * d1 + 1703 * d2 - 2009 * d3;
+}
 
 static void jpeg_block(struct jpeg *j, const int *in, int colour, int *last)
 {
-	int rows[64], v, zeros = 0;
+	int rows[64], columns[64], line[8], v, zeros = 0;	/* columns: 8 values for each column */
 
-	for (int y = 0; y < 8; y++)
-		for (int u = 0; u < 8; u++) {
-			v = 0;
-			for (int x = 0; x < 8; x++)
-				v += in[y * 8 + x] * jpeg_cos[u][x];
-			rows[y * 8 + u] = (v + 128) >> 8;	/* 4 bits after the point */
-		}
+	for (int y = 0; y < 8; y++) {
+		jpeg_cosine(in + y * 8, 1, line);
+		for (int u = 0; u < 8; u++)
+			rows[y * 8 + u] = (line[u] + 128) >> 8;	/* 4 bits after the point */
+	}
+	for (int u = 0; u < 8; u++)
+		jpeg_cosine(rows + u, 8, columns + u * 8);
 	for (int i = 0; i < 64; i++) {
 		int at = jpeg_order[i], n, size;
 		unsigned int m;
 
-		v = 0;
-		for (int y = 0; y < 8; y++)
-			v += rows[y * 8 + (at & 7)] * jpeg_cos[at >> 3][y];
+		v = columns[(at & 7) << 3 | at >> 3];
+		if (i && v < j->least[colour][at] && -v < j->least[colour][at]) {
+			zeros++;
+			continue;
+		}
 		/* rounds |v| / 65536 / quant to the nearest. Exact, because the sum is below 4096 and quant below 256 */
 		m = ((unsigned int)(v < 0 ? -v : v) + (j->quant[colour][at] << 15)) >> 16;
 		m = m * j->inverse[colour][at] >> 20;
@@ -124,14 +137,10 @@ static void jpeg_block(struct jpeg *j, const int *in, int colour, int *last)
 		if (!i) {
 			n = v - *last;
 			*last = v;
-		} else if (!v) {
-			zeros++;
-			continue;
 		}
 		for (; zeros > 15; zeros -= 16)
 			jpeg_bits(j, j->ac[colour].code[0xf0], j->ac[colour].length[0xf0]);
-		for (size = 0; (n < 0 ? -n : n) >> size; size++)
-			;
+		size = n ? 32 - __builtin_clz(n < 0 ? -n : n) : 0;
 		if (i)
 			jpeg_bits(j, j->ac[colour].code[zeros << 4 | size], j->ac[colour].length[zeros << 4 | size]);
 		else
@@ -144,68 +153,76 @@ static void jpeg_block(struct jpeg *j, const int *in, int colour, int *last)
 		jpeg_bits(j, j->ac[colour].code[0], j->ac[colour].length[0]);
 }
 
-/* Returns the size of the file, or 0 if it does not fit in the room. The width must be a multiple of 16 and the height one of 8. Quality is 1 to 100. */
-static unsigned int jpeg_write(unsigned char *out, unsigned int room, const unsigned char *uyvy, unsigned int width, unsigned int height, unsigned int quality)
+/* Everything before the picture. interval: how many blocks of 16x8 pixels a part has, 0 if the picture is not in parts. */
+static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, unsigned int quality, unsigned int interval)
 {
-	static struct jpeg j;
 	unsigned int scale = quality < 50 ? jpeg_divide(5000, quality) : 200 - 2 * quality;
-	int last[3] = { 0 };
 
-	j = (struct jpeg){ .out = out, .room = room };
-	jpeg_word(&j, 0xffd8);
-	jpeg_word(&j, 0xffe0);
-	jpeg_word(&j, 16);
+	jpeg_word(j, 0xffd8);
+	jpeg_word(j, 0xffe0);
+	jpeg_word(j, 16);
 	for (int i = 0; i < 14; i++)
-		jpeg_byte(&j, "JFIF\0\1\1\0\0\1\0\1\0\0"[i]);
+		jpeg_byte(j, "JFIF\0\1\1\0\0\1\0\1\0\0"[i]);
 	for (int t = 0; t < 2; t++) {
-		jpeg_word(&j, 0xffdb);
-		jpeg_word(&j, 67);
-		jpeg_byte(&j, t);
+		jpeg_word(j, 0xffdb);
+		jpeg_word(j, 67);
+		jpeg_byte(j, t);
 		for (int i = 0; i < 64; i++) {
 			unsigned int v = jpeg_divide(jpeg_quant[t][i] * scale + 50, 100);
 
-			j.quant[t][i] = v = v < 1 ? 1 : v > 255 ? 255 : v;
-			j.inverse[t][i] = jpeg_divide((1 << 20) + v - 1, v);
+			j->quant[t][i] = v = v < 1 ? 1 : v > 255 ? 255 : v;
+			j->inverse[t][i] = jpeg_divide((1 << 20) + v - 1, v);
+			j->least[t][i] = v << 15;
 		}
 		for (int i = 0; i < 64; i++)
-			jpeg_byte(&j, j.quant[t][jpeg_order[i]]);
+			jpeg_byte(j, j->quant[t][jpeg_order[i]]);
 	}
-	jpeg_word(&j, 0xffc0);
-	jpeg_word(&j, 17);
-	jpeg_byte(&j, 8);
-	jpeg_word(&j, height);
-	jpeg_word(&j, width);
-	jpeg_byte(&j, 3);
+	jpeg_word(j, 0xffc0);
+	jpeg_word(j, 17);
+	jpeg_byte(j, 8);
+	jpeg_word(j, height);
+	jpeg_word(j, width);
+	jpeg_byte(j, 3);
 	for (int i = 0; i < 3; i++) {
-		jpeg_byte(&j, i + 1);
-		jpeg_byte(&j, i ? 0x11 : 0x21);
-		jpeg_byte(&j, !!i);
+		jpeg_byte(j, i + 1);
+		jpeg_byte(j, i ? 0x11 : 0x21);
+		jpeg_byte(j, !!i);
 	}
 	for (int t = 0; t < 4; t++) {
 		const unsigned char *table = t & 1 ? jpeg_ac[t >> 1] : jpeg_dc[t >> 1];
 		unsigned int n = t & 1 ? 178 : 28;
 
-		jpeg_word(&j, 0xffc4);
-		jpeg_word(&j, n + 3);
-		jpeg_byte(&j, (t & 1) << 4 | t >> 1);
+		jpeg_word(j, 0xffc4);
+		jpeg_word(j, n + 3);
+		jpeg_byte(j, (t & 1) << 4 | t >> 1);
 		for (unsigned int i = 0; i < n; i++)
-			jpeg_byte(&j, table[i]);
+			jpeg_byte(j, table[i]);
 	}
 	for (int t = 0; t < 2; t++) {
-		jpeg_codes(jpeg_dc[t], j.dc[t].code, j.dc[t].length);
-		jpeg_codes(jpeg_ac[t], j.ac[t].code, j.ac[t].length);
+		jpeg_codes(jpeg_dc[t], j->dc[t].code, j->dc[t].length);
+		jpeg_codes(jpeg_ac[t], j->ac[t].code, j->ac[t].length);
 	}
-	jpeg_word(&j, 0xffda);
-	jpeg_word(&j, 12);
-	jpeg_byte(&j, 3);
+	if (interval) {
+		jpeg_word(j, 0xffdd);
+		jpeg_word(j, 4);
+		jpeg_word(j, interval);
+	}
+	jpeg_word(j, 0xffda);
+	jpeg_word(j, 12);
+	jpeg_byte(j, 3);
 	for (int i = 0; i < 3; i++) {
-		jpeg_byte(&j, i + 1);
-		jpeg_byte(&j, i ? 0x11 : 0);
+		jpeg_byte(j, i + 1);
+		jpeg_byte(j, i ? 0x11 : 0);
 	}
-	jpeg_byte(&j, 0);
-	jpeg_byte(&j, 63);
-	jpeg_byte(&j, 0);
-	for (unsigned int y = 0; y < height; y += 8)
+	jpeg_byte(j, 0);
+	jpeg_byte(j, 63);
+	jpeg_byte(j, 0);
+}
+
+/* A part of the picture. After each part but the last comes a mark, 0xffd0 to 0xffd7 in turn. */
+static void jpeg_lines(struct jpeg *j, const unsigned char *uyvy, unsigned int width, unsigned int lines, int last[3])
+{
+	for (unsigned int y = 0; y < lines; y += 8)
 		for (unsigned int x = 0; x < width; x += 16) {
 			int block[4][64];
 
@@ -218,10 +235,26 @@ static unsigned int jpeg_write(unsigned char *out, unsigned int room, const unsi
 				block[3][i] = line[i % 8 * 4 + 2] - 128;
 			}
 			for (int i = 0; i < 4; i++)
-				jpeg_block(&j, block[i], i > 1, &last[i > 1 ? i - 1 : 0]);
+				jpeg_block(j, block[i], i > 1, &last[i > 1 ? i - 1 : 0]);
 		}
-	if (j.held)
-		jpeg_bits(&j, 0x7f, 8 - j.held);
-	jpeg_word(&j, 0xffd9);
+}
+
+static void jpeg_end(struct jpeg *j, unsigned int mark)
+{
+	if (j->held)
+		jpeg_bits(j, 0x7f, 8 - j->held);
+	jpeg_word(j, mark);
+}
+
+/* Returns the size of the file, or 0 if it does not fit in the room. The width must be a multiple of 16 and the height one of 8. Quality is 1 to 100. */
+static unsigned int jpeg_write(unsigned char *out, unsigned int room, const unsigned char *uyvy, unsigned int width, unsigned int height, unsigned int quality)
+{
+	static struct jpeg j;
+	int last[3] = { 0 };
+
+	j = (struct jpeg){ .out = out, .room = room };
+	jpeg_head(&j, width, height, quality, 0);
+	jpeg_lines(&j, uyvy, width, height, last);
+	jpeg_end(&j, 0xffd9);
 	return j.size <= room ? j.size : 0;
 }

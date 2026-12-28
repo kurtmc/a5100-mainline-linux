@@ -3,6 +3,7 @@
 still_replay.py DIR OUT [GAIN]
 OUT/capture.ops   a full-size raw picture at 0x97800000, without the mechanical shutter. The electronic front curtain begins the light for each line, reading the line ends it. GAIN: the sensor's analog gain, 4096 / (4096 - GAIN)
 OUT/develop.ops   the raw picture at 0x97800000 to a 6000x4000 UYVY picture at 0xa9800000, in three strips
+OUT/back.ops      from the end of a photo to live view, up to where liveview.h can go on
 OUT/table.bin     a table that the development reads from 0x952d3f00
 An entry is four words: kind, time in us, address, value. Kinds: 4, 2, 1 write as many bytes, 8 wait until one of the bits is set, 9 wait until all are clear, 10 a mark for the log. After a wait the times count from there."""
 import os, struct, sys
@@ -16,7 +17,8 @@ LINKS = {0xf3402154, 0xf3402108, 0xf3402158, 0xf3402110}
 STATUS = {  # what a handler clears first: register to read, bits
     (0xf302042c, 0x100003f): (0xf302042c, 0x1000000), (0xf302042c, 0x2003f00): (0xf302042c, 0x2000000), (0xf3000048, 0x4000000): (0xf3000048, 0x4000000), (0xf3000048, 0x8000000): (0xf3000048, 0x8000000),
     (0xf3100048, 0x1000000): (0xf3100048, 0x1000000), (0xf3100048, 0x2000000): (0xf3100048, 0x2000000), (0xf3881000, 0xf0): (0xf3881000, 0xf0), (0xf3891000, 0xf0): (0xf3891000, 0xf0),
-    (0xfc0a0014, 0x80000): (0xfc0a0014, 0x80000), (0xfc0a0014, 0x1000000): (0xfc0a0014, 0x1000000), (0xfc01f01c, 0x4000000): (0xfc01f018, 0x4000000), (0xfc088904, 1): (0xfc088904, 1)}
+    (0xfc0a0014, 0x80000): (0xfc0a0014, 0x80000), (0xfc0a0014, 0x1000000): (0xfc0a0014, 0x1000000), (0xfc01f01c, 0x4000000): (0xfc01f018, 0x4000000), (0xfc088904, 1): (0xfc088904, 1), (0xf3c30008, 0x40): (0xf3c30004, 0x40), (0xf3120048, 1): (0xf3120048, 1)}
+SYNC = 0xf3c30008  # acknowledges the sync that comes every 20 ms
 DRIVE, RUNNING, LINES = 0xfc0a1110, 0x10000, 4176  # the generator that drives the sensor
 RAW, TABLE = 0x97800000, (0x952d3f00, 3 * 0x2760)
 def allowed(blocks): return lambda a: a >> 16 in blocks or a in CLOCKS or a in LINKS
@@ -31,13 +33,13 @@ def ops(w, names, a, b, blocks, tasks, skip=lambda r: False):
         out.append((int(r['size']), float(r['us']), at, v))
     return out
 def check(name, l):
-    """Addresses of pictures must be in memory that Linux does not use, or on a link inside the chip."""
-    n = 0  # 0xfc04, 0xfc0b and 0xfc0a1e40 are tables of numbers
+    """Addresses of pictures must be in memory that Linux does not use, or on a link or in memory inside the chip (0x4, 0x6, 0xc)."""
+    n = 0  # 0xfc04, 0xfc0b and 0xfc0a1e40 are tables of numbers, 0xfc0a0110 has a field of 4 bits for each event (189e80)
     for k, t, a, v in l:
         if k > 4: continue
         port = a >> 12 in (0xf3002, 0xf3102, 0xf3020, 0xf3881, 0xf3891) and a & 0xfff >= 0x200 and a & 0x7f == 0x20 and not (a >> 12 == 0xf3020 and a & 0xfff >= 0x400)
-        if port and v >> 28 not in (4, 6): p = v | 0x80000000; n += 1; assert 0x90000000 <= p < 0xc0000000, '%s: %08x = %08x' % (name, a, v)
-        assert not 0x80000000 <= v < 0x90000000 or v in (0x80000000,) or a >> 16 in (0xfc0b, 0xfc04) or 0xfc0a1e40 <= a < 0xfc0a1f80, '%s: %08x = %08x may be an address in the memory of Linux' % (name, a, v)
+        if port and v >> 28 not in (4, 6, 12): p = v | 0x80000000; n += 1; assert 0x90000000 <= p < 0xc0000000, '%s: %08x = %08x' % (name, a, v)
+        assert not 0x80000000 <= v < 0x90000000 or v in (0x80000000,) or a >> 16 in (0xfc0b, 0xfc04) or 0xfc0a1e40 <= a < 0xfc0a1f80 or a == 0xfc0a0110, '%s: %08x = %08x may be an address in the memory of Linux' % (name, a, v)
     return n
 def shift(l, by): return [(k, t + by, a, v) for k, t, a, v in l]
 def sensor(l, gain):
@@ -59,9 +61,10 @@ def sensor(l, gain):
     return l, changed
 CURTAIN = 0xfc0a1b90, 0xfc0a1c10  # the time between two lines of the electronic front curtain along the picture, in clocks of 54 MHz
 AT_ONCE = {0xf3120208: 1, 0xf3120258: 0}  # start modes of the frame generator (181a5a): 1, 0 at once, 0, 1 with a signal from outside
-def capture(w, names, analog=None, wait=0, curtain=None, empty=312):
+def capture(w, names, analog=None, wait=0, curtain=864, empty=LINES):
     """Two frames of the sensor: the electronic front curtain, which lets the lines collect light one after the other, and the picture.
-    Sony's curtain is as fast as the mechanical one that ends the light, 5 ms. Without that one the light ends when a line is read, so the curtain must be as slow as the readout. curtain: clocks between two lines, empty: length of its frame.
+    Sony's curtain is as fast as the mechanical one that ends the light, 5 ms. Without that one the light ends when a line is read, so the curtain must be as slow as the readout. curtain: clocks between two lines, 864 is the readout, None is Sony's. empty: length of its frame in lines, 312 is Sony's.
+    With these values each line collects light for about 79 ms, and WAIT ms more. With Sony's curtain it is about 12 ms at the top and 74 at the bottom.
     Sony starts the curtain with a signal from outside, here it starts at once. The front end takes one picture for each request, so nothing else may be read out before the picture."""
     own = lambda r: r['irq'] and int(r['at']) >> 16 in (0xf303, 0xf304)
     def part(a, b): return [x for x in ops(w, names, a, b, CAPTURE, {'liro-kliro_107'}, own) if not (x[2] >> 12 == 0xf3015 and 0x300 <= x[2] & 0xfff < 0x4c0) and x[2] not in (0xf3020b84, 0xf3020b88)]  # without the work of live view's sync
@@ -76,6 +79,18 @@ def capture(w, names, analog=None, wait=0, curtain=None, empty=312):
     out += [(MARK, now, 0, 5)]
     out, n = sensor(out, analog); assert n == 2, n
     return out
+PORT = {0xf2804050, 0xf2805044, 0xf280415c, 0xf2805140}
+def back(w, names):
+    """Three frames of the sensor with live view's settings, then the setup of the chain, each at its time after the sync. The task 4e2adc00 is left out, it makes a small picture for the screen.
+    Without arming the next start (0xfc016fd0, 0xfc080108 bit 4): it would fire before the loop of live view runs the chain, and jam. And without bit 0 of 0xf3002400, or the loop takes the writer for started.
+    Last the half of the raw engine that corrects pictures. The photo resets it, and Sony switches it on again just before the first correction. The photo also stops its port to the memory (0x477 in PORT)."""
+    tasks = {'liro-kliro_66', 'liro-kliro_101', 'liro-kliro_100'}; keep = lambda r: not r['irq'] or (int(r['at']), int(r['value'])) in ((SYNC, 0x40), (0xf3120048, 1), (0xfc088904, 1))
+    l = ops(w, names, 97.0, 170.0, CAPTURE | {0xf3c3}, tasks, lambda r: not keep(r) or (r['us'] < 101800 and int(r['at']) != SYNC) or int(r['at']) >> 16 == 0xf3c3 and int(r['at']) != SYNC)
+    l = [x for x in l if not (x[2] >> 12 == 0xf3015 and 0x300 <= x[2] & 0xfff < 0x4c0) and x[2] not in (0xf3020b84, 0xf3020b88) and x[2] >> 8 != 0xfc016f and x[2] != 0xfc080104 and (x[2], x[3]) not in ((0xfc080108, 0x18), (0xf3002400, 0x803))]
+    first = float(w['us'][(w['at'] == 0xf3886074) & (w['us'] > 199200)][0]) - 1  # correct.h goes on from there
+    fix = ops(w, names, 199.2, 200.5, {0xf388, 0xf280}, {'liro-kliro_101'}, lambda r: r['irq'] or int(r['at']) >> 16 == 0xf388 and r['us'] > first or int(r['at']) >> 16 == 0xf280 and int(r['at']) not in PORT)
+    l += [(MARK, l[-1][1], 0, 21)] + shift(fix, l[-1][1] + 10 - fix[0][1])
+    return [(MARK, l[0][1] - 5, 0, 20), (4, l[0][1] - 4, SYNC, 0x40)] + l + [(MARK, l[-1][1], 0, 22)]
 def develop(w, names, first=(149.0, 380.3)):
     """The three strips of the first photo, which nothing else interrupts."""
     strip = {names.get(int(t), '%x' % t) for t in np.unique(w['task'][(w['at'] == 0xf38912a0) & (w['us'] < first[1] * 1000)])}; skip = lambda r: int(r['at']) == 0xf3100038
@@ -88,6 +103,7 @@ def save(path, l):
     assert all(int(x[1]) <= int(y[1]) + 60 for x, y in zip(l, l[1:])), 'times go back'
 if __name__ == '__main__':
     d, out = sys.argv[1:3]; analog = int(sys.argv[3], 0) if len(sys.argv) > 3 else None; os.makedirs(out, exist_ok=True); w, names, _ = still_log.load(d)
-    c = capture(w, names, analog); e = develop(w, names); print('capture: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(c), sum(x[0] in (8, 9) for x in c), check('capture', c), (c[-1][1] - c[0][1]) / 1000)); save(out + '/capture.ops', c)
+    c = capture(w, names, analog); e = develop(w, names); b = back(w, names); print('capture: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(c), sum(x[0] in (8, 9) for x in c), check('capture', c), (c[-1][1] - c[0][1]) / 1000)); save(out + '/capture.ops', c)
     print('develop: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(e), sum(x[0] in (8, 9) for x in e), check('develop', e), (e[-1][1] - e[0][1]) / 1000)); save(out + '/develop.ops', e)
+    print('back: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(b), sum(x[0] in (8, 9) for x in b), check('back', b), (b[-1][1] - b[0][1]) / 1000)); save(out + '/back.ops', b)
     m = np.memmap(d + '/picture.mem', np.uint8, 'r'); o = TABLE[0] - 0x90000000; open(out + '/table.bin', 'wb').write(bytes(m[o:o + TABLE[1]]))

@@ -3,10 +3,12 @@
  * A pretend camera for testing view.c and photo.c on a PC: frames_sim.h for the sensor and the capture chain, and here the screen, the raw engine's correction, the scaler with the output unit, and the shutter button.
  * Memory is a file (MEM) with Sony's lists in it. A write that Sony's software does not make ends the test, and so does work at a time when the real units would clash.
  * PRESS=MS,MS: the shutter button is pressed at these times, for 300 ms each. HELD: it is pressed from the start. NOFIX, NOCOLOUR: these units never finish.
+ * A full-size photo is only its order here: the three lists in turn, at a time when live view rests, and live view may touch nothing before the last one. The developed picture is in the memory from the start. NOPHOTO: the capture fails.
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define rd sim_rd
@@ -18,7 +20,7 @@
 #define FIX_US		3300
 #define COLOUR_US	3600
 
-static unsigned int fix_from, fix_until, colour_until, reader_until, reader_frame, fixed_of[2], next_picture = 1, picture_in[2], list_at, starts, colours, scaler_reads, link_out, link_in;
+static unsigned int fix_from, fix_until, colour_until, reader_until, reader_frame, fixed_of[2], next_picture = 1, picture_in[2], list_at, starts, colours, scaler_reads, link_out, link_in, photo_step;
 
 static unsigned int *memory(unsigned int a)
 {
@@ -106,8 +108,22 @@ static void fix(void)
 	fix_until = t + FIX_US; starts++;
 }
 
+static int sim_play(const unsigned int *op, unsigned int count)
+{
+	unsigned int us = op[4 * count - 3] - op[1], mark = op[3];
+
+	if (op[0] != 10) FAIL("a list without a mark");
+	if (fix_until || colour_until || writer == 2 || *reg(0xfc0a2210)) FAIL("a photo while live view works");
+	if (mark != 20 && mark != (photo_step == 1 ? 10 : 1)) FAIL("list %u in step %u", mark, photo_step);
+	if (mark == 20 && !photo_step) FAIL("back without a photo");
+	photo_step = mark == 20 ? 0 : photo_step + 1;
+	while (us--) now_us();
+	return mark == 1 && getenv("NOPHOTO") ? 7 : 0;
+}
+
 static void wr(unsigned int a, unsigned int v)
 {
+	if (photo_step) FAIL("live view writes %x before it has its settings again", a);
 	if (a >= 0x96190000 && a < 0x961a4000) {
 		if (fix_until) FAIL("list changed while it is used");
 		*memory(a) = v;

@@ -2,13 +2,16 @@
 
 take_photos.py card            look at the card without changing it
 take_photos.py memory N        take N photos into memory, for a test without the card
-take_photos.py auto N          take N photos, one every 2 seconds, and copy them back to build/live/photos to check them
+take_photos.py auto N          take N photos, one every 2 seconds, or 5 with full, and copy them back to build/live/photos to check them
 take_photos.py button SECONDS  a photo for each press of the shutter button
+Add the word full for photos of 6000x4000 with the lists of tools/still_replay.py in build/fullphoto. Without it a photo is what the screen shows, 640x360.
 """
 import datetime, hashlib, os, re, sys, time
 sys.path.insert(0, 'tools'); import camsh
 MODULE = 'build/modules/lib/modules/7.4.0/kernel/drivers/mmc/host/sdhci_f_sdh30.ko'
 FOLDER, OUT = '/mnt/DCIM/199LINUX', 'build/live/photos'
+LISTS, FILES = 'build/fullphoto', ('capture.ops', 'develop.ops', 'back.ops', 'table.bin')
+FULL = 'full' in sys.argv
 say = lambda *a: print(time.strftime('%T'), *a, flush=True)
 def shell(cam): return lambda c, t=30: cam.run(c, t)[1].decode(errors='replace').strip()
 def card(cam):
@@ -25,9 +28,12 @@ def card(cam):
     say(out); return 'mounted ' in out
 def writable(cam):
     out = shell(cam)('mount -o remount,rw /mnt && mkdir -p %s && echo writable; ls %s | tail -3' % (FOLDER, FOLDER)); say(out); return 'writable' in out
-def photos(cam, seconds, every='', folder=FOLDER):
+def photos(cam, seconds, every='0', folder=FOLDER):
     run = shell(cam); cam.push(open('build/photo', 'rb').read(), '/tmp/photo'); run('chmod 755 /tmp/photo'); run('mkdir -p ' + folder); before = run('ls --color=never ' + folder).split()
-    out = run('/tmp/photo %s %d %s; echo "exit $?"' % (folder, seconds, every), seconds + 30); say(out)
+    if FULL:
+        run('mkdir -p /tmp/lists')
+        for f in FILES: cam.push(open('%s/%s' % (LISTS, f), 'rb').read(), '/tmp/lists/' + f)
+    out = run('/tmp/photo %s %d %s %s; echo "exit $?"' % (folder, seconds, every, '/tmp/lists' * FULL), seconds + 60); say(out)
     # read them again from the card itself, not from memory
     if folder == FOLDER: say(run('cd /; sync; umount /mnt && mount -t $(blkid /dev/mmcblk0p1 | grep -q exfat && echo exfat || echo vfat) -o ro /dev/mmcblk0p1 /mnt && echo "mounted again, read only"; dmesg | tail -3'))
     os.makedirs(OUT, mode=0o700, exist_ok=True); new = [f for f in run('ls --color=never ' + folder).split() if f not in before]
@@ -37,9 +43,9 @@ def photos(cam, seconds, every='', folder=FOLDER):
         im = Image.open(to); im.load(); say(to, im.size, len(d), 'bytes', hashlib.md5(d).hexdigest()[:8])
     return len(new)
 if __name__ == '__main__':
-    what = sys.argv[1] if len(sys.argv) > 1 else 'card'; cam = camsh.Camera()
-    if what == 'memory': n = int(sys.argv[2]); say(photos(cam, 2 * n + 2, '2', '/tmp/photos'), 'photos in memory'); raise SystemExit
+    what = sys.argv[1] if len(sys.argv) > 1 else 'card'; cam = camsh.Camera(); each = 5 if FULL else 2
+    if what == 'memory': n = int(sys.argv[2]); say(photos(cam, each * n + 2, str(each), '/tmp/photos'), 'photos in memory'); raise SystemExit
     if not card(cam): raise SystemExit('no card')
     if what == 'card': raise SystemExit
     if not writable(cam): raise SystemExit('the card cannot be written')
-    n = int(sys.argv[2]); done = photos(cam, 2 * n + 2, '2') if what == 'auto' else photos(cam, n); say(done, 'new photos on the card')
+    n = int(sys.argv[2]); done = photos(cam, each * n + 2, str(each)) if what == 'auto' else photos(cam, n); say(done, 'new photos on the card')

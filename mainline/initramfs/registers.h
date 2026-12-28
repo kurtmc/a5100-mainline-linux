@@ -34,5 +34,3 @@ static unsigned int now_us(void)
 	gettimeofday(&t, 0);
 	return t.tv_sec * 1000000u + t.tv_usec;
 }
-
-#define SHUTTER_CLOCKS	0x50000000	/* of 0xf2a300b0: Sony switches these two on around a photo and off after it, live view runs without them */

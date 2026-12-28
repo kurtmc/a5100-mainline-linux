@@ -12,6 +12,7 @@ static const unsigned int watched[] = { 0xfc0a2210, 0xfc080104, 0xfc088300, 0xfc
 #include "frames_sim.h"
 #else
 #include "registers.h"
+#include "clocks.h"
 #endif
 
 static void need(unsigned int addr, unsigned int any, unsigned int value)

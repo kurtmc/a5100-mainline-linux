@@ -1,0 +1,243 @@
+#pragma once
+/*
+ * A full-size photo, 6000x4000, with the picture units of the camera. It plays lists of register writes that tools/still_replay.py makes from a recording of Sony's software:
+ * capture.ops takes the raw picture, develop.ops makes a picture with colours from it, back.ops gives the units live view's settings again. The includer has rd() and wr(), and picture.h for the front end.
+ */
+#include "jpeg.h"
+
+#define PICTURE		0xa9800000	/* UYVY, where develop.ops puts it */
+#define WIDTH		6000
+#define HEIGHT		4000
+#define PICTURE_SIZE	(WIDTH * HEIGHT * 2)
+#define JPEG_ROOM	(24 << 20)
+#define LINUX_FROM	0x80000000u
+#define LINUX_TO	0x90000000u	/* memory that this kernel uses */
+#define RAM_TO		0xc0000000u
+#define WAIT		8
+#define CLEAR		9
+#define MARK		10
+#define PATIENCE	300000		/* us */
+#define TABLE		0x952d3f00	/* develop.ops reads it, tools/still_replay.py gets it from the recording */
+#define CORES		4
+#ifdef PRETEND			/* a test on a PC: no wait fails, and there is no 2 MHz counter */
+#define ticks()		(now_us() * 2)
+#else
+#define PRETEND		0
+#endif
+
+struct op { unsigned int kind, us, at, value; };
+struct list { const struct op *op; unsigned int count, last_wait; };
+
+static void *room(unsigned int size)
+{
+	void *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	if (p == MAP_FAILED)
+		stop("no memory", size, 0);
+	return p;
+}
+
+static volatile unsigned int *picture_memory(unsigned int addr, unsigned int size)
+{
+	void *p;
+
+	if (addr & 4095 || addr < LINUX_TO || addr >= RAM_TO || size > RAM_TO - addr)
+		stop("not memory of the picture units", addr, size);
+	p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, open(MEM, O_RDWR | O_SYNC, 0), addr);
+	if (p == MAP_FAILED)
+		stop("cannot map", addr, size);
+	return p;
+}
+
+static unsigned int read_all(const char *path, void *to, unsigned int size)
+{
+	int fd = open(path, O_RDONLY, 0), n;
+	unsigned int done = 0;
+
+	if (fd < 0)
+		stop("cannot open the file", errno, 0);
+	while (done < size && (n = read(fd, (char *)to + done, size - done)) > 0)
+		done += n;
+	close(fd);
+	return done;
+}
+
+static struct list list_load(const char *path)
+{
+	enum { MOST = 20000 };
+	struct op *op = room(MOST * sizeof(*op));
+	struct list l = { op, read_all(path, op, MOST * sizeof(*op)) / sizeof(*op), 0 };
+
+	for (unsigned int i = 0; i < l.count; i++) {
+		if (op[i].kind == WAIT || op[i].kind == CLEAR)
+			l.last_wait = i;
+		else if (op[i].kind != 4 && op[i].kind != 2 && op[i].kind != 1 && op[i].kind != MARK)
+			stop("unknown entry", i, op[i].kind);
+		if (op[i].kind == MARK)
+			continue;
+		if (op[i].at < 0xf2000000)
+			stop("not a register of the picture units", i, op[i].at);
+#ifndef SIMULATE
+		at(op[i].at);	/* map it now, that takes time */
+#endif
+	}
+	return l;
+}
+
+static int play_talks;	/* print how long each wait took */
+
+#ifdef SIMULATE
+static int play(const struct list *l) { return sim_play((const unsigned int *)l->op, l->count); }
+#else
+/* Returns 0, or the number of the wait that never ended. After that only the entries behind the last wait are played, they switch the units off. */
+static int play(const struct list *l)
+{
+	static struct { unsigned int entry, took; } waits[64];
+	static struct { unsigned int at, value; } drive[64];	/* what the generator did */
+	unsigned int base = ticks(), from = 0, n = 0, failed = 0, begin = base, changes = 0;
+
+	for (unsigned int i = 0; i < l->count; i++) {
+		const struct op *o = &l->op[i];
+		volatile unsigned int *reg;
+
+		do {
+			unsigned int v = rd(DRIVE_START);
+
+			if (changes < 64 && (!changes || drive[changes - 1].value != v)) {
+				drive[changes].at = (ticks() - begin) / 2;
+				drive[changes++].value = v;
+			}
+		} while (o->us > from && (ticks() - base) / 2 < o->us - from);
+		if (o->kind == MARK)
+			continue;
+		reg = at(o->at);
+		if (o->kind == 4) {
+			*reg = o->value;
+		} else if (o->kind == 2) {
+			*(volatile unsigned short *)((volatile char *)reg + (o->at & 2)) = o->value;
+		} else if (o->kind == 1) {
+			*((volatile unsigned char *)reg + (o->at & 3)) = o->value;
+		} else {
+			unsigned int t = ticks();
+
+			while (((*reg & o->value) != 0) != (o->kind == WAIT) && (ticks() - t) / 2 < PATIENCE && !PRETEND)
+				;
+			t = (ticks() - t) / 2;
+			if (n < 64) {
+				waits[n].entry = i;
+				waits[n++].took = t;
+			}
+			if (t >= PATIENCE) {
+				printf("entry %u: %08x is %x, no %s %x\n", i, o->at, *reg, o->kind == WAIT ? "bit of" : "end of", o->value);
+				failed = i;
+				i = l->last_wait;
+				o = &l->op[i];
+			}
+			base = ticks();
+			from = o->us;
+		}
+	}
+	if (!play_talks && !failed)
+		return 0;
+	printf("%u entries in %u us, waits:", l->count, (ticks() - begin) / 2);
+	for (unsigned int i = 0; i < n; i++)
+		printf(" %x&%x:%u", l->op[waits[i].entry].at, l->op[waits[i].entry].value, waits[i].took);
+	printf("\ngenerator:");
+	for (unsigned int i = 0; i < changes; i++)
+		printf(" %x at %u", drive[i].value, drive[i].at);
+	printf("\n");
+	return failed;
+}
+#endif
+
+/* Copy a file to memory that the picture units use. Returns its size. */
+static unsigned int load_file(unsigned int to, const char *path)
+{
+	unsigned int *from = room(64 << 20), skip = to & 4095, size = read_all(path, from, 64 << 20);
+	volatile unsigned int *p = picture_memory(to - skip, (skip + size + 4095) & ~4095u);
+
+	for (unsigned int i = 0; i < size; i += 4)
+		p[(skip + i) / 4] = from[i / 4];
+	munmap(from, 64 << 20);
+	return size;
+}
+
+#ifdef SIMULATE
+static void request(void) { }
+#else
+/* Ask the front end for a picture, as live view does. It gives one for each request. */
+static void request(void)
+{
+	int bank;
+
+	for (int i = 0; i < 20; i++)	/* what the last picture left */
+		front_end_event();
+	bank = ~rd(FE_REQUEST) >> 4 & 1;
+	if (!bank_ready(bank))
+		stop("Sony's copy commands are not in memory", bank, 0);
+	bank_load(bank);
+	wr(FE_REQUEST, (rd(FE_REQUEST) & ~BANK_BITS) | bank << 4 | 1);
+}
+#endif
+
+/* This memory is slow to read a word at a time. */
+static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsigned int bytes)
+{
+#ifdef __arm__
+	for (; bytes; bytes -= 32)
+		asm volatile("ldmia %0!, {r3-r6, r8-r10, r12}\n\tstmia %1!, {r3-r6, r8-r10, r12}" : "+r"(from), "+r"(to) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "memory");
+#else
+	memcpy(to, (const void *)from, bytes);
+#endif
+}
+
+/* The developed picture as a JPEG file. Each core makes a quarter of it. Returns the size, or 0. */
+static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality)
+{
+	enum { BAND = 8 * WIDTH * 2, LINES = HEIGHT / CORES, PART = JPEG_ROOM / CORES };
+	const volatile unsigned int *p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	unsigned int *sizes = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0), total;
+	unsigned char *parts = mmap(0, JPEG_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	static unsigned int band[BAND / 4];
+	static struct jpeg j;
+	int child[CORES], status;
+
+	if (sizes == MAP_FAILED || parts == MAP_FAILED)
+		return 0;
+	j = (struct jpeg){ .out = out, .room = size };
+	jpeg_head(&j, WIDTH, HEIGHT, quality, WIDTH / 16 * (LINES / 8));
+	total = j.size;
+	for (int n = 0; n < CORES; n++) {
+		child[n] = fork();
+		if (child[n])
+			continue;
+		int last[3] = { 0 };
+
+		j.out = parts + n * PART;
+		j.room = PART;
+		j.size = 0;
+		for (unsigned int y = 0; y < LINES; y += 8) {
+			copy_lines(band, p + (n * LINES + y) * (WIDTH / 2), BAND);
+			jpeg_lines(&j, (unsigned char *)band, WIDTH, 8, last);
+		}
+		jpeg_end(&j, n < CORES - 1 ? 0xffd0 + n : 0xffd9);
+		sizes[n] = j.size <= PART ? j.size : 0;
+		_exit(0);
+	}
+	for (int n = 0; n < CORES; n++)
+		if (child[n] > 0)
+			waitpid(child[n], &status, 0);
+	for (int n = 0; n < CORES; n++) {
+		if (!sizes[n] || sizes[n] > size - total)
+			return 0;
+		memcpy(out + total, parts + n * PART, sizes[n]);
+		total += sizes[n];
+	}
+	return total;
+}
+
+/* Run this process, and those that it starts later, on some of the cores only. A mask, bit 0 for the first core. */
+static void use_cores(unsigned long mask)
+{
+	syscall(__NR_sched_setaffinity, 0, sizeof(mask), &mask);
+}
