@@ -676,6 +676,23 @@ def stub(at, back, thumb, regs, body, flags):
     return code + arm_branch(at + len(code), back)
 
 
+def extended(out, headers, base, blob):
+    """The file with one more segment of code at the address base. The segment begins with room for the program headers."""
+    out += b"\0" * (-len(out) % 4096)
+    if base - len(out) < 1 << 20:
+        out += b"\0" * (base - len(out))  # Android's linker looks for its own program headers in memory where they are in the file
+    place, header = len(out), 32 * (len(headers) + 1)
+    for h in headers:
+        if h[0] == 6:
+            h[1], h[2], h[3], h[4], h[5] = place, base, base, header, header
+    last = max(k for k, h in enumerate(headers) if h[0] == 1)
+    headers.insert(last + 1, [1, place, base, base, len(blob), len(blob), 5, 4096])
+    out += b"".join(struct.pack("<8I", *h) for h in headers) + blob[header:]
+    struct.pack_into("<I", out, 28, place)
+    struct.pack_into("<H", out, 44, len(headers))
+    return out
+
+
 def translate(data, extra=(), report=print):
     elf = Elf(data)
     if len(elf.text) == 0:
@@ -723,19 +740,8 @@ def translate(data, extra=(), report=print):
         cut = lambda a, b: struct.pack("<Q", b - a) + bytes(out[elf.offset(a):elf.offset(a) + b - a])
         out[place:place + 32] = hmac.new(bytes(64), cut(a, b) + cut(c, d), hashlib.sha256).digest()
     blob += b"".join(stubs)
-    out += b"\0" * (-len(out) % 4096)
-    if base - len(out) < 1 << 20:
-        out += b"\0" * (base - len(out))  # Android's linker looks for its own program headers in memory where they are in the file
-    place = len(out)
     headers = [list(struct.unpack_from("<8I", data, elf.phoff + 32 * k)) for k in range(elf.phnum)]
-    for h in headers:
-        if h[0] == 6:
-            h[1], h[2], h[3], h[4], h[5] = place, base, base, header, header
-    last = max(k for k, h in enumerate(headers) if h[0] == 1)
-    headers.insert(last + 1, [1, place, base, base, len(blob), len(blob), 5, 4096])
-    out += b"".join(struct.pack("<8I", *h) for h in headers) + blob[header:]
-    struct.pack_into("<I", out, 28, place)
-    struct.pack_into("<H", out, 44, len(headers))
+    out = extended(out, headers, base, blob)
     report(f"{len(code.insns)} instructions reached, {len(runs)} runs of {sum(len(k) for _, _, k in runs)} missing ones, {len(keys)} different, {skipped} left to the kernel, {len(blob) >> 10} KB added{', new checksum of its code' if seal else ''}{f', nothing changed around {len(wrong)} contradictions' if wrong else ''}")
     return bytes(out)
 

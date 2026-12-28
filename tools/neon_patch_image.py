@@ -6,9 +6,12 @@ Works without root: debugfs reads the files from the image and puts the new ones
 import collections, hashlib, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import neon_translate
+import android_hooks, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
+
+
+HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc"}  # libraries that get functions of mainline/android before the translation
 
 
 def debugfs(image, commands, write=False):
@@ -60,6 +63,12 @@ def main():
         os.mkdir(f"{folder}/tree")
         os.mkdir(f"{folder}/new")
         debugfs(source, [f"rdump / {folder}/tree"])
+        for path, hooks in HOOKS.items():
+            if os.path.exists(folder + "/tree" + path):
+                with open(folder + "/tree" + path, "rb") as f:
+                    data = android_hooks.hooked(f.read(), f"{neon_translate.PROJECT}/mainline/android/{hooks}")
+                with open(folder + "/tree" + path, "wb") as f:
+                    f.write(data)
         jobs = []
         for d, _, files in os.walk(f"{folder}/tree"):
             for name in files:
