@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Bring Android onto the camera, step by step. The camera must run mainline already (tools/live_takeover.py 43200 now stay). Each step says OK or BAD.
+
+android_camera.py memory         is the memory of Sony's own Linux free? Takes photos while it tests. Needs the first kernel, which does not use that memory
+android_camera.py touch [SECONDS]  start the touch panel and print what it reports
+android_camera.py kernel         replace the kernel with the one for Android, 768 MB
+android_camera.py check          what the new kernel found
+android_camera.py files [CARD]   send the files of a folder of tools/android_card.sh to the memory card, into A5100/ANDROID. Files that are there already stay
+android_camera.py data [CARD]    the same for data.img, which replaces Android's data on the card
+android_camera.py start [words]  start the camera program and Android
+android_camera.py log            what Android's start says
+Nothing touches the camera's flash. On the card only files in A5100/ANDROID change."""
+import datetime, hashlib, os, re, subprocess, sys, time
+
+P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, P + "/tools")
+import camsh
+
+UPPER, QUARTER, SEED = 0xA0000000, 0x08000000, 0x5EED
+LISTS, LIST_FILES = P + "/build/fullphoto", ("capture.ops", "develop.ops", "back.ops", "table.bin")
+ANDROID = "/mnt/A5100/ANDROID"
+
+
+def say(*a):
+    print(time.strftime("%T"), *a, flush=True)
+
+
+def verdict(good, text):
+    say("OK " if good else "BAD", text)
+    if not good:
+        sys.exit(1)
+
+
+class Session:
+    def __init__(self):
+        self.cam = camsh.Camera()
+
+    def run(self, command, seconds=30):
+        status, out = self.cam.run(command, seconds)
+        if status is None:
+            say("NO ANSWER to:", command[:80])
+        return out.decode(errors="replace").strip()
+
+    def program(self, *names):
+        for name in names:
+            with open(f"{P}/build/{name}", "rb") as f:
+                data = f.read()
+            if self.run(f"md5sum /tmp/{name} 2>/dev/null | cut -c1-32") != hashlib.md5(data).hexdigest():
+                self.cam.push(data, f"/tmp/{name}")
+                self.run(f"chmod 755 /tmp/{name}")
+
+    def lists(self):
+        self.run("mkdir -p /tmp/lists")
+        for name in LIST_FILES:
+            with open(f"{LISTS}/{name}", "rb") as f:
+                self.cam.push(f.read(), "/tmp/lists/" + name)
+
+    def ramtest(self, what, seed=SEED, size=QUARTER):
+        parts = " ".join(f"{UPPER + i * QUARTER:#x}" for i in range(4))
+        return self.run(f"(for a in {parts}; do /tmp/ramtest {what} $a {size:#x} {seed:#x} & done; wait)", 180)  # in a shell of its own: wait also waits for older jobs, such as the timer of live_takeover.py
+
+    def memory(self):
+        """The first check runs right after filling, the second after live view and photos. A check with another number has to fail, or the test says nothing."""
+        verdict("a0000000" not in self.run("cat /proc/iomem | grep 'System RAM'"), "this kernel leaves the memory alone")
+        self.program("ramtest", "photo")
+        self.lists()
+        start = time.time()
+        say(self.ramtest("fill") or f"filled in {time.time() - start:.0f} s")
+        first = self.ramtest("check")
+        verdict(first.count(" 0 words changed") == 4, "unchanged at once:\n" + first)
+        say(self.run("mkdir -p /tmp/photos; /tmp/photo /tmp/photos 22 5 /tmp/lists; ls -la /tmp/photos; rm -r /tmp/photos", 90))
+        second = self.ramtest("check")
+        wrong = self.ramtest("check", SEED + 1, 1 << 20)
+        verdict(wrong.count("262144 words changed") == 4, "the test sees other contents:\n" + wrong[-300:])
+        verdict(second.count(" 0 words changed") == 4, "unchanged after live view and photos:\n" + second)
+
+    def touch(self, seconds="0"):
+        self.program("touch")
+        say(self.run("/tmp/touch look"))
+        out = self.run("/tmp/touch start")
+        say(out)
+        verdict("->" in out, "the touch panel answers")
+        say(self.run(f"/tmp/touch read {max(1, int(float(seconds) * 50))} 20", int(float(seconds)) + 20))
+
+    def kernel(self):
+        self.cam = None
+        good = subprocess.run([P + "/tools/reload.sh"], env={**os.environ, "PAYLOAD": P + "/build/reload/android768.bin"}).returncode == 0
+        verdict(good, "the kernel for Android runs")
+        self.__init__()
+        self.check()
+
+    def check(self):
+        self.run(f"date -u -s '{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M:%S}'")
+        say(self.run("uname -r -v; free -m; grep 'System RAM' /proc/iomem; grep -E '^N|^H' /proc/bus/input/devices; ls -d /dev/dri/* /dev/mmcblk* /dev/ttyGS*; grep -E 'erofs|binder|exfat' /proc/filesystems"))
+        say(self.run("dmesg | grep -iE 'error|fail|warn|bug|oops|i2c|touch|mmc|emulat|cannot' | tail -40"))
+        verdict("android" in self.run("uname -r"), "kernel for Android")
+
+    def card(self):
+        if "/mnt " in self.run("cat /proc/mounts"):
+            return
+        disk = next((n for n in self.run("ls --color=never /sys/class/block").split() if re.fullmatch(r"mmcblk\d+", n)), None)
+        verdict(disk, f"memory card {disk}")
+        out = self.run(f"mkdir -p /mnt; p=/dev/{disk}p1; [ -e $p ] || p=/dev/{disk}; mount -t exfat -o noatime $p /mnt || mount -t vfat -o noatime $p /mnt; mkdir -p {ANDROID}; df -m /mnt | tail -1; ls -la /mnt {ANDROID}", 60)
+        say(out)
+        verdict("/mnt " in self.run("cat /proc/mounts"), "card mounted")
+
+    def files(self, folder=P + "/build/android/card", names=("card.sh", "host.erofs", "vendor.erofs", "system.erofs")):
+        self.card()
+        self.program("take", "serve")
+        for name in names:
+            path = f"{folder}/{name}"
+            stamp = f"{os.path.getsize(path)} {os.path.getmtime(path):.0f}"
+            if self.run(f"cat {ANDROID}/{name}.sent 2>/dev/null") == stamp:
+                say(name, "is there already")
+                continue
+            start = time.time()
+            self.run(f"rm -f {ANDROID}/{name}.sent")
+            verdict(self.cam.fast(path, f"{ANDROID}/{name}", say), "the camera's checksum is right")
+            self.run(f"sync; echo '{stamp}' > {ANDROID}/{name}.sent; sync", 120)
+            say(f"OK  {name}: {os.path.getsize(path) >> 20} MB in {time.time() - start:.0f} s")
+
+    def data(self, folder=P + "/build/android/card"):
+        self.files(folder, ("data.img",))
+
+    def start(self, *words):
+        self.card()
+        self.program("serve")
+        self.lists()
+        self.run("(setsid /tmp/serve /tmp/lists > /tmp/serve.log 2>&1 < /dev/null &); sleep 1")
+        say(self.run("cat /tmp/serve.log; ls -la /dev/a5100"))
+        verdict(self.run("pidof serve"), "the camera program runs")
+        self.run(f"(setsid sh {ANDROID}/card.sh {ANDROID} a.zram=400 {' '.join(words)} > /tmp/android.log 2>&1 < /dev/null &)")
+        for _ in range(8):
+            time.sleep(5)
+            say(self.run("tail -n 2 /tmp/android.log"))
+
+    def log(self):
+        say(self.run("tail -n 30 /tmp/android.log; tail -n 8 /tmp/serve.log; dmesg | tail -n 15; df -m /mnt | tail -1"))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "check", "files", "data", "start", "log"):
+        sys.exit(__doc__)
+    getattr(Session(), sys.argv[1])(*sys.argv[2:])

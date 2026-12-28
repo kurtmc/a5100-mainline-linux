@@ -38,7 +38,10 @@ def start(cam, sh):
         sh('umount %s' % SNAP, 1)
     sh('mkdir -p %s; mount -t tmpfs -o size=4m tmpfs %s' % (SNAP, SNAP), 1)
     if SNAP not in sh('cat /proc/mounts'): raise SystemExit('no RAM disk, nothing started')
-    for name, local in FILES.items(): cam.writeFile(WV + '/' + name, open(local, 'rb').read())
+    if ' %s tmpfs ' % WV not in sh('cat /proc/mounts'): raise SystemExit('%s is not a RAM disk, nothing written' % WV)
+    for name, local in FILES.items():
+        try: cam.writeFile(WV + '/' + name, open(local, 'rb').read())
+        except Exception: say('the camera refused %s, %d bytes\n%s' % (name, os.path.getsize(local), sh('ls -la %s; cat /proc/meminfo' % WV))); raise
     sh('chmod 755 %s/livesnap %s/regsnap %s/develop' % (WV, WV, WV), 1); sizes = sh('ls -l %s' % WV)
     for name, local in FILES.items():
         if not any(l.split()[-1] == name and str(os.path.getsize(local)) in l.split() for l in sizes.splitlines() if l.split()): raise SystemExit('%s did not arrive whole, nothing started\n%s' % (name, sizes))
