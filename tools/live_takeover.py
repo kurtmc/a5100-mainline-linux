@@ -53,7 +53,7 @@ def collect(port=None):
         open('%s/%s' % (OUT, name), 'wb').write(d); return d
     print(run('uname -r; uptime')); got = {n: sample(memory(n + '.bin', a, 80 * 4096)) for n, a in SAMPLES.items()}
     for n, s in got.items(): say(n, 'sampled under Sony: %d registers, %d rounds, %d ms' % (len(s[0]), len(s[1]), s[1][-1][0] // 1000) if s else 'NOT KEPT')
-    say('check before the switch\n' + live_check.summary(memory('check.bin', 0x90f08000, 0x8000)))
+    say('check before the switch\n' + live_check.summary(memory('check.bin', 0x90f08000, 0x8000)) + '\n' + live_check.shots(memory('shots.bin', 0x90fe0000, 0x8000)))
     def snap(name, addrs, rounds, ms): cam.push((' '.join('%x' % a for a in addrs) + '\n').encode(), '/tmp/l'); say(name, run('/tmp/regsnap /dev/mem /tmp/l /tmp/o %d %d; echo returned $?' % (rounds, ms)).strip()); d = cam.pull('/tmp/o'); open('%s/%s.bin' % (OUT, name), 'wb').write(d); return sample(d)
     a, rows = snap('memory', WATCH, 100, 10)
     for i, x in enumerate(a): say('picture memory %x changed %d times in %d ms' % (x, sum(p[i + 1] != q[i + 1] for p, q in zip(rows, rows[1:])), rows[-1][0] // 1000))

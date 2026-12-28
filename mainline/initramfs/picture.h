@@ -2,6 +2,7 @@
  * What Sony's camera software does for each live view picture, driven by polling. Shared by frames.c and the check in the loader module. The includer has rd() and wr().
  *
  * The sensor link gives a sync every 20 ms, a picture is two of them long. Bit 0 of HALF tells which half it is. Times in ms after the sync, as recorded in Sony's live view (build/live/take6):
+ *   both:    0.1 set the timers of the sync unit. Two of them, at 2.5, do not interrupt the processor, so they drive other hardware
  *   half 0:  0.03 link bits, 1.8 arm the start, 2.5 set up the capture chain and start the engine that writes the picture to memory, 16 start the chain and load the sensor message
  *   half 1:  (the start fires by itself) 0.03 link bits, 2.4 disarm, then copy the settings into the front end's bank and ask it for the picture. The front end begins to take it at 8.9 and reports it at 12.3
  * The settings must be copied for every picture. Without that the front end reports event 10 at 8.5 and takes nothing, and the next start jams (measured in take10).
@@ -105,6 +106,37 @@ static const struct unit { unsigned int status, bit, writes, write[6][2]; } unit
 	[WRITER_DONE] = { 0xf3881000, 0xf0, 2, { { 0xf3881000, 0xf0 }, { 0xf3880034, 1 } } },											/* 40 */
 };
 
+/* What Sony sets at every sync (interrupt 83, 186998), the same in both halves. A timer has a time (the sync's plus these ticks of 2 MHz) and one bit for each output, bit 0 is interrupt 84. */
+static const unsigned int sync_unit[][2] = { { 0xf3c08280, 9 }, { 0xf3c08284, 0xffe }, { 0xf3c0828c, 0xffff }, { 0xf3c08288, 0xffff } };
+#define TIMERS		5
+static const struct timer { unsigned int at, ticks, outputs; } timers[TIMERS] = {
+	{ 0xf3c30118, 5000, 1 }, { 0xf3c30120, 5000, 0x20 }, { 0xf3c30128, 5002, 0x400 }, { 0xf3c30138, 17000, 1 }, { 0xf3c30110, 14000, 1 },
+};
+
+static void set_timers(unsigned int sync_at)
+{
+	SET(sync_unit);
+	for (int i = 0; i < TIMERS; i++) {
+		wr(timers[i].at + 4, sync_at + timers[i].ticks);
+		wr(timers[i].at, timers[i].outputs);
+	}
+}
+
+/* Interrupt 84, 1869c8: acknowledge the timers that ran out and switch them off. */
+static void timers_done(unsigned int sync_at)
+{
+	unsigned int v = rd(0xf3c300f4);
+
+	if (!v)
+		return;
+	wr(0xf3c300fc, v);
+	for (int i = 0; i < TIMERS; i++)
+		if (v >> (timers[i].at - 0xf3c30110) / 8 & 1) {
+			wr(timers[i].at + 4, sync_at + timers[i].ticks);
+			wr(timers[i].at, 0);
+		}
+}
+
 enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, STEPS, NOTHING = -1 };
 static const unsigned int plan_steps[3] = { 4, 3, 4 };
 static const struct step { unsigned int us; int what; } plan[3][4] = {
@@ -158,6 +190,8 @@ static void cycle_begin(struct cycle *c)
 	if (rd(START) >> 16 & 1 && !(rd(FE_REQUEST) & 1)) {	/* a picture began and nobody asked for it yet: go on in this half */
 		c->sync_at = rd(0xf3c30038);
 		c->half = c->synced = c->pictures = 1;
+		if ((ticks() - c->sync_at) / 2 < 2000)	/* before they run out, and Sony's software may not have set them */
+			set_timers(c->sync_at);
 	}
 }
 
@@ -192,6 +226,8 @@ static int cycle_step(struct cycle *c, int send)
 		c->sync_at = rd(0xf3c30038);
 		c->synced = 2;
 	}
+	if (c->synced == 1)
+		timers_done(c->sync_at);
 	us = (ticks() - c->sync_at) / 2;
 	if (c->synced == 2 && us >= 30) {
 		c->late += c->next < plan_steps[row] && c->count[SYNC];
@@ -202,6 +238,7 @@ static int cycle_step(struct cycle *c, int send)
 		c->half = rd(HALF) & 1;
 		for (int i = 0; i < 3; i++)	/* interrupt 35, 181b70 */
 			wr(link_at[i][0], link_at[i][1] | c->half << 16);
+		set_timers(c->sync_at);
 		c->count[SYNC]++;
 		return SYNC;
 	}
