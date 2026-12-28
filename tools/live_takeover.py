@@ -16,7 +16,7 @@ WATCH = [a + 0x28000 for a in PICTURES.values()] + [0x930c4000, 0x9318f800, 0x94
 PORTS = {'scaler a': 0xf30a1200, 'scaler b': 0xf30b1200}  # each has an input port (address +0x20, size +0x24) and an output port (+0xa0, +0xa4). The output should name a colour buffer, 0x93022000 or 0x930ed800
 def build():
     """Always build what goes to the camera: run 6 lost a test because the module was older than its source."""
-    subprocess.run(["gcc", "-O2", "-Wall", "-Wno-parentheses", "-o", "build/check_test", 'mainline/nloader/check_test.c'], check=True)
+    subprocess.run(["gcc", "-O2", "-Wall", "-Wno-parentheses", "-Wno-unused-function", "-o", "build/check_test", 'mainline/nloader/check_test.c'], check=True)
     with open('build/check_test.bin', 'wb') as f: subprocess.run(['build/check_test'], check=True, stdout=f)
     for script in ('tools/build_helpers.sh', 'tools/build_nloader.sh'): subprocess.run(['bash', script], check=True, stdout=subprocess.DEVNULL)
     os.makedirs('build/live/pictures', mode=0o700, exist_ok=True)

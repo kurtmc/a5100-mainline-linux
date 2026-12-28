@@ -1,6 +1,7 @@
 /*
  * Runs in the loader module just before the switch, to find out why pictures stop. Results go to CHECK_LOG, tools/live_takeover.py fetches them.
  * 1. Record the picture registers at full speed while Sony's software runs.
+ * Steps 9 and 10 only with SWAP_TESTS. Their questions are answered, and on 29 December 2026 the first freeze spoiled Sony's picture and live view was handed over stopped.
  * 9. Profile: 4 very short freezes in each of 90 halves of a picture, in the first 4 ms. At each one the held processors write down what they do (profile.h).
  * 10 and up. Swap tests: freeze Sony's software for a part of one picture, until the front end has taken it, and do on this processor what Sony's software would have done. Each test takes over a little more.
  *    The first test that spoils its picture names the step that is wrong or missing. A spoiled picture jams the start for good, so it also ends the check.
@@ -121,6 +122,7 @@ static void rest(volatile struct check_log *log)
 	}
 }
 
+#ifdef SWAP_TESTS
 /* Waits until the counter has passed t. False if it stands still. */
 static int until(unsigned int t)
 {
@@ -291,6 +293,8 @@ static void profile_sony(volatile struct check_log *log)
 	note(log, RESULT, 1);
 }
 
+#endif
+
 static void loop(volatile struct check_log *log, volatile struct shots *shots, unsigned int stage, unsigned int ms, int send, int sony_order)
 {
 	unsigned int begin = ticks(), v;
@@ -328,9 +332,11 @@ static int check_sony(volatile struct check_log *log, volatile struct shots *sho
 	shots->words = SHOT_WORDS;
 	shots->magic = SHOT_MAGIC;
 	watch(log, 1, 80, 0);
+#ifdef SWAP_TESTS
 	profile_sony(log);
 	for (unsigned int i = 0; i < SWAPS && good == 1; i++)
 		good = swap_test(log, shots, i);
+#endif
 	name_tasks();
 	if (good)
 		watch(log, 8, 80, 200);

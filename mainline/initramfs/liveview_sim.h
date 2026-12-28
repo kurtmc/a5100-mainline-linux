@@ -20,7 +20,7 @@
 #define FIX_US		3300
 #define COLOUR_US	3600
 
-static unsigned int fix_from, fix_until, colour_until, reader_until, reader_frame, fixed_of[2], next_picture = 1, picture_in[2], list_at, starts, colours, scaler_reads, link_out, link_in, photo_step;
+static unsigned int fix_from, fix_until, colour_until, reader_until, reader_frame, fixed_of[2], next_picture = 1, picture_in[2], list_at, starts, colours, scaler_reads, link_out, link_in, photo_step, after_photo;
 
 static unsigned int *memory(unsigned int a)
 {
@@ -65,7 +65,8 @@ static unsigned int rd(unsigned int a)
 	}
 	if (fix_until && t >= fix_until && !getenv("NOFIX")) {
 		fix_until = 0;
-		*reg(0xf3881000) |= 0x1000;
+		if (*reg(0xf3881008) & 0xf000)	/* the camera shows only what is enabled */
+			*reg(0xf3881000) |= 0x1000;
 	}
 	if (colour_until && t >= colour_until && !getenv("NOCOLOUR")) {
 		colour_until = 0;
@@ -105,7 +106,7 @@ static void fix(void)
 	fix_from = picture_in[from == 0x14cd9000];
 	if (!fix_from) FAIL("corrects a buffer without a picture");
 	fixed_of[to == 0x14e82000] = fix_from;
-	fix_until = t + FIX_US; starts++;
+	fix_until = t + (after_photo ? 16000 : FIX_US); after_photo = 0; starts++;	/* the first one after a photo waits for the next frame pulse */
 }
 
 static int sim_play(const unsigned int *op, unsigned int count)
@@ -118,6 +119,7 @@ static int sim_play(const unsigned int *op, unsigned int count)
 	if (mark == 20 && !photo_step) FAIL("back without a photo");
 	photo_step = mark == 20 ? 0 : photo_step + 1;
 	while (us--) now_us();
+	if (mark == 20) { after_photo = 1; *reg(0xf3881008) = 0xf0; }
 	return mark == 1 && getenv("NOPHOTO") ? 7 : 0;
 }
 
@@ -146,7 +148,7 @@ static void wr(unsigned int a, unsigned int v)
 	} else if (a == 0xf0103110) {
 		if (v != 0x100c800 && v != 0x100c801) FAIL("DMA setting %x", v);
 		if (v & 1) { if (fix_until) FAIL("correction started twice"); fix(); }
-	} else if (a == 0xf3881008 && v != 0xf0) { if ((v & 0xf000) != 0xf000) FAIL("interrupts %x", v); *reg(a) = v;	/* 0xf0 is the writer's own */
+	} else if (a == 0xf3881008) { if (v & ~0xf0f0u) FAIL("interrupts %x", v); *reg(a) = v;
 	} else if (LISTED(colour_fix)) { *reg(a) = v;
 	} else if (a == 0xf30b1220) {
 		if (v != 0x14bd1000 && v != 0x14e82000) FAIL("scaler reads %x", v);

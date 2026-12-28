@@ -309,6 +309,8 @@ static void load(const unsigned int (*list)[2], unsigned int n, unsigned int oth
 		for (unsigned int k = 0; other && k < sizeof(chain_swap) / 8; k++)
 			if (list[i][0] == chain_swap[k][0])
 				v ^= chain_swap[k][1];
+		if (list[i][0] == 0xf3881008)	/* interrupts on. The upper half is the correction's, which may still be running (correct.h) */
+			v |= rd(0xf3881008);
 		wr(list[i][0], v);
 	}
 }
