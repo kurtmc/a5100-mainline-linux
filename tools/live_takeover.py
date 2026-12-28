@@ -93,7 +93,7 @@ def colour(cam):
     def make(name, at, options=''):
         nonlocal works
         if works == 'none': return  # the first picture failed with every choice
-        for unit in [works] if works else ['a 1 k w', 'b 1 w', 'a 1 w']:  # k: first as Sony's software left it
+        for unit in [works] if works else ['b', 'a']:  # Sony's live view uses b
             out = run('/tmp/colour %x %s %s; echo "exit $?"' % (at, unit, options), 20); say('colour picture', name, 'scaler', unit + '\n' + out)
             if 'exit 0' in out: works = unit; break
         else: works = works or 'none'; return
