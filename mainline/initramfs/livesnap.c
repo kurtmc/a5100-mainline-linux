@@ -2,10 +2,14 @@
  * livesnap DIR SECONDS PAGES [KB TO LEAVE FREE [SCRIPT]]: record what Sony's camera software does in memory while live view runs. For Sony's 3.0 system, no C library.
  * Goes to the background, so it carries on after the USB cable is out. Watches the memory of the camera program, and once more than PAGES
  * pages change between two frames and the sensor delivers pictures, twice in a row, saves which pages change and a copy of that memory into DIR (a RAM disk).
- * With SCRIPT it runs that shell script afterwards. It only reads camera memory and /proc. It never touches a hardware register.
+ * With SCRIPT it runs that shell script afterwards. It reads camera memory and /proc. The only hardware it touches is the line of the shutter button:
+ * without the cable the camera shows the last picture until somebody presses the button half way, so this does it, up to PRESSES times.
  */
 #define PAGE		4096u
 #define PASSES		24
+#define PRESSES		12
+#define GPIO		0xf2910000u	/* bank 0, see gpio-cxd90014.c */
+#define HALF		(1u << 1)	/* low while the button is half pressed */
 #define RESERVE		(argc > 4 ? strtoul(argv[4], 0, 10) : 40000)	/* KB */
 
 struct when { long sec, usec; };
@@ -122,6 +126,34 @@ static unsigned int pictures(void)
 	return sum;
 }
 
+/* Pull the line low for a moment, as the button does. Pressing the real button meanwhile does no harm, it connects the same line to ground. */
+static void half_press(void)
+{
+	int mem = open("/dev/mem", O_RDWR | O_SYNC, 0);
+	volatile unsigned int *gpio = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, mem, GPIO);
+	unsigned int output, line;
+
+	close(mem);
+	if (gpio == MAP_FAILED) {
+		say("cannot map the button", 0, 0);
+		return;
+	}
+	output = gpio[0] & HALF;
+	line = gpio[0x10 / 4] & HALF;
+	if (output || !line) {		/* not an input, or pressed already */
+		say("no press, output and line", output, line);
+	} else {
+		gpio[0x48 / 4] = HALF;	/* level low */
+		gpio[0x04 / 4] = HALF;	/* output */
+		ms(400);
+		line = gpio[0x10 / 4] & HALF;
+		gpio[0x08 / 4] = HALF;	/* input again */
+		ms(1);
+		say("half press, line during and after", line, gpio[0x10 / 4] & HALF);
+	}
+	munmap((void *)gpio, PAGE);
+}
+
 /* A cheap sum of every page: 16 words spread over it, at a different place on each odd pass. */
 static unsigned int look(unsigned int *sum)
 {
@@ -154,7 +186,7 @@ static unsigned int compare(unsigned int pages)
 
 int main(int argc, char **argv)
 {
-	unsigned int pages = 0, round, hits = 0, end, need, limit, count, all, seen, last;
+	unsigned int pages = 0, round, hits = 0, end, need, limit, count, all, seen, last, presses = 0;
 	const char *dir = argv[1];
 	int mem;
 
@@ -192,6 +224,10 @@ int main(int argc, char **argv)
 		say("pictures", seen, seen - last);
 		last = seen;
 		keep(dir, "/proc/interrupts", "irq", hits ? 100 + round : round % 4);
+		if (limit > 1 && !hits && round && presses < PRESSES) {
+			half_press();
+			presses++;
+		}
 		if (hits < 2)
 			ms(4000);
 	}
