@@ -312,8 +312,7 @@ static void loop(volatile struct check_log *log, volatile struct shots *shots, u
 			note(log, UNIT, v);
 		shoot(shots, stage);
 	}
-	if (c.armed)
-		disarm(&c);
+	cycle_end(&c);
 }
 
 /* Returns whether pictures still run. */

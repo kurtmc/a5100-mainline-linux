@@ -137,7 +137,9 @@ For the next run `picture.h` started that generator, and sent the message by sof
 - The sensor message was loaded only once. 0xfc088300 bit 0 is not a sign from the hardware, as this file said before. Sony's software writes 1 when it loads a message in half 0, and at 15.6 ms in half 1 it clears the 128 data registers, the count in 0xfc08830c and that bit (0x18e308, 0x18e340). `picture.h` waited for the hardware to clear it and so never loaded another one.
 - From the fifth test on (`frames mn`, which does not copy the front end's settings) the front end still reported its pictures, but the capture units and the writer reported almost nothing and no new data came. A later `frames m` did not repair it.
 
-`picture.h` now starts the drive in both halves, clears the message like Sony, and begins with a picture only after a half in which the sensor was driven. Not yet run on the camera.
+`picture.h` now starts the drive in both halves, clears the message like Sony, and begins with a picture only after a half in which the sensor was driven.
+
+**The run of 17:17 took every picture** (measured): 50 of 50 in 2 seconds under mainline Linux, 25 a second, each with event 8, and new raw data in both buffers. But only every second test took pictures at all. The starts of the drive explain it: a test made 101 of them. The sensor gives a picture at every second start and counts on over a rest, so after an odd number the next test asked for pictures in the wrong half. `picture.h` now ends a loop after an even number of starts. If a start waits and no picture comes, it leaves out one start of the drive, which brings the two in step again. Not yet run on the camera.
 
 The run of 16:18 gave nothing. The program that waits for live view took the start of the camera for it. It now also counts interrupt 40, which only comes with pictures.
 

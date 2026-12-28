@@ -106,9 +106,8 @@ int main(int argc, char **argv)
 		if (now_us() - begin > ms * 1000 + 100000)
 			break;
 	}
-	if (c.armed)
-		disarm(&c);
-	printf("  pictures prepared %u, STARTED %u, syncs %u, armed %u, messages %u, asked %u, busy %u, late %u, jammed %u, driven %u\n", c.pictures, ran, c.count[SYNC], c.count[ARM], c.count[MESSAGE], c.count[REQUEST], c.busy, c.late, c.jammed, c.count[DRIVE] + c.count[REDRIVE]);
+	cycle_end(&c);
+	printf("  pictures prepared %u, STARTED %u, syncs %u, armed %u, messages %u, asked %u, busy %u, late %u, jammed %u, driven %u, slips %u\n", c.pictures, ran, c.count[SYNC], c.count[ARM], c.count[MESSAGE], c.count[REQUEST], c.busy, c.late, c.jammed, c.count[DRIVE] + c.count[REDRIVE] - c.slips, c.slips);
 	printf("  events:");
 	for (int i = 0; i < EVENTS; i++)
 		if (events_seen[i])

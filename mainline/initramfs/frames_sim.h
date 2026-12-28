@@ -5,7 +5,7 @@
  * NEEDJOBS: the front end takes nothing if the writes of Sony's sync jobs did not come after the last sync. This is a guess too.
  * HIDDEN=US: something unknown that only Sony's software does, US after the start, and without which the front end takes nothing. BADCOPY: the front end refuses settings that were not copied by Sony's software.
  * PHASE: phase detect autofocus is on. Then the front end also needs its three outputs armed and the unit started, and without PHASE nobody may touch them.
- * The sensor gives a picture only if its drive was started for both halves before it (build/live/take19). The message registers are loaded in half 0 and cleared in half 1, and only software changes them.
+ * The sensor gives a picture at every second start of its drive (build/live/take20). If that is not when a start waits in half 1, the start goes on waiting, and a new request may replace the unused one (take19). ODD: one start came before. The message registers are loaded in half 0 and cleared in half 1, and only software changes them.
  * HALF0: the first sync begins half 0, not half 1.
  * LATE: after a freeze, Sony's software arms the next two starts and does not get the chain ready for them, as in build/live/take12.
  * The writer takes the picture only if it was started before, and must not be started again until that is acknowledged. NOCHAIN: a chain that never answers. sony_runs: Sony's software makes the pictures, for check_test.c. */
@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "chain.h"
-static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done, phase_runs, driven;
+static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done, phase_runs, odd, waited;
 static const unsigned int phase_regs[5] = { 0xfc0a2710, 0xfc0a2610, 0xfc0a2310, 0xfc098280, 0xfc099110 };
 static unsigned int *reg(unsigned int a) { for (unsigned int n = 0, i = (a >> 2) * 2654435761u >> 19; n < 8192; n++, i = (i + 1) % 8192) { if (reg_a[i] == a) return &reg_v[i]; if (!reg_a[i]) { reg_a[i] = a; return &reg_v[i]; } } abort(); }
 #define getenv(name) ({ static const char *value; static int known; if (!known) { known = 1; value = (getenv)(name); } value; })	/* this is asked at every us */
@@ -22,11 +22,14 @@ static void sync_pulse(void)
 {
 	static const unsigned int want[] = { 0x0102a00c, 0xfc0, 0x0102a00c, 0, 0x010a2210, 1 };
 
+	unsigned int drives;
+
 	next_sync += 20000; pulses = jobs_done = 0;
 	*reg(0xf3c30004) |= 0x60; *reg(0xf3c30038) = *reg(0xf3c30034) = 2 * t;
 	if (t < 6000 && getenv("HALF0")) *reg(0xf3402028) = 1;
 	*reg(0xf3120048) |= 1; *reg(0xf3402028) ^= 1;
-	driven = *reg(0xfc0a1110) & 1 ? driven + 1 : 0; *reg(0xfc0a1110) = driven ? 0x10000 : 0;
+	if (t < 6000 && getenv("ODD")) odd = 1;
+	drives = *reg(0xfc0a1110) & 1; odd ^= drives; *reg(0xfc0a1110) = drives << 16;
 	if (!(*reg(0xf3402028) & 1))
 		return;
 	if (*reg(0xfc080108) & 0x10) {
@@ -35,7 +38,8 @@ static void sync_pulse(void)
 			if (*reg(0xfc016fe0 + 4 * i) != want[i]) FAIL("armed with a wrong table");
 		*reg(0xfc080104) |= 0x10; *reg(0xfc0a2210) |= 1;
 	}
-	if (!getenv("NOCHAIN") && !jammed && !broken && *reg(0xfc0a2210) & 1 && driven >= 2 && *reg(0xf3000410) == 1 && *reg(0xf3020610) == 1 && *reg(0xf3002400) == 0x803 && *reg(0xf3020280) == 3 && *reg(0xf3120038) == 0x10101) {
+	if (!getenv("NOCHAIN") && !jammed && !broken && *reg(0xfc0a2210) & 1 && *reg(0xf3000410) == 1 && *reg(0xf3020610) == 1 && *reg(0xf3002400) == 0x803 && *reg(0xf3020280) == 3 && *reg(0xf3120038) == 0x10101) {
+		if (!drives || odd) { waited = 1; return; }
 		*reg(0xfc0a2210) = *reg(0xf3000410) = *reg(0xf3020610) = 0x10000;
 		*reg(0xf3c30030) = 2 * t + 1920; *reg(0xf3c30004) |= 0x10;
 		for (int i = phase_runs = 0; i < 3; i++) if (*reg(phase_regs[i]) == 1) { *reg(phase_regs[i]) = 0x10000; phase_runs++; }
@@ -77,7 +81,7 @@ static unsigned int now_us(void)
 	if (writer == 2 && t - ran_at > 9500) { writer = 3; *reg(0xf3881000) |= 0x10; written++; }
 	if (ran_at && t - ran_at > 8450 && t - ran_at < 12000 && (!asked || pulses != 3 || (getenv("PHASE") && (phase_runs != 3 || *reg(0xfc098280) != 1 || *reg(0xfc099110) != 1)) || (getenv("NEEDJOBS") && !jobs_done) || (getenv("HIDDEN") && !helped) || (getenv("BADCOPY") && own_copy)) && !broken) { broken = pend10 = 1; *reg(0xfc0a0020) = 2; fprintf(stderr, "sim: the front end took nothing at %u us\n", t); }
 	if (ran_at && t - ran_at > 8900 && !broken && !counted) { *reg(0xfc0100f8) += 0x1000000; counted = 1; }
-	if (ran_at && t - ran_at > 12300) { for (int i = 0; i < 5; i++) *reg(phase_regs[i]) = 0; ran_at = helped = counted = 0; if (asked && !broken) { pend8 = 1; asked = 0; frames_done++; *reg(0xf3000048) |= 0x4000000; } }
+	if (ran_at && t - ran_at > 12300) { for (int i = 0; i < 5; i++) *reg(phase_regs[i]) = 0; ran_at = helped = counted = 0; if (asked && !broken) { pend8 = 1; asked = waited = 0; frames_done++; *reg(0xf3000048) |= 0x4000000; } }
 	return t;
 }
 static unsigned int chain_word(unsigned int a)
@@ -126,7 +130,7 @@ static void wr(unsigned int a, unsigned int v)
 	else if (a == 0xfc0100fc && !(v & 0x1000000) && ((v & ~0x30000000u) == 1 || (v & ~0x30000000u) == 0x11)) {
 		if ((v >> 4 & 1) != expected_bank) FAIL("wrong bank");
 		if (!half || since > 8000) FAIL("asked in the wrong place");
-		if (*reg(a) & 1) FAIL("the last request was not cleared");
+		if (*reg(a) & 1 && !waited) FAIL("the last request was not cleared");
 		if (filled[expected_bank] != 0x1300) FAIL("asked with %x bytes of settings", filled[expected_bank]);
 		filled[expected_bank] = 0; expected_bank ^= 1; asked = 1; *reg(a) = v | 0x20000000; }
 	else if (a == 0xfc0100fc && !(v & 1)) { if (asked) { asked = 0; expected_bank ^= 1; filled[expected_bank] = own_copy ? 0 : 0x1300; } *reg(a) = v; }	/* taken back before the picture came */
@@ -143,7 +147,7 @@ static void wr(unsigned int a, unsigned int v)
 	else if (a == 0xfc080104 && v) { *reg(a) &= ~v; cleared = 1; }
 	else if (a == 0xfc080108 && (v == 8 || v == 0x18)) { if (v == 0x18) { if (half) FAIL("armed in the wrong half"); armed_at = t; } *reg(a) = v; }
 	else if (a >= 0xfc016fe0 && a <= 0xfc016ff4) { if (v && *reg(0xfc080108) & 0x10) FAIL("table changed while armed"); *reg(a) = v; }
-	else if (a >= 0xfc088300 && a < 0xfc088540 && !v && half) { if (since < 15000) FAIL("message cleared too early"); *reg(a) = v; }
+	else if (a >= 0xfc088300 && a < 0xfc088540 && !v && half) { if (since < 13000) FAIL("message cleared too early"); *reg(a) = v; }
 	else if (a == 0xfc088800 || a == 0xfc088808 || (a >= 0xfc088300 && a <= 0xfc0883c4)) { if (half) FAIL("message loaded in the wrong half"); if (a == 0xfc088300 && *reg(a)) FAIL("message loaded twice"); *reg(a) = v; messages += a == 0xfc0883c4; }
 	else if (a == 0xfc0a0020 && v == *reg(a)) { *reg(a) = pend10 = 0; cleared = 1; }
 	else if (a == 0xfc0a1110) { if (since < 15000 || !(v & 1) || *reg(a) & 1) FAIL("drive started: %x", v); *reg(a) = v; }

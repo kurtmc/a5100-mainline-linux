@@ -187,7 +187,7 @@ static void phase_start(void)
 	wr(PHASE_START, rd(PHASE_START) | 1);
 }
 
-/* The generator that drives the sensor, DrvSGC in Sony's messages. It runs for one half, so Sony starts it twice for every picture (2551a0). With one start per picture the sensor gives every second picture only. */
+/* The generator that drives the sensor, DrvSGC in Sony's messages. It runs for one half, so Sony starts it twice for every picture (2551a0). The sensor gives a picture at every second start and counts on over a rest, so a loop must end after an even number of starts. */
 #define DRIVE_START	0xfc0a1110
 
 static void drive(void)
@@ -212,7 +212,7 @@ static const struct step { unsigned int us; int what; } plan[3][5] = {
 	{ { PHASE_US, PHASE }, { 2400, DISARM }, { 2450, LOAD }, { 3000, REQUEST }, { 15600, REDRIVE } },
 	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16050, DRIVE }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
 };
-struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded, driven; };
+struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded, driven, slip, slipped, slips; };
 
 /* Returns the units whose interrupt was acknowledged, one bit each. */
 static unsigned int unit_interrupts(struct cycle *c)
@@ -280,14 +280,24 @@ static void cycle_begin(struct cycle *c)
 	} else if (rd(HALF) & 1) {	/* Sony's software did the work of this half up to here */
 		c->sync_at = rd(0xf3c30038);
 		c->half = c->synced = 1;
-		c->next = plan_steps[1] - 1;
+		c->pictures = 0;
+		c->next = c->armed ? 1 : plan_steps[1] - 1;	/* the table that began this half may still be armed */
 	}
 }
 
-/* True between two pictures: the last one is complete and no start is armed. Stop only here. */
+/* True between two pictures: the last one is complete, no start is armed and the second start of the drive is not due yet. Stop only here, and then call cycle_end(). */
 static int cycle_rests(const struct cycle *c)
 {
-	return c->synced == 1 && c->half && !c->armed && (ticks() - c->sync_at) / 2 >= 17000;
+	unsigned int us = (ticks() - c->sync_at) / 2;
+
+	return c->synced == 1 && c->half && !c->armed && c->next == plan_steps[1] - 1 && us >= 13000 && us < 15500;
+}
+
+static void cycle_end(struct cycle *c)
+{
+	if (c->armed)
+		disarm(c);
+	clear_message();
 }
 
 /* The front end's bank also alternates, and it is known after a restart of this loop, so it selects the buffers. */
@@ -333,7 +343,7 @@ static int cycle_step(struct cycle *c, int send)
 	if (c->synced != 1 || c->next >= plan_steps[row] || us < s[c->next].us)
 		return NOTHING;
 	s += c->next++;
-	if (!c->half && !c->driven)	/* the sensor gives a picture only if it was driven in the half before too */
+	if (!c->half && !c->driven)	/* a loop begins with the drive start in half 1, or the sensor's pictures come in the wrong half */
 		return NOTHING;
 	switch (s->what) {
 	case PHASE:
@@ -347,12 +357,19 @@ static int cycle_step(struct cycle *c, int send)
 			wr(phase_outputs[i], rd(phase_outputs[i]) | 1);
 		break;
 	case REDRIVE:
-		drive();
+		c->slipped = c->slip;
+		c->slip = 0;
+		if (c->slipped)	/* one start less, and the pictures come in the right half again */
+			c->slips++;
+		else
+			drive();
 		clear_message();
 		c->driven = 1;
 		break;
 	case ARM:
 		c->jammed += rd(START) & 1;
+		c->slip = rd(START) & 1 && !c->slipped;	/* no picture came at the last start */
+		c->slipped = 0;
 		SET(start_table);
 		wr(0xfc080104, 0x10);
 		wr(0xfc080108, rd(0xfc080108) | 0x10);
