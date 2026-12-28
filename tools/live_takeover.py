@@ -12,6 +12,7 @@ FILES = {'livesnap': 'build/livesnap', 'regsnap': 'build/regsnap', 'livejump.sh'
 SAMPLES = {'regs': 0x90f10000, 'regs2': 0x90f60000, 'regs3': 0x90fb0000}  # where livejump.sh keeps them
 PICTURES = {'live-a': 0x93022000, 'live-b': 0x930ed800}; FRAME = 640 * 360 * 2  # found in the first recording
 WATCH = [a + 0x28000 for a in PICTURES.values()] + [0x930c4000, 0x9318f800, 0x94a78000, 0x94d28000, 0x9336d000, 0x96578000]
+PORTS = {'scaler a': 0xf30a1200, 'scaler b': 0xf30b1200}  # each has an input port (address +0x20, size +0x24) and an output port (+0xa0, +0xa4). The output should name a colour buffer, 0x93022000 or 0x930ed800
 def build():
     """Always build what goes to the camera: run 6 lost a test because the module was older than its source."""
     subprocess.run(["gcc", "-O2", "-Wall", "-Wno-parentheses", "-o", "build/check_test", 'mainline/nloader/check_test.c'], check=True)
@@ -98,6 +99,9 @@ def tests(port=None, scripts=TESTS, back=True):
         if not s: continue
         cam.push((' '.join('%x' % a for a in s[0]) + '\n').encode(), '/tmp/l')
         said = run('/tmp/frames 4000 ' + works + ' > /tmp/f & sleep 1; /tmp/regsnap /dev/mem /tmp/l /tmp/o 120 10; echo returned $?; wait; grep STARTED /tmp/f'); open('%s/%s-frames.bin' % (OUT, n), 'wb').write(cam.pull('/tmp/o')); say(n, 'sampled with the helper:', said)
+    for n, at in PORTS.items():  # last, one block at a time: nobody has read these before
+        cam.push((' '.join('%x' % (at + i) for i in range(0, 0x100, 4)) + '\n').encode(), '/tmp/l'); run('/tmp/regsnap /dev/mem /tmp/l /tmp/o 1 1'); s = sample(cam.pull('/tmp/o'))
+        say(n, 'memory ports:', ' '.join('%x=%x' % x for x in zip(s[0], s[1][0][1:]) if x[1]) if s else 'not read')
     print(run('dmesg | tail -4'))
     if back: run('(sleep 1; reboot -f) > /dev/null 2>&1 &', 5); say('going back to Sony software')
 if __name__ == '__main__':
