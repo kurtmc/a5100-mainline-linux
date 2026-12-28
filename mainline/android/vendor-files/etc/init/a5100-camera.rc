@@ -1,0 +1,6 @@
+service vendor.a5100-camera /vendor/bin/hw/a5100-camera
+    interface aidl android.hardware.camera.provider.ICameraProvider/internal/0
+    class hal
+    user cameraserver
+    group camera
+    task_profiles CameraServiceCapacity MaxPerformance

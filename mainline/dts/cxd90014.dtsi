@@ -127,6 +127,16 @@
 			clock-names = "uartclk", "apb_pclk";
 		};
 
+		i2c1: i2c@f2401000 {
+			compatible = "sony,cxd90014-i2c";
+			reg = <0xf2401000 0x100>;
+			interrupts = <GIC_SPI 167 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clkrst 5>, <&clkrst 6>, <&clkrst 7>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		adc0: adc@f2406000 {
 			compatible = "sony,cxd90014-adc";
 			reg = <0xf2406000 0x100>;
@@ -160,6 +170,14 @@
 		gpio2: gpio@f2910200 {
 			compatible = "sony,cxd90014-gpio";
 			reg = <0xf2910200 0x100>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "disabled";
+		};
+
+		gpio5: gpio@f2910500 {
+			compatible = "sony,cxd90014-gpio";
+			reg = <0xf2910500 0x100>;
 			gpio-controller;
 			#gpio-cells = <2>;
 			status = "disabled";

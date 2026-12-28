@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Make a compressed read-only EROFS image from an ext4 image, without root: android_erofs.py IN.img OUT.erofs [PREFIX]
+"""Make a compressed read-only EROFS image from an ext4 image, without root: android_erofs.py IN.img OUT.erofs [FOLDER [LIST]]
 
 It is about half as large, which matters twice: the copy to the camera and every read from the card. debugfs reads the files, mkfs.erofs gets them as a tar stream with the owners and modes of the image.
-With PREFIX the files below that folder of the image are left out."""
+FOLDER has files that are added or take the place of the image's files. They belong to root. An empty file whose name ends in ".gone" leaves out the file with the rest of its name. LIST has paths to leave out, if they are there."""
 import os, subprocess, sys, tarfile, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from neon_patch_image import debugfs
@@ -20,7 +20,8 @@ def listing(image, folder):
 
 def main():
     image, out = sys.argv[1:3]
-    skip = sys.argv[3] if len(sys.argv) > 3 else None
+    extra = sys.argv[3] if len(sys.argv) > 3 else None
+    unwanted = {l.strip() for l in open(sys.argv[4]) if l.startswith("/")} if len(sys.argv) > 4 else set()
     with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(out))) as t:
         debugfs(image, [f"rdump / {t}"])  # contents and links. The owners are not right without root, so they come from the image.
         maker = subprocess.Popen(["mkfs.erofs", "--quiet", "--tar=f", "-zlz4hc,12", "-C", "16384", "-Eztailpacking,fragments", "-T0", "--all-time", out], stdin=subprocess.PIPE)
@@ -28,13 +29,20 @@ def main():
             count = {"files": 0, "folders": 0, "links": 0, "bytes": 0}
 
             def add(folder):
-                for name, (inode, mode, uid, gid, size) in sorted(listing(image, folder or "/").items()):
+                entries = {n: (*e, t) for n, e in listing(image, folder or "/").items()} if os.path.isdir(t + folder) else {}
+                for name in [n for n in entries if n == "lost+found" or f"{folder}/{n}" in unwanted]:
+                    del entries[name]
+                for name in os.listdir(extra + folder) if extra and os.path.isdir(extra + folder) else ():
+                    s = os.stat(f"{extra}{folder}/{name}")
+                    if name.endswith(".gone"):
+                        del entries[name[:-5]]
+                    elif name not in entries or not os.path.isdir(f"{extra}{folder}/{name}"):
+                        entries[name] = 0, s.st_mode, 0, 0, s.st_size, extra
+                for name, (inode, mode, uid, gid, size, where) in sorted(entries.items()):
                     path = f"{folder}/{name}"
-                    if path == skip or path == "/lost+found":
-                        continue
                     i = tarfile.TarInfo(path[1:])
                     i.mode, i.uid, i.gid = mode & 0o7777, uid, gid
-                    kind, local = mode & 0o170000, t + path
+                    kind, local = mode & 0o170000, where + path
                     if kind == 0o040000:
                         i.type = tarfile.DIRTYPE
                         tar.addfile(i)

@@ -8,7 +8,7 @@ android_shell.py NAME wait REGEX SECONDS     wait until the log has a line that 
 import os, re, socket, subprocess, sys, time
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "android")
-INIT = "$(awk '$1 == \"NSpid:\" && $3 == 1 { split(FILENAME, f, \"/\"); print f[3] }' /proc/[0-9]*/status 2>/dev/null | head -1)"  # the first process of Android's own namespace
+INIT = "$(grep -slE '^NSpid:\\s[0-9]+\\s1$' /proc/[0-9]*/status | head -1 | cut -d/ -f3)"  # the first process of Android's own namespace
 
 # Java programs end without a word if these are not set
 ENVIRONMENT = r"""export PATH=/system/bin:/vendor/bin $(tr "\\0" "\\n" < /proc/$(pidof zygote | cut -d" " -f1)/environ | grep -E "^(ANDROID|BOOT|DEX|SYSTEM|STAND)[A-Z0-9_]*=");"""

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Build our own programs for Android into build/android/vendor-files and build/android/system-files, in the folders they have in the images. A file that did not change keeps its date. Needs tools/fetch_android_interfaces.sh, and libbinder_ndk.so of the system image in vendor/android/tree2.
+set -euo pipefail
+p=$(cd "$(dirname "$0")/.." && pwd); m=$p/mainline/android; a=$p/vendor/android/src/aosp; o=$p/build/android; n=$(ls -d ~/Android/Sdk/ndk/28.* | sort -V | tail -1)/toolchains/llvm/prebuilt/linux-x86_64/bin
+f="--target=armv7a-linux-androideabi33 -mcpu=cortex-a5 -mfpu=vfpv4-d16 -mfloat-abi=softfp -mllvm -post-RA-scheduler=0 -O2 -Wall -Wno-unused-parameter -fPIC -fvisibility=hidden -I$a/libhardware/include -I$a/core/libcutils/include -I$a/core/libutils/include -I$a/core/libsystem/include -I$a/native/libs/nativebase/include -I$a/native/libs/arect/include"
+put() { mkdir -p "$(dirname "$2")"; cmp -s "$1" "$2" || cp "$1" "$2"; }
+mkdir -p "$o"/{new,vendor-files/lib/hw,system-files,host-files/usr/share/camera}
+"$n/clang" $f -shared -Wl,-s,-soname,gralloc.default.so -o "$o/new/gralloc.default.so" "$m/gralloc.c" -llog; put "$o/new/gralloc.default.so" "$o/vendor-files/lib/hw/gralloc.default.so"
+
+# The camera service. Its interface code is made from Android's definitions. The NDK's libbinder_ndk.so lacks what services need, the one from the image has it.
+i=$a/interfaces; g=$o/aidl; parts="camera/provider camera/device camera/common camera/metadata graphics/common common common/fmq"
+if [ ! -e "$g/done" ]; then
+	rm -rf "$g"; mkdir -p "$g"/{cc,h,obj}; aidl=$(ls -d ~/Android/Sdk/build-tools/* | sort -V | tail -1)/aidl; dirs=; for x in $parts; do dirs+=" -I $i/$x/aidl"; done
+	for x in $parts; do
+		v=$(ls "$i/$x"/aidl/aidl_api/* | grep -E '^[0-9]+$' | sort -n | tail -1)
+		"$aidl" --lang=ndk --structured --stability=vintf --version "$v" --hash "$(tail -n 1 "$i/$x"/aidl/aidl_api/*/"$v"/.hash)" $dirs -o "$g/cc" -h "$g/h" $(find "$i/$x/aidl/android" -name '*.aidl')
+	done
+	touch "$g/done"
+fi
+b="-I$m/camera -I$g/h -I$a/native/libs/binder/ndk/include_platform -I$a/native/libs/binder/ndk/include_cpp -I$a/media/camera/include -I$a/media/private/camera/include -Wno-deprecated-declarations -Wno-shift-op-parentheses -DBINDER_STABILITY_SUPPORT -D__ANDROID_VNDK__ -include $m/camera/build.h"
+export n f b g
+compile() { local s=$1 t=$g/obj/$(basename "$1").o c=clang++ x=-std=c++17; [[ $s == *.c ]] && c=clang x=; [ "$t" -nt "$s" ] && [ "$t" -nt "$g/done" ] && [ "$s" != "$main" ] || "$n/$c" $f $x $b -c -o "$t" "$s"; }
+export -f compile; export main=$m/camera/service.cc
+sources="$main $a/media/camera/src/camera_metadata.c $(find "$g/cc" -name '*.cpp' ! -path '*automotive*')"
+printf '%s\n' $sources | xargs -P 14 -I{} bash -c 'compile {}'
+lib=$p/vendor/android/tree2/system/lib
+"$n/clang++" $f -Wl,-s,--gc-sections,--allow-shlib-undefined -static-libstdc++ -o "$o/new/a5100-camera" $(for s in $sources; do echo "$g/obj/$(basename "$s").o"; done) "$lib/libbinder_ndk.so" -llog; put "$o/new/a5100-camera" "$o/vendor-files/bin/hw/a5100-camera"
+
+# Files that are not built: mainline/android/vendor-files has the folders of the vendor image. The stand-in for the camera hardware goes into the system around Android.
+for x in $(cd "$m/vendor-files" && find . -type f); do put "$m/vendor-files/$x" "$o/vendor-files/$x"; done
+"$n/clang" $f -static -Wl,-s -o "$o/new/stand_in" "$m/camera/stand_in.c"; put "$o/new/stand_in" "$o/host-files/usr/share/camera/stand_in"
+[ -e "$o/host-files/usr/share/camera/test.jpg" ] || ffmpeg -loglevel error -f lavfi -i testsrc2=size=6000x4000 -frames:v 1 -q:v 3 -pix_fmt yuvj420p "$o/host-files/usr/share/camera/test.jpg"

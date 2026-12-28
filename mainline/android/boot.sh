@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # First program of the small Alpine system that LineageOS runs in. It starts a Wayland display server, puts Android's file systems together and starts Android's init as the first process of its own namespace, as Waydroid does it, but without LXC and Python.
-# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.display=drm|headless a.zram=MB a.log=1 (Android's log on the console) a.hold=1 (prepare everything, but do not start Android)
+# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.display=drm|headless a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android)
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH; export WORDS="$*"
 bb=/bin/busybox; [ -e /bin/ls ] || { $bb mount -o remount,rw /; $bb --install -s; }
 [ -e /proc/self ] || mount -t proc proc /proc; mount -t sysfs sysfs /sys; [ -c /dev/null ] || mount -t devtmpfs dev /dev
@@ -30,6 +30,9 @@ mount -t tmpfs -o mode=755 dev $r/dev
 for n in null zero full tty fuse; do [ -e /dev/$n ] && { touch $r/dev/$n; mount --bind /dev/$n $r/dev/$n; }; done
 for n in binder hwbinder vndbinder; do chmod 666 /dev/binderfs/$n; touch $r/dev/$n; mount --bind /dev/binderfs/$n $r/dev/$n; done
 for n in /dev/video*; do [ -e "$n" ] && { touch $r$n; mount --bind $n $r$n; }; done
+# The camera program and Android's camera service meet in this folder (mainline/android/camera/shared.h).
+mkdir -p /dev/a5100 $r/dev/a5100; mount --bind /dev/a5100 $r/dev/a5100
+[ "$(arg camera)" = test ] && { /usr/share/camera/stand_in /usr/share/camera/test.jpg 6000 4000 & }
 # Android's first random numbers come from this device. Its reader waits forever without one, and so does every program that asks it.
 grep -q none /sys/class/misc/hw_random/rng_current && { touch $r/dev/hw_random; mount --bind /dev/urandom $r/dev/hw_random; }
 mkdir $r/dev/pts $r/dev/dma_heap; mount -t devpts -o mode=644,ptmxmode=666 devpts $r/dev/pts; ln -s pts/ptmx $r/dev/ptmx

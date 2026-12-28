@@ -201,12 +201,27 @@
 	status = "okay";
 };
 
+&gpio5 {
+	status = "okay";
+};
+
 &gpio6 {
 	status = "okay";
 };
 
 &gpio10 {
 	status = "okay";
+};
+
+/* The panel reports 0 to 1023 in both directions, for a screen of 640x480. */
+&i2c1 {
+	status = "okay";
+
+	touchscreen@1b {
+		compatible = "sony,ilce-5100-touch";
+		reg = <0x1b>;
+		reset-gpios = <&gpio5 10 GPIO_ACTIVE_LOW>;
+	};
 };
 
 /* Memory card slot */

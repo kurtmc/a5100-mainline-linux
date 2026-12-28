@@ -43,6 +43,10 @@ static const struct {
 	/* Serial port 1, to the screen. Sony sets both before using it; which is clock and which is reset is not known. */
 	{ "sio1", 0x30, BIT(25) },
 	{ "sio1_on", 0xb0, BIT(12) },
+	/* I2C controller 1, to the touch panel. The same is unknown for these three. */
+	{ "i2c1", 0x40, BIT(1) },
+	{ "i2c1_bus", 0x60, BIT(17) },
+	{ "i2c1_on", 0xb0, BIT(3) },
 };
 
 #define to_gate(h) container_of(h, struct cxd90014_gate, hw)
