@@ -9,6 +9,8 @@ static unsigned int freeze(void) { sony_runs = 0; return 3; }
 static void thaw(void) { sony_runs = 1; }
 static void alone(void) { }
 static void together(void) { }
+static void keep_processor(int on) { (void)on; }
+static void name_tasks(void) { }
 #define rd(a) rd(in_block(a))
 #define wr(a, v) wr(in_block(a), v)
 #include "check.h"

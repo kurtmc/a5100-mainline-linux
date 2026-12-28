@@ -5,7 +5,7 @@ Camera on with the cable in, wait a minute, unplug. Live view comes up, then Lin
 On the camera: mainline/initramfs/livesnap.c waits for live view, livejump.sh samples the hardware and starts mainline."""
 import os, struct, subprocess, sys, time
 sys.path.insert(0, 'tools')
-import live_check, live_snap as ls
+import live_check, live_profile, live_snap as ls
 OUT = 'build/live/take'; WV, SNAP = ls.WV, ls.SNAP; say = ls.say
 FILES = {'livesnap': 'build/livesnap', 'regsnap': 'build/regsnap', 'livejump.sh': 'mainline/initramfs/livejump.sh', 'regs.txt': 'build/live/regs.txt', 'regs2.txt': 'build/live/regs2.txt', 'regs3.txt': 'build/live/regs3.txt',
          'payload.bin': 'build/nloader/payload.bin', 'mod.ko': 'build/nloader/a5100_nload.ko'}
@@ -54,6 +54,7 @@ def collect(port=None):
     print(run('uname -r; uptime')); got = {n: sample(memory(n + '.bin', a, 80 * 4096)) for n, a in SAMPLES.items()}
     for n, s in got.items(): say(n, 'sampled under Sony: %d registers, %d rounds, %d ms' % (len(s[0]), len(s[1]), s[1][-1][0] // 1000) if s else 'NOT KEPT')
     say('check before the switch\n' + live_check.summary(memory('check.bin', 0x90f08000, 0x8000)) + '\n' + live_check.shots(memory('shots.bin', 0x90fe0000, 0x8000)))
+    p = live_profile.load(memory('profile.bin', 0x90fe8000, 0x18000)); say('profile of Sony\'s software:', '%d records of %d tasks' % (len(p[1]), len(p[0])) if p else 'NONE')
     def snap(name, addrs, rounds, ms): cam.push((' '.join('%x' % a for a in addrs) + '\n').encode(), '/tmp/l'); say(name, run('/tmp/regsnap /dev/mem /tmp/l /tmp/o %d %d; echo returned $?' % (rounds, ms)).strip()); d = cam.pull('/tmp/o'); open('%s/%s.bin' % (OUT, name), 'wb').write(d); return sample(d)
     a, rows = snap('memory', WATCH, 100, 10)
     for i, x in enumerate(a): say('picture memory %x changed %d times in %d ms' % (x, sum(p[i + 1] != q[i + 1] for p, q in zip(rows, rows[1:])), rows[-1][0] // 1000))

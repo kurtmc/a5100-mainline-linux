@@ -4,8 +4,8 @@ import collections, os, re, struct, sys
 NAMES = {0xfc01f000: 'front end irq', 0xfc0a0014: 'event 9 bits', 0xfc0a0020: 'event 10 bits', 0xfc0100f4: 'front end f4', 0xfc080104: 'group status', 0xfc080108: 'group enable', 0xfc0a2210: 'START', 0xfc0a2218: 'start error', 0xfc02a00c: 'sync mask', 0xfc088300: 'sensor message', 0xfc0100f0: 'frame', 0xfc0100f8: 'front end', 0xfc0100fc: 'request',
          0xfc01ff00: 'event waiting', 0xf3120038: 'sensor link', 0xf3c30004: 'sync status', 0xf3c30030: 'frame pulse', 0xf3402028: 'half', 0xf3000410: 'capture', 0xf3020610: 'output', 0xf3000048: 'capture status', 0xf3120048: 'link status', 0xf3881000: 'writer done', 0xf38812a0: 'writer to'}
 STEPS = ('sync', 'arm', 'set up', 'start chain', 'message', 'disarm', 'request', 'copy settings')
-STAGES = {1: 'Sony running', 2: 'my loop takes over Sony\'s picture', 3: 'rest', 4: 'my loop from rest', 5: 'my loop from rest without the sensor message', 6: 'end', 8: 'waiting for a good moment to stop Sony'}
-SWAPS = ('only frozen from +4.0 ms', 'from +2.1, my disarm, copy and request', *('from +%.1f, also the writes of the sync jobs' % x for x in (2.1, 1.7, 1.4, 1.1, .9, .7, .5, .3)), 'from -0.6, all of my sync work', 'from -3.3, the same')
+STAGES = {1: 'Sony running', 2: 'my loop takes over Sony\'s picture', 3: 'rest', 4: 'my loop from rest', 5: 'my loop from rest without the sensor message', 6: 'end', 8: 'waiting for a good moment to stop Sony', 9: 'profile of Sony'}
+SWAPS = ('only frozen from +4.0 ms', 'from +2.1, my disarm, copy and request', *('from +%.2f, also the writes of the sync jobs' % x for x in (.72, .68, .64, .60, .56, .52, .48, .30)), 'from -0.6, all of my sync work', 'from -3.3, the same')
 STAGES.update({10 + i: 'swap test: ' + s for i, s in enumerate(SWAPS)})
 def load(raw):
     """Returns (entries lost, {stage: [(ms since the stage began, key, value)]}), or None if the check did not run."""

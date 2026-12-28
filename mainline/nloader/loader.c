@@ -66,8 +66,92 @@ static void pet(void)
 	*reg(0xf2402004) = 0x10;
 }
 
+#define cp_read(crn, op1, crm, op2) ({ u32 v; \
+	asm volatile("mrc p15, " #op1 ", %0, " #crn ", " #crm ", " #op2 : "=r"(v)); v; })
+
 /* Hold the other three processors and keep this one, for a few ms, then let Sony's software go on. */
+#include "profile.h"
+#define THREAD_SIZE	0x2000u
 static volatile u32 held, let_go;
+static volatile struct profile *profile;
+static u32 comm_at;	/* where a task keeps its name */
+
+static u32 stack_base(void) { u32 here; return (u32)&here & ~(THREAD_SIZE - 1); }
+static u32 current_task(void) { return *(u32 *)(stack_base() + 12); }	/* struct thread_info: flags, preempt_count, addr_limit, task */
+static int is_code(u32 v) { return (v >= 0x3f000000u && v < 0x40700000u && (v < 0x40000000u || v >= 0x40008000u)) || (v & 1 && v >= 0x43541000u && v < 0x43b70000u); }
+
+/* What this processor did when the interrupt came. The registers are on the stack: r0 to r12, sp, lr, pc, psr, r0 again. sp points just behind them if the kernel was interrupted. */
+static void record(void)
+{
+	u32 now = *reg(0xf3c300e0), sync_at = *reg(0xf3c30038), end = stack_base() + THREAD_SIZE, n, failed, calls = 0;
+	static volatile u32 next;
+	volatile struct profile_entry *e;
+	u32 *w;
+
+	if (!profile)
+		return;
+	do {
+		asm volatile("ldrex %0, [%2]\n add %0, %0, #1\n strex %1, %0, [%2]" : "=&r"(n), "=&r"(failed) : "r"(&next) : "memory", "cc");
+	} while (failed);
+	if (n > PROFILE_MAX) {
+		profile->lost = n - PROFILE_MAX;
+		return;
+	}
+	e = &profile->entry[n - 1];
+	e->at = (now - sync_at) / 2 | *reg(0xf3402028) << 31;
+	e->cpu = cp_read(c0, 0, c0, 5) & 3;
+	e->task = current_task();
+	for (w = (u32 *)&w; (u32)(w + 18) <= end; w++)
+		if (((w[16] & 0x1f) == 0x13 && w[13] - (u32)(w + 18) <= 8) || ((w[16] & 0x1f) == 0x10 && end - (u32)(w + 18) <= 8))
+			break;
+	if ((u32)(w + 18) > end)
+		return;
+	e->r0 = w[0];
+	e->r4 = w[4];
+	e->lr = w[14];
+	e->pc = w[15];
+	e->psr = w[16];
+	if ((w[16] & 0x1f) == 0x13)
+		for (w += 18; (u32)w < end && calls < PROFILE_CALLS; w++)
+			if (is_code(*w))
+				e->call[calls++] = *w;
+	profile->count = n;
+}
+
+/* The names of all tasks in the records. */
+static void name_tasks(void)
+{
+	for (u32 i = 0; i < profile->count && comm_at; i++) {
+		u32 task = profile->entry[i].task, k;
+
+		for (k = 0; k < profile->tasks && profile->name[k].task != task; k++)
+			;
+		if (k < profile->tasks || k == PROFILE_TASKS || !task)
+			continue;
+		profile->name[k].task = task;
+		for (u32 c = 0; c < 4; c++)
+			profile->name[k].comm[c] = *(u32 *)(task + comm_at + 4 * c);
+		profile->tasks = k + 1;
+	}
+}
+
+/* The profile starts empty. This task is the one that loads the module, which tells where a task keeps its name. */
+static void profile_begin(volatile void *map)
+{
+	volatile u32 *p = map;
+	u32 task = current_task();
+
+	for (u32 i = 0; i < PROFILE_SIZE / 4; i++)
+		p[i] = 0;
+	for (u32 at = 0; at < 0x800 && !comm_at; at += 4)
+		if (*(u32 *)(task + at) == 0x6d736e69 && (*(u32 *)(task + at + 4) & 0xffffff) == 0x646f)	/* "insmod" */
+			comm_at = at;
+	profile = map;
+	profile->magic = PROFILE_MAGIC;
+}
+
+/* Other tasks of Sony's software cannot take this processor while this is on. */
+static void keep_processor(int on) { *(volatile u32 *)(stack_base() + 4) += on ? 1 : -1; asm volatile("" : : : "memory"); }
 
 static void count_held(u32 by)
 {
@@ -82,6 +166,7 @@ static void count_held(u32 by)
 static void hold(void *unused)	/* in an interrupt, so nothing else runs here */
 {
 	count_held(1);
+	record();
 	while (!let_go)
 		asm volatile("" : : : "memory");
 	count_held(-1u);
@@ -117,8 +202,6 @@ static volatile struct shots *shots;
 
 struct params { u32 src, dst, size, park, wdt_us, release, parked[4]; };
 
-#define cp_read(crn, op1, crm, op2) ({ u32 v; \
-	asm volatile("mrc p15, " #op1 ", %0, " #crn ", " #crm ", " #op2 : "=r"(v)); v; })
 #define cp_write(v, crn, op1, crm, op2) \
 	asm volatile("mcr p15, " #op1 ", %0, " #crn ", " #crm ", " #op2 : : "r"(v) : "memory")
 #define barrier_all() asm volatile("dsb\n isb" : : : "memory")
@@ -208,8 +291,9 @@ int init_module(void)
 	for (u32 i = 0; i < BLOCKS; i++)
 		if (!(blocks[i].map = __arm_ioremap(blocks[i].at, blocks[i].size, MT_DEVICE)))
 			return -ENOMEM;
-	if (!(check_log = __arm_ioremap(CHECK_LOG, CHECK_SIZE, MT_DEVICE)) || !(shots = __arm_ioremap(SHOT_LOG, SHOT_SIZE, MT_DEVICE)))
+	if (!(check_log = __arm_ioremap(CHECK_LOG, CHECK_SIZE, MT_DEVICE)) || !(shots = __arm_ioremap(SHOT_LOG, SHOT_SIZE, MT_DEVICE)) || !(area = __arm_ioremap(PROFILE_LOG, PROFILE_SIZE, MT_DEVICE)))
 		return -ENOMEM;
+	profile_begin(area);
 	printk("a5100-nload: starting the mainline kernel\n");
 	good = check_sony(check_log, shots);	/* returns at the moment to stop Sony's software, so nothing slow may follow */
 #ifdef REHEARSAL
@@ -220,6 +304,7 @@ int init_module(void)
 		thaw();
 	}
 	check_log->still_held = held;
+	name_tasks();
 #endif
 #ifdef REHEARSAL	/* the emulated kernel does not start the watchdog that is on after a normal start (cxd90014_wdt_start in Sony's wdt.c) */
 	*reg(0xf2402000) = 0x80000012;

@@ -187,7 +187,7 @@ int main(int argc, char **argv)
 		look(sums[1]);
 		count = compare(pages);
 		seen = pictures();
-		hits = count >= limit && seen - last >= 50 ? hits + 1 : 0;	/* a round takes about 4.5 seconds */
+		hits = count >= limit && (limit == 1 || seen - last >= 50) ? hits + 1 : 0;	/* a round takes about 4.5 seconds. The emulator has no sensor, it uses a limit of 1 */
 		say("round, pages changed", round, count);
 		say("pictures", seen, seen - last);
 		last = seen;
