@@ -111,7 +111,20 @@ The run of 15:32 did that. The picture was complete when the front end was asked
 
 `picture.h` now does the first two. The run of 16:23 moved the freeze from 2.1 to 0.3 ms in steps, with the writes of the jobs replaced. All pictures were complete down to a freeze at 0.72 ms, and the one with a freeze at 0.49 ms was spoiled in the same way. **So those writes are not enough, and the missing step lies between 0.49 and 0.72 ms after the start** (measured). Interrupt 72 comes at 0.49 ms, but its job (0x4a2084) only writes to memory.
 
-The next step is a profile of Sony's software in that time. The loader freezes it about 360 times for a few microseconds, and every held processor records its task, its program counter and the calls on its stack (`mainline/nloader/profile.h`, `tools/live_profile.py`).
+The run of 16:35 took a profile of Sony's software in that time. The loader freezes it about 360 times for a few microseconds, and every held processor records its task, its program counter and the calls on its stack (`mainline/nloader/profile.h`, `tools/live_profile.py`). In the same run a freeze at 0.70 ms gave a complete picture, and one that was due at 0.64 ms spoiled it.
+
+**Between the two, Sony's sync job 0x25468c starts the phase data of the front end** (0x258fb0, seen in 11 of the records from 0.64 to 0.68 ms). That is the phase detect autofocus. Its flag was 0 in the memory snapshot that the offline traces used, so they skipped it. With the flag set, the same code makes these extra writes for every picture, and no others:
+
+| when | register | write |
+|---|---|---|
+| when it arms the start, half 0 | 0xfc0a2710, 0xfc0a2610, 0xfc0a2310 | bit 0 = 1: three more outputs wait for the start |
+| 0.65 ms after the start | 0xfc0982a0 | where a table for the phase detection is in memory |
+| | 0xfc098280 | bit 0 = 1: load that table (0xfc098284 bit 0: busy) |
+| | 0xfc099110 | bit 0 = 1: start |
+
+Bit 0 and bit 16 of the start registers seem to mean the same as in 0xfc0a2210: waits, and runs. `picture.h` now makes these writes if 0xfc0a2710 showed that phase detection was on, except for the address of the table, which stays as Sony left it. Not yet run on the camera. All runs up to 16:35 were made after a half press of the shutter button, which starts the autofocus. Whether phase detection is also on without it is not known.
+
+The run of 16:18 gave nothing. The program that waits for live view took the start of the camera for it. It now also counts interrupt 40, which only comes with pictures.
 
 - At every sync (interrupt 83, 0x186998) Sony's code writes four values to 0xf3c08280 and sets five one-shot timers in the sync unit at 0xf3c30000. A timer is a pair of registers from 0xf3c30110 + 8 n: a mask of outputs, and the time on the 2 MHz counter at 0xf3c300e0. Timers 1, 2 and 3 run out 2.5 ms after the sync, timer 0 after 7.0 and timer 5 after 8.5. Timers 0, 1 and 5 use output 0, which is interrupt 84 (status 0xf3c300f4, acknowledge 0xf3c300fc). Timers 2 and 3 use the outputs 0x20 and 0x400 and have no handler, so they probably drive other hardware directly. The runs up to 15:00 did not set them. The run of 15:17 did, and still failed in the same way at 8.46 ms, so they are not the missing step, or not the only one.
 - The front end's settings must be copied into its bank again for every picture, before the request. After event 12 in half 1 Sony's code (0x3a24a0, 0x3a1b68) writes the picture's name and a control word into a block in memory, and a DMA controller copies four blocks: 0x500 bytes to 0xfc09a400 for both banks, then 0x40, 0x350 and 0xa70 bytes to 0xfc010100, 0xfc010140 and 0xfc010490 for bank 0 or 0xfc010f00, 0xfc010f40 and 0xfc011290 for bank 1. The copy commands are at 0x9391b100 and 0x9391b1e0. When the copy is complete, 0x3a1750 sends the request.

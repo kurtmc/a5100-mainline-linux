@@ -1,23 +1,23 @@
 """Print what the loader's check recorded just before the switch (mainline/nloader/check.h): live_check.py FILE [STAGE] [all]
 live_check.py shots FILE: compare the register shots. Without STAGE: one line per stage, with how often each register changed. With STAGE (1 to 5): every change with its time in ms. 'all' also shows the two sync registers."""
 import collections, os, re, struct, sys
-NAMES = {0xfc01f000: 'front end irq', 0xfc0a0014: 'event 9 bits', 0xfc0a0020: 'event 10 bits', 0xfc0100f4: 'front end f4', 0xfc080104: 'group status', 0xfc080108: 'group enable', 0xfc0a2210: 'START', 0xfc0a2218: 'start error', 0xfc02a00c: 'sync mask', 0xfc088300: 'sensor message', 0xfc0100f0: 'frame', 0xfc0100f8: 'front end', 0xfc0100fc: 'request',
+NAMES = {0xfc099110: 'phase start', 0xfc098280: 'phase table', 0xfc098284: 'phase table busy', 0xfc0982a0: 'phase table at', 0xfc0a2710: 'phase out 1', 0xfc0a2610: 'phase out 2', 0xfc0a2310: 'phase out 3', 0xfc01f000: 'front end irq', 0xfc0a0014: 'event 9 bits', 0xfc0a0020: 'event 10 bits', 0xfc0100f4: 'front end f4', 0xfc080104: 'group status', 0xfc080108: 'group enable', 0xfc0a2210: 'START', 0xfc0a2218: 'start error', 0xfc02a00c: 'sync mask', 0xfc088300: 'sensor message', 0xfc0100f0: 'frame', 0xfc0100f8: 'front end', 0xfc0100fc: 'request',
          0xfc01ff00: 'event waiting', 0xf3120038: 'sensor link', 0xf3c30004: 'sync status', 0xf3c30030: 'frame pulse', 0xf3402028: 'half', 0xf3000410: 'capture', 0xf3020610: 'output', 0xf3000048: 'capture status', 0xf3120048: 'link status', 0xf3881000: 'writer done', 0xf38812a0: 'writer to'}
-STEPS = ('sync', 'arm', 'set up', 'start chain', 'message', 'disarm', 'request', 'copy settings')
+STEPS = ('sync', 'arm', 'set up', 'start chain', 'message', 'disarm', 'request', 'copy settings', 'phase data')
 STAGES = {1: 'Sony running', 2: 'my loop takes over Sony\'s picture', 3: 'rest', 4: 'my loop from rest', 5: 'my loop from rest without the sensor message', 6: 'end', 8: 'waiting for a good moment to stop Sony', 9: 'profile of Sony'}
-SWAPS = ('only frozen from +4.0 ms', 'from +2.1, my disarm, copy and request', *('from +%.2f, also the writes of the sync jobs' % x for x in (.72, .68, .64, .60, .56, .52, .48, .30)), 'from -0.6, all of my sync work', 'from -3.3, the same')
+SWAPS = ('only frozen from +4.0 ms', 'from +2.1, my disarm, copy and request', 'from +0.72, also the writes of the sync jobs', *('from +%.2f, also the start of the phase data' % x for x in (.60, .45, .30)), 'from -0.6, all of my sync work', 'from -3.3, the same')
 STAGES.update({10 + i: 'swap test: ' + s for i, s in enumerate(SWAPS)})
 def load(raw):
     """Returns (entries lost, {stage: [(ms since the stage began, key, value)]}), or None if the check did not run."""
-    if len(raw) < 32: return None
+    if len(raw) < 36: return None
     magic, count, lost = struct.unpack_from('<3I', raw)
-    if magic != 0x4b434843 or count > (0x8000 - 32) // 12: return None
+    if magic != 0x4b434843 or count > (0x8000 - 36) // 12: return None
     stages, at, begin = collections.OrderedDict(), None, 0
-    for t, key, v in struct.iter_unpack('<3I', raw[32:32 + 12 * count]):
+    for t, key, v in struct.iter_unpack('<3I', raw[36:36 + 12 * count]):
         if key == 0xffffff00: at, begin = v, t; stages[at] = []; continue
         stages[at].append((((t - begin) & 0xffffffff) / 2000, key, v))
     return lost, stages
-def name(key): return NAMES.get(key) or {0xffffff01: 'EVENT', 0xffffff02: 'STEP', 0xffffff03: 'interrupts', 0xffffff04: 'ready for us', 0xffffff05: 'FREEZE at us', 0xffffff06: 'RESULT', 0xffffff07: 'start disarmed'}.get(key) or '%x' % key
+def name(key): return NAMES.get(key) or {0xffffff01: 'EVENT', 0xffffff02: 'STEP', 0xffffff03: 'interrupts', 0xffffff04: 'ready for us', 0xffffff05: 'FREEZE at us', 0xffffff06: 'RESULT', 0xffffff07: 'start disarmed', 0xffffff08: 'phase detect'}.get(key) or '%x' % key
 def text(key, v): return STEPS[v] if key == 0xffffff02 and v < len(STEPS) else '%d' % (v - (v >> 31 << 32)) if key == 0xffffff05 else '%x' % v
 def summary(raw):
     got = load(raw)

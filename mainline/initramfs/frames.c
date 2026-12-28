@@ -78,7 +78,11 @@ int main(int argc, char **argv)
 		wr(0xfc01e018, 0x8000000);
 		printf("  front end started, status %08x\n", rd(FE_STATUS));
 	}
+	phase_detect = rd(0x90f08000) == 0x4b434843 && rd(0x90f08020);	/* struct check_log in nloader/check.h: what the loader saw under Sony's software */
 	cycle_begin(&c);
+	printf("  phase detect %s", phase_detect ? "on" : "off\n");
+	if (phase_detect)
+		printf(", its table is at %08x\n", rd(PHASE_TABLE + 0x20));
 	c.sony_order = !!strchr(flags, 'o');
 	c.no_writer = !!strchr(flags, 'n');
 	begin = now_us();

@@ -4,7 +4,7 @@
  * The sensor link gives a sync every 20 ms, a picture is two of them long. Bit 0 of HALF tells which half it is. Times in ms after the sync, as recorded in Sony's live view (build/live/take6):
  *   both:    0.1 set the timers of the sync unit. Two of them, at 2.5, do not interrupt the processor, so they drive other hardware. Then the writes of the jobs that Sony's sync interrupt starts
  *   half 0:  0.03 link bits, 1.8 arm the start, 2.5 set up the capture chain and start the engine that writes the picture to memory, 16 start the chain and load the sensor message
- *   half 1:  (the start fires by itself) 0.03 link bits, 2.4 disarm, then copy the settings into the front end's bank and ask it for the picture. The front end begins to take it at 8.9 and reports it at 12.3
+ *   half 1:  (the start fires by itself) 0.03 link bits, 0.65 start the phase data if phase detect autofocus is on, 2.4 disarm, then copy the settings into the front end's bank and ask it for the picture. The front end begins to take it at 8.9 and reports it at 12.3
  * The settings must be copied for every picture. Without that the front end reports event 10 at 8.5 and takes nothing, and the next start jams (measured in take10).
  * The start only runs if the chain waits for it. A start that fires without a chain jams the start for good: START reads 1 until the camera restarts (measured in take6 and take9).
  * So the start is armed after the chain was started, unless Sony's order is asked for, and a start that somebody else left armed without a chain is disarmed. Every write was traced in Sony's code with tools/live_call.py and tools/live_chain.py.
@@ -167,11 +167,31 @@ static void sync_jobs(void)
 		wr(jobs[i][0], jobs[i][1] == ALL ? jobs[i][2] : (rd(jobs[i][0]) & ~jobs[i][1]) | jobs[i][2]);
 }
 
-enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, STEPS, NOTHING = -1 };
-static const unsigned int plan_steps[3] = { 4, 3, 4 };
+/* With phase detect autofocus on, the front end also gives out phase data, and Sony starts that for every picture too. Without it the front end reports event 10 and takes nothing.
+ * Bit 0: a start waits, bit 16: it runs, like START. Sony sets the three outputs when it arms the start (258f3c), and the unit itself 0.65 ms after the start (258fb0, seen in the profile of take17).
+ * The unit first loads a table from memory. Its address, 0xfc0982a0, stays as Sony left it. */
+#define PHASE_TABLE	0xfc098280	/* bit 0: load, and the next register, bit 0: busy */
+#define PHASE_START	0xfc099110
+#define PHASE_US	640
+static const unsigned int phase_outputs[3] = { 0xfc0a2710, 0xfc0a2610, 0xfc0a2310 };
+static unsigned int phase_detect;	/* whether it is on. It stays as it was when Sony's software stopped */
+
+static unsigned int phase_seen(void) { return !!(rd(phase_outputs[0]) & 0x10001); }	/* true from the arming of a picture until its end */
+
+static void phase_start(void)
+{
+	if (rd(PHASE_START) & 1)	/* Sony's software has done it for this picture */
+		return;
+	if (!(rd(PHASE_TABLE + 4) & 1))
+		wr(PHASE_TABLE, rd(PHASE_TABLE) | 1);
+	wr(PHASE_START, rd(PHASE_START) | 1);
+}
+
+enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, PHASE, STEPS, NOTHING = -1 };
+static const unsigned int plan_steps[3] = { 4, 4, 4 };
 static const struct step { unsigned int us; int what; } plan[3][4] = {
 	{ { 2500, SETUP }, { 15500, GO }, { 15600, ARM }, { 15700, MESSAGE } },
-	{ { 2400, DISARM }, { 2450, LOAD }, { 3000, REQUEST } },
+	{ { PHASE_US, PHASE }, { 2400, DISARM }, { 2450, LOAD }, { 3000, REQUEST } },
 	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
 };
 struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded; };
@@ -229,6 +249,7 @@ static void cycle_begin(struct cycle *c)
 	c->writing = rd(SETUP_DONE) & 1;
 	if (c->armed && !c->pictures)
 		disarm(c);
+	phase_detect |= phase_seen();
 	wr(0xf3c30008, 0x40);	/* an old sync */
 	if (rd(START) >> 16 & 1 && !(rd(FE_REQUEST) & 1)) {	/* a picture began and nobody asked for it yet: go on in this half */
 		c->sync_at = rd(0xf3c30038);
@@ -237,6 +258,7 @@ static void cycle_begin(struct cycle *c)
 			set_timers(c->sync_at);
 			sync_jobs();
 		}
+		c->next = (ticks() - c->sync_at) / 2 >= PHASE_US + 100;	/* Sony's software has started the phase data */
 	}
 }
 
@@ -290,7 +312,14 @@ static int cycle_step(struct cycle *c, int send)
 		return NOTHING;
 	s += c->next++;
 	switch (s->what) {
+	case PHASE:
+		if (!phase_detect)
+			return NOTHING;
+		phase_start();
+		break;
 	case ARM:
+		for (int i = 0; phase_detect && i < 3; i++)
+			wr(phase_outputs[i], rd(phase_outputs[i]) | 1);
 		c->jammed += rd(START) & 1;
 		SET(start_table);
 		wr(0xfc080104, 0x10);
