@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Translate every ARM program and library in an Android image (ext4) with neon_translate.py: neon_patch_image.py IN.img OUT.img [PREFIX PROFILE...]
+
+PROFILE is what the kernel shows in /sys/kernel/debug/neon/profile, PREFIX is where the image is mounted in the paths there ("" for the system image, "/vendor" for the vendor image).
+Works without root: debugfs reads the files from the image and puts the new ones in with the same owner, mode and labels. Compiled Java code (.odex, .oat) stays as it is."""
+import collections, hashlib, os, re, shutil, subprocess, sys, tempfile, time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import neon_translate
+
+DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
+
+
+def debugfs(image, commands, write=False):
+    r = subprocess.run([DEBUGFS, *(["-w"] if write else []), "-f", "-", image], input="\n".join(commands) + "\n", capture_output=True, text=True, errors="replace")
+    return r.stdout
+
+
+TOOL = hashlib.sha256(b"".join(open(f, "rb").read() for f in (neon_translate.__file__, f"{neon_translate.NEON}/neon.h", f"{neon_translate.NEON}/uses.cc"))).digest()
+CACHE = f"{neon_translate.PROJECT}/build/neon/cache"
+
+
+def work(job):
+    """Translate one file, or take the result from the last time."""
+    path, source, target, seeds = job
+    notes, data = [], open(source, "rb").read()
+    neon_translate.THREADS = 3
+    kept = f"{CACHE}/{hashlib.sha256(TOOL + repr(seeds).encode() + data).hexdigest()}"
+    if os.path.exists(f"{kept}.note"):
+        note = open(f"{kept}.note").read()
+        if not os.path.exists(kept):
+            return path, None, note
+        shutil.copyfile(kept, target)
+        return path, target, note
+    if len(data) > 24 << 20:
+        return path, None, "FAILED too big for the reach of a branch"
+    try:
+        result = neon_translate.translate(data, seeds, notes.append)
+    except Exception as e:  # one file that cannot be translated must not stop the others: it stays as it was, and the kernel emulates its instructions
+        return path, None, f"FAILED {type(e).__name__}: {str(e)[:200]}"
+    for name, content in ((kept, result), (target, result), (f"{kept}.note", notes[-1].encode() if result else b"")):
+        if content is not None:
+            with open(name, "wb") as f:
+                f.write(content)
+    return path, target if result else None, notes[-1] if result else ""
+
+
+def main():
+    source, out = sys.argv[1:3]
+    prefix, profiles = (sys.argv[3], sys.argv[4:]) if len(sys.argv) > 3 else ("", [])
+    seeds = collections.defaultdict(set)
+    for p in profiles:
+        for line in open(p):
+            f = line.split()
+            if len(f) == 6 and f[5].startswith(prefix + "/"):
+                seeds[f[5][len(prefix):]].add((int(f[2], 16), int(f[3] == "t")))
+    start = time.time()
+    os.makedirs(CACHE, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="patch", dir=os.path.dirname(os.path.abspath(out))) as folder:
+        os.mkdir(f"{folder}/tree")
+        os.mkdir(f"{folder}/new")
+        debugfs(source, [f"rdump / {folder}/tree"])
+        jobs = []
+        for d, _, files in os.walk(f"{folder}/tree"):
+            for name in files:
+                p = os.path.join(d, name)
+                if os.path.islink(p) or name.endswith((".odex", ".oat", ".art", ".vdex")):
+                    continue
+                with open(p, "rb") as f:
+                    head = f.read(20)
+                if head[:6] == b"\x7fELF\x01\x01" and head[18:20] == b"\x28\x00" and head[16] in (2, 3):
+                    path = p[len(f"{folder}/tree"):]
+                    # Where the system image has a link to the directory of an APEX, the profile has another name for the same file.
+                    jobs.append((path, p, f"{folder}/new/{len(jobs)}", sorted(seeds.get(path.removeprefix("/system") if path.startswith("/system/apex/") else path, ()))))
+        jobs.sort(key=lambda j: -os.path.getsize(j[1]))
+        done, failed, grown = [], [], 0
+        with ProcessPoolExecutor(int(os.environ.get("JOBS", 14))) as pool:
+            for r in as_completed([pool.submit(work, j) for j in jobs]):
+                path, target, note = r.result()
+                if target:
+                    done.append((path, target))
+                    grown += os.path.getsize(target)
+                elif note:
+                    failed.append(f"{path} {note}")
+        print(f"{len(jobs)} files, {len(done)} translated, {len(failed)} failed, {sum(1 for j in jobs if j[3])} with places from the profile, {time.time() - start:.0f} s")
+        print("\n".join(failed))
+        shutil.copyfile(source, f"{out}.new")
+        size = os.path.getsize(source) + int(grown * 1.1) + (64 << 20) & ~0xfffff
+        os.truncate(f"{out}.new", size)
+        subprocess.run(["e2fsck", "-fy", f"{out}.new"], capture_output=True)
+        subprocess.run(["resize2fs", f"{out}.new"], check=True, capture_output=True)
+        listing = debugfs(f"{out}.new", [f"stat {path}" for path, _ in done])
+        stats = re.findall(r"^Inode: \d+.*?Mode:\s+(\d+).*?User:\s+(\d+)\s+Group:\s+(\d+)", listing, re.S | re.M)
+        labels = re.findall(r"(?:^debugfs: *ea_get[^\n]*\n)([^\n]*)", debugfs(f"{out}.new", [f"ea_get -V {path} security.selinux" for path, _ in done]), re.M)
+        if len(stats) != len(done) or len(labels) != len(done):
+            sys.exit(f"cannot read the owners: {len(stats)} and {len(labels)} answers for {len(done)} files")
+        commands = []
+        for n, ((path, target), (mode, uid, gid), label) in enumerate(zip(done, stats, labels)):
+            commands += [f"rm {path}", f"write {target} {path}", f"sif {path} mode 0{0o100000 | int(mode, 8):o}", f"sif {path} uid {uid}", f"sif {path} gid {gid}"]
+            if label.startswith("u:"):
+                with open(f"{folder}/new/label{n}", "wb") as f:
+                    f.write(label.strip().encode() + b"\0")
+                commands.append(f"ea_set -f {folder}/new/label{n} {path} security.selinux")
+        said = debugfs(f"{out}.new", commands, write=True)
+        wrong = [x for x in said.split("\n") if x and not x.startswith(("debugfs:", "Allocated inode"))]
+        print("\n".join(wrong[:10]))
+        # debugfs makes a full directory longer without changing its size.
+        folders = sorted({os.path.dirname(path) for path, _ in done})
+        listing = debugfs(f"{out}.new", [f"stat {d}" for d in folders]).split("Inode: ")[1:]
+        for d, text in zip(folders, listing, strict=True):
+            size_now, blocks = int(re.search(r"Size: (\d+)", text)[1]), [int(b or a) + 1 for a, b in re.findall(r"\((\d+)(?:-(\d+))?\):", text)]
+            if blocks and max(blocks) * 4096 > size_now:
+                print(f"{d}: {size_now} bytes become {max(blocks) * 4096}")
+                debugfs(f"{out}.new", [f"sif {d} size {max(blocks) * 4096}"], write=True)
+        subprocess.run(["e2fsck", "-fy", f"{out}.new"], capture_output=True)
+        check = subprocess.run(["e2fsck", "-fn", f"{out}.new"], capture_output=True, text=True)
+        print("file system", "clean" if check.returncode == 0 else check.stdout[-2000:])
+        # Read every new file back from the image.
+        os.mkdir(f"{folder}/back")
+        debugfs(f"{out}.new", [f"dump {path} {folder}/back/{n}" for n, (path, _) in enumerate(done)])
+        names = [set(re.findall(r"^\s*\d+ .*?(\S+)\s*$", debugfs(i, [f"ls -l {d}" for d in folders]), re.M)) for i in (source, f"{out}.new")]
+        if names[0] != names[1]:
+            sys.exit(f"NOT GOOD: other names in the directories: {sorted(names[0] ^ names[1])[:10]}")
+        same = sum(open(target, "rb").read() == open(f"{folder}/back/{n}", "rb").read() for n, (_, target) in enumerate(done))
+        print(f"{same} of {len(done)} files read back the same, {os.path.getsize(source) >> 20} MB became {size >> 20} MB, {time.time() - start:.0f} s")
+        if same != len(done) or check.returncode or wrong:
+            sys.exit("NOT GOOD")
+        os.replace(f"{out}.new", out)
+
+
+if __name__ == "__main__":
+    main()

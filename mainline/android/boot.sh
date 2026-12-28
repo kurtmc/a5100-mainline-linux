@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # First program of the small Alpine system that LineageOS runs in. It starts a Wayland display server, puts Android's file systems together and starts Android's init as the first process of its own namespace, as Waydroid does it, but without LXC and Python.
-# Kernel command line: a.system=DEVICE a.vendor=DEVICE a.display=drm|headless a.zram=MB a.log=1 (Android's log on the console)
+# Kernel command line: a.system=DEVICE a.vendor=DEVICE a.display=drm|headless a.zram=MB a.log=1 (Android's log on the console) a.hold=1 (prepare everything, but do not start Android)
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
 bb=/bin/busybox; [ -e /bin/ls ] || { $bb mount -o remount,rw /; $bb --install -s; }
 mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t devtmpfs dev /dev 2>/dev/null
@@ -41,6 +41,7 @@ mount --bind /data $r/data;
 mount -t sysfs -o ro sysfs $r/sys
 cat /etc/android.prop > /run/waydroid.prop; mount --bind /run/waydroid.prop $r/vendor/waydroid.prop
 
+[ -n "$(arg hold)" ] && { say "holding"; exec sleep 100000; }
 say "starting Android"
 container=lxc unshare --mount --uts --ipc --pid --fork sh -c "mount --make-rprivate /; mount -t proc proc $r/proc; cd $r; pivot_root . mnt_extra; umount -l /mnt_extra; exec /init" > /run/init.log 2>&1 &
 [ -x /watch.sh ] && exec /watch.sh

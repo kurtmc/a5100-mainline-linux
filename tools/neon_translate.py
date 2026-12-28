@@ -9,15 +9,20 @@ neon_translate.py IN OUT [--seeds FILE] [--report]
 3. Let the compiler turn neon.h into code for each different run.
 4. Put a jump over the first instruction of each run, to a stub that saves the registers, calls that code, and jumps back behind the run.
 The stubs and the code are in a new segment at the end of the file. The upper registers are where TPIDRURW points: see mainline/neon/neon_emulate.c."""
-import glob, os, re, struct, subprocess, sys, tempfile
+import functools, glob, hashlib, heapq, hmac, lzma, os, re, struct, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
 NEON = f"{PROJECT}/mainline/neon"
 MAX_RUN = 16
+THREADS = 24
 # The compiler of the Android NDK, if there is one: clang 23.1.7 makes wrong code for ARM now and then, which neon_translate_test.py finds.
 CLANG = next(iter(sorted(glob.glob(os.path.expanduser("~/Android/Sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/clang")), reverse=True)), "clang")
+
+
+ENDLESS = {b"__stack_chk_fail", b"abort", b"exit", b"_exit", b"__cxa_throw", b"__cxa_rethrow", b"__cxa_end_cleanup", b"_Unwind_Resume", b"_ZSt9terminatev", b"__cxa_bad_cast", b"__cxa_bad_typeid", b"__cxa_throw_bad_array_new_length", b"__assert",
+           b"__assert2", b"__android_log_assert", b"_ZSt17__throw_bad_allocv", b"__cxa_pure_virtual", b"longjmp", b"siglongjmp", b"pthread_exit", b"__libc_fatal", b"__fortify_fatal"}
 
 
 def sext(v, bits):
@@ -41,7 +46,7 @@ class Elf:
                     if tag == 0:
                         break
                     self.dynamic.setdefault(tag & 0xffffffff, value)
-        self.text = []
+        self.text, self.symbols, self.plt, self.marks = [], [], 0, {}  # marks: where code of one kind or data begins, as the assembler noted it: address -> "a", "t" or "d"
         if self.shoff and self.shnum:
             names = struct.unpack_from("<10I", data, self.shoff + 40 * struct.unpack_from("<H", data, 50)[0])
             for k in range(self.shnum):
@@ -49,8 +54,32 @@ class Elf:
                 name = data[names[4] + name:data.index(b"\0", names[4] + name)]
                 if kind == 1 and flags & 4 and name not in (b".plt", b".iplt"):
                     self.text.append((va, va + size))
+                if name == b".plt":
+                    self.plt = va
+                if kind == 2:
+                    strings = struct.unpack_from("<10I", data, self.shoff + 40 * struct.unpack_from("<10I", data, self.shoff + 40 * k)[6])[4]
+                    for at, value, size_, info, _, section in struct.iter_unpack("<IIIBBH", data[off:off + size - size % 16]):
+                        if info == 0 and section and data[strings + at] == 36 and data[strings + at + 1:strings + at + 2] in (b"a", b"t", b"d") and data[strings + at + 2] in (0, 46):
+                            self.marks[value] = chr(data[strings + at + 1])
+                if kind == 2:
+                    self.symbols += struct.iter_unpack("<IIIBBH", data[off:off + size - size % 16])
+                if name == b".gnu_debugdata" and kind == 1:  # a small compressed ELF file with the names of the local functions
+                    self.symbols += Elf(lzma.decompress(data[off:off + size])).symbols
         if not self.text:
             self.text = [(p[2], p[2] + p[4]) for p in self.loads if p[6] & 1]
+
+    @functools.cached_property
+    def endless(self):
+        """Where calls to functions of other libraries go that never return."""
+        d, found = self.dynamic, set()
+        if not (self.plt and 23 in d and 6 in d and 5 in d):
+            return found
+        for k in range(d.get(2, 0) // 8):
+            _, info = struct.unpack_from("<II", self.data, self.offset(d[23]) + 8 * k)
+            name = self.offset(d[5]) + struct.unpack_from("<I", self.data, self.offset(d[6]) + 16 * (info >> 8))[0]
+            if self.data[name:self.data.index(b"\0", name)] in ENDLESS:
+                found.add(self.plt + 32 + 16 * k)
+        return found
 
     def offset(self, va):
         for _, off, start, _, size, *_ in self.loads:
@@ -71,7 +100,7 @@ class Elf:
         """(address, is it Thumb) of functions."""
         found = set()
         def add(v):
-            if self.in_text(v & ~1) and (v & 1 or not v & 2):
+            if self.in_text(v & ~1) and (v & 1 or not v & 2 and self.offset(v + 4) and all(w >> 28 == 14 for w in struct.unpack_from("<II", self.data, self.offset(v)))):
                 found.add((v & ~1, v & 1))
         add(self.entry)
         d = self.dynamic
@@ -91,12 +120,85 @@ class Elf:
                 if info & 15 == 2 and section:
                     add(value)
                 at += 16
-        # Pointers to Thumb functions in the writable data, such as tables of virtual functions. Their lowest bit is set, as in few other values that lie in the code.
-        for _, off, va, _, size, _, flags, _ in self.loads:
-            if flags & 2:
-                for (v,) in struct.iter_unpack("<I", self.data[off:off + (size & ~3)]):
-                    if v & 1 and self.in_text(v):
-                        add(v)
+        for _, value, _, info, _, section in self.symbols:
+            if info & 15 == 2 and section:
+                add(value)
+        # Pointers to Thumb functions in the data. The relocations name the places of all pointers. Without any, every odd value that lies in the code counts as one.
+        places = self.pointers()
+        if places is None:
+            places = [va + k for _, off, va, _, size, _, flags, _ in self.loads if flags & 2 for k in range(0, size & ~3, 4)]
+        for at in places:
+            off = self.offset(at)
+            if off is not None and off + 4 <= len(self.data):
+                v = struct.unpack_from("<I", self.data, off)[0]
+                if v & 1:
+                    add(v)
+        found.update(self.unwound(found))
+        return found
+
+    def pointers(self):
+        """The addresses of all words that the linker moves together with the file, or None if the file has no such list."""
+        d, found, known = self.dynamic, [], False
+        for table, size in ((36, 35), (0x6fffe000, 0x6fffe001)):  # RELR: an address, or a mask of the 31 words that follow
+            if table in d:
+                known, at = True, 0
+                for (e,) in struct.iter_unpack("<I", self.data[self.offset(d[table]):][:d[size] & ~3]):
+                    if e & 1:
+                        found += [at + 4 * k for k in range(31) if e >> k + 1 & 1]
+                        at += 124
+                    else:
+                        found.append(e)
+                        at = e + 4
+        if 17 in d and d.get(18):
+            known = True
+            found += [at for at, info in struct.iter_unpack("<II", self.data[self.offset(d[17]):][:d[18] & ~7]) if info & 0xff in (2, 23)]
+        if 0x6000000f in d:  # the same, packed: groups of places with signed LEB128 numbers
+            known, off = True, self.offset(d[0x6000000f])
+            packed, k = self.data[off:off + d[0x60000010]], 4
+
+            def number():
+                nonlocal k
+                value = shift = 0
+                while True:
+                    byte = packed[k]
+                    k += 1
+                    value |= (byte & 127) << shift
+                    shift += 7
+                    if not byte & 128:
+                        return value - (1 << shift) if byte & 64 else value
+            assert packed[:4] == b"APS2"
+            left, at, info = number(), number(), 0
+            while left > 0:
+                size, flags = number(), number()
+                step = number() if flags & 2 else 0
+                info = number() if flags & 1 else info
+                if flags & 8 and flags & 4:
+                    number()
+                for _ in range(size):
+                    at += step if flags & 2 else number()
+                    info = info if flags & 1 else number()
+                    if flags & 8 and not flags & 4:
+                        number()
+                    if info & 0xff in (2, 23):
+                        found.append(at & 0xffffffff)
+                left -= size
+        return found if known else None
+
+    def unwound(self, known):
+        """Functions in the table for exceptions. It does not say whether they are Thumb. In ARM code nearly every word starts with 0xe, in Thumb code few do. ARM functions are left to the
+        jumps that lead to them, which name the kind."""
+        found, named = set(), {a for a, _ in known}
+        for t, off, va, _, size, *_ in self.ph:
+            if t != 0x70000001:
+                continue
+            table = [((va + 8 * k + sext(a, 31)) & 0xffffffff, b) for k, (a, b) in enumerate(struct.iter_unpack("<II", self.data[off:off + (size & ~7)]))]
+            for (at, how), (end, _) in zip(table, table[1:] + [(0, 0)]):
+                if how == 1 or not self.in_text(at) or at & 1 or at in named:  # 1: cannot be unwound, which may also stand for data
+                    continue
+                here = self.offset(at)
+                words = [w >> 28 for (w,) in struct.iter_unpack("<I", self.data[here:here + min(max(end - at, 4) & ~3, 64)])]
+                if at & 2 or words.count(14) / len(words) <= 0.3:
+                    found.add((at, 1))
         return found
 
 
@@ -105,7 +207,47 @@ class Code:
 
     def __init__(self, elf):
         self.elf, self.d = elf, elf.data
-        self.insns, self.leaders, self.literals = {}, set(), set()  # address -> (state, word or None, in an IT block)
+        self.inside = []  # where the walk came to the middle of an instruction
+        self.insns, self.leaders, self.literals, self.unknown = {}, set(), set(), 0  # address -> (state, word or None, in an IT block)
+
+        marks = sorted(elf.marks.items())
+        for (at, kind), (end, _) in zip(marks, marks[1:] + [(0, 0)]):
+            if kind == "d" and elf.in_text(at):
+                self.literals.update(range(at & ~1, min(end, at + 0x10000) if end else at + 2, 2))
+
+    def around(self, places):
+        """All instructions that follow each other without a gap around these places: any of them may be the wrong one."""
+        found = set()
+        for place in places:
+            for step in (-2, 2):
+                at, gap = place, 0
+                while gap < 2:
+                    gap = 0 if at in self.insns else gap + 1
+                    found.add(at)
+                    at += step
+        return found
+
+    def table_size(self, pc, r):
+        """How many entries the table of the branch at pc has: the instructions before it make sure that register r is small enough."""
+        at = pc
+        for _ in range(40):
+            at = next((a for a in (at - 2, at - 4) if a in self.insns and a + (2 if self.insns[a][1] is None else 4) == at), None)
+            if at is None:
+                return None
+            w = self.insns[at][1]
+            if w is None:
+                h = self.half(at)
+                if h & 0xff00 == 0x2800 | r << 8 and r < 8:  # cmp r, #n
+                    return (h & 0xff) + 1
+                if h & 0xf800 in (0x2000, 0x3000, 0x3800, 0x4800, 0x9800, 0xa800) and h >> 8 & 7 == r and h & 0xf800 != 0x3000 and h & 0xf800 != 0x3800 or h & 0xff00 == 0x4600 and (h >> 4 & 8 | h & 7) == r:
+                    return None  # it comes from somewhere else
+            elif w & 0xffffff00 == 0xf1b00f00 | r << 16:  # cmp.w r, #n
+                return (w & 0xff) + 1
+            elif w & 0xfff08020 == 0xf3c00000 and w >> 8 & 15 == r:  # ubfx r, x, #a, #b
+                return 1 << (w & 31) + 1 if w & 31 < 8 else None
+            elif w & 0xffe0ff00 == 0xf0000000 | r << 8:  # and r, x, #n
+                return (w & 0xff) + 1
+        return None
 
     def half(self, va):
         return struct.unpack_from("<H", self.d, self.elf.offset(va))[0]
@@ -117,24 +259,38 @@ class Code:
         self.literals.update(range(va & ~1, va + size, 2))
 
     def follow(self, seeds):
-        todo = list(seeds)
-        self.leaders.update(a for a, _ in seeds)
+        """Always goes on at the lowest address: the data of a function lies behind its code, so that the instructions that read it are known before the walk could run into it behind a call
+        that does not return."""
+        todo = [(a, t) for a, t in seeds]
+        heapq.heapify(todo)
+        self.leaders.update(a for a, _ in todo)
         while todo:
-            pc, thumb = todo.pop()
+            pc, thumb = heapq.heappop(todo)
             conditional = 0
             while self.elf.in_text(pc) and pc not in self.insns and pc not in self.literals:
-                step = self.thumb if thumb else self.arm
-                size, word, goes, stops, block = step(pc)
+                before = self.insns.get(pc - 2)
+                if before and (before[1] is not None or not before[0]):
+                    self.inside.append(pc)
+                    break
+                if self.half(pc) == 0xd4d4 or self.half(pc) == 0 and self.half(pc + 2 if self.elf.in_text(pc + 2) else pc) == 0:
+                    break  # what the linker fills gaps with, and zeros, which are data
+                size, word, goes, stops, block = (self.thumb if thumb else self.arm)(pc)
                 self.insns[pc] = (thumb, word, conditional > 0)
                 for target, state in goes:
                     if self.elf.in_text(target) and not (state == 0 and target & 3):
                         self.leaders.add(target)
                         if target not in self.insns:
-                            todo.append((target, state))
+                            heapq.heappush(todo, (target, state))
+                    if target in self.elf.endless:
+                        stops = True
                 if stops and not conditional:
                     break
                 conditional = block or max(conditional - 1, 0)
                 pc += size
+
+    def overlaps(self):
+        """Places where one instruction starts inside another one, or where data was taken for code: a sign of a wrong turn."""
+        return self.inside + [pc for pc, (t, w, _) in self.insns.items() if (w is not None or not t) and pc + 2 in self.insns or pc in self.literals]
 
     def thumb(self, pc):
         """size, the word if it has 32 bits, targets, does it leave for good, length of the IT block it starts"""
@@ -149,7 +305,7 @@ class Code:
                 return 2, None, [(pc + 4 + (h >> 3 & 0x40 | h >> 2 & 0x3e), 1)], False, 0
             if h & 0xff00 == 0xbf00 and h & 15:
                 return 2, None, [], False, 4 - (((h & 15) & -(h & 15)).bit_length() - 1)
-            if h & 0xf800 == 0x4800:
+            if h & 0xf800 in (0x4800, 0xa000):  # a load from the code, or the address of data in it
                 self.literal((pc + 4 & ~3) + (h & 0xff) * 4, 4)
             stops = h & 0xff80 == 0x4700 or h & 0xff00 == 0xbd00 or (h & 0xfc00 == 0x4400 and h & 0x300 in (0x000, 0x200) and (h >> 4 & 8 | h & 7) == 15)
             return 2, None, [], stops, 0
@@ -173,7 +329,9 @@ class Code:
         if w & 0xfff0ffe0 == 0xe8d0f000:  # a table of branches, which ends where the nearest target begins
             goes = []
             if h & 15 == 15:
-                at, end, wide = pc + 4, pc + 4 + 0x40000, w >> 4 & 1
+                at, wide, size = pc + 4, w >> 4 & 1, self.table_size(pc, w & 15)
+                end = at + ((size or 0) << wide)
+                self.unknown += size is None
                 while at < end and self.elf.in_text(at + wide):
                     e = self.half(at) if wide else self.d[self.elf.offset(at)]
                     target = pc + 4 + 2 * e
@@ -385,18 +543,31 @@ FLAGS = ["-mllvm", "-post-RA-scheduler=0", "--target=armv7a-none-eabi", "-mcpu=c
 
 def compile_bodies(keys, uses, base, folder):
     """Compiles a function for each key and links them at base. Returns the code, and for each key its address and whether it changes the flags."""
-    parts = max(1, min(24, len(keys) // 40 + 1))
-    def part(n):
-        source = f"{folder}/{n}.c"
-        with open(source, "w") as f:
-            f.write(C_HEAD + "\n".join(c_body(f"run_{k}", keys[k], uses) for k in range(n, len(keys), parts)))
-        subprocess.run([CLANG, *FLAGS, "-c", source, "-o", f"{folder}/{n}.o"], check=True)
-    with ThreadPoolExecutor(24) as pool:
-        list(pool.map(part, range(parts)))
+    parts = max(1, len(keys) // 60 + 1)
+    kept, objects = f"{PROJECT}/build/neon/objects", []
+    os.makedirs(kept, exist_ok=True)
+    named = [(hashlib.sha256(repr(k).encode()).digest(), n) for n, k in enumerate(keys)]
+    buckets = [[] for _ in range(parts)]
+    for digest, n in named:
+        buckets[int.from_bytes(digest[:4], "little") % parts].append((digest.hex()[:24], n))
+    symbol = {n: f"run_{digest.hex()[:24]}" for digest, n in named}
+    with open(f"{NEON}/neon.h", "rb") as f:
+        common = repr((CLANG, FLAGS)).encode() + f.read()
+
+    def part(bucket):
+        """Compiles some of the functions, or takes them from an earlier time: a change of this program or of another part of the file does not matter to them."""
+        source = C_HEAD + "\n".join(c_body(symbol[n], keys[n], uses) for _, n in sorted(bucket))
+        target = f"{kept}/{hashlib.sha256(common + source.encode()).hexdigest()}.o"
+        if not os.path.exists(target):
+            subprocess.run([CLANG, *FLAGS, "-x", "c", "-c", "-", "-o", f"{target}.{os.getpid()}"], input=source, text=True, check=True)
+            os.replace(f"{target}.{os.getpid()}", target)
+        return target
+    with ThreadPoolExecutor(THREADS) as pool:
+        objects = list(pool.map(part, filter(None, buckets)))
     builtins = f"{PROJECT}/vendor/alpine/sysroot/usr/lib/llvm23/lib/clang/23/lib/armv7-alpine-linux-musleabihf/libclang_rt.builtins-armhf.a"
     with open(f"{folder}/link.ld", "w") as f:
         f.write(f"SECTIONS {{ . = 0x{base:x}; .text : {{ *(.text .text.*) *(.rodata .rodata.*) }} /DISCARD/ : {{ *(.ARM.*) *(.comment) *(.note*) *(.eh_frame*) }} }}")
-    subprocess.run(["ld.lld", "-T", f"{folder}/link.ld", "-e", "0", "--no-warn-mismatch", "-o", f"{folder}/all.elf", *[f"{folder}/{n}.o" for n in range(parts)], builtins], check=True)
+    subprocess.run(["ld.lld", "-T", f"{folder}/link.ld", "-e", "0", "--no-warn-mismatch", "-o", f"{folder}/all.elf", *objects, builtins], check=True)
     linked = Elf(open(f"{folder}/all.elf", "rb").read())
     listing = subprocess.run(["llvm-objdump", "-d", "--triple=thumbv7a", "--mattr=+vfp4", "--no-show-raw-insn", "--no-leading-addr", f"{folder}/all.elf"], capture_output=True, text=True, check=True, env={**os.environ, "DEBUGINFOD_URLS": ""}).stdout
     sets, name = {}, None
@@ -422,10 +593,50 @@ def compile_bodies(keys, uses, base, folder):
         f = line.split()
         if len(f) == 3 and f[2].startswith("run_"):
             symbols[f[2]] = int(f[0], 16)
-    load = max(linked.loads, key=lambda p: p[4])
-    blob = linked.data[load[1]:load[1] + load[4]]
-    pad = load[2] - base
-    return b"\0" * pad + blob, [(symbols[f"run_{k}"] & ~1, sets[f"run_{k}"]) for k in range(len(keys))]
+    load = next(p for p in linked.loads if p[2] <= min(symbols.values()) < p[2] + p[4])
+    pad = load[2] - base  # negative if the linker put its headers in front
+    blob = b"\0" * pad + linked.data[load[1] + max(0, -pad):load[1] + load[4]]
+    for name, at in symbols.items():
+        assert blob[(at & ~1) - base:][:2] == linked.data[linked.offset(at & ~1):][:2], name
+    return blob, [(symbols[symbol[n]] & ~1, sets[symbol[n]]) for n in range(len(keys))]
+
+
+def sealed(elf, code):
+    """BoringSSL stops the program at its start if the checksum of its own code is wrong. Google's build writes the checksum into the finished library, so a changed library needs a new one.
+    Returns the limits of the code and of the constants that it covers, and the place of the checksum. They are among the addresses that the check uses: the right ones give the checksum in the file."""
+    text = elf.data.find(b"FIPS integrity test\0")
+    if text < 0:
+        return None
+    text, uses = elf.address(text), {}
+    for pc, (thumb, w, _) in code.insns.items():
+        if not thumb or w is not None or code.half(pc) & 0xf800 != 0x4800:
+            continue
+        h, value = code.half(pc), code.word((pc + 4 & ~3) + (code.half(pc) & 0xff) * 4)
+        for at in range(pc + 2, pc + 24, 2):  # add rX, pc
+            if at in code.insns and code.insns[at][1] is None and code.half(at) == (0x4478 | h >> 8 & 7):
+                uses[pc] = value + at + 4 & 0xffffffff
+                break
+    for ref in [pc for pc, a in uses.items() if a == text]:
+        found = set()
+        for pc, a in uses.items():
+            if -0x800 < pc - ref < 0x200 and elf.offset(a) is not None:
+                found.update((a, struct.unpack_from("<I", elf.data, elf.offset(a) & ~3)[0]))
+        inside = sorted(a & ~1 for a in found if elf.in_text(a & ~1))
+        outside = sorted(a for a in found if not elf.in_text(a) and elf.offset(a) is not None)
+        cut = lambda a, b: struct.pack("<Q", b - a) + elf.data[elf.offset(a):elf.offset(a) + b - a]
+        for k, a in enumerate(inside):
+            for b in inside[k + 1:]:
+                first = hmac.new(bytes(64), cut(a, b), hashlib.sha256)
+                for n, c in enumerate(outside):
+                    for d in outside[n + 1:]:
+                        if elf.offset(d) - elf.offset(c) != d - c:
+                            continue
+                        both = first.copy()
+                        both.update(cut(c, d))
+                        place = elf.data.find(both.digest())
+                        if place >= 0:
+                            return a, b, c, d, place
+    raise ValueError("this library checks its own code, but the checksum was not found")
 
 
 def thumb_branch(at, to, link=False):
@@ -473,6 +684,8 @@ def translate(data, extra=(), report=print):
     seeds = elf.seeds()
     code.follow([(elf.address(off), t) for off, t in extra if elf.address(off) is not None])
     code.follow(seeds)
+    wrong = code.overlaps()
+    doubtful = code.around(wrong)
     words = set()
     for thumb, w, _ in code.insns.values():
         i = 0 if w is None else from_thumb(w) if thumb else w
@@ -482,12 +695,14 @@ def translate(data, extra=(), report=print):
         return None
     uses = Uses(words)
     runs, skipped = find_runs(code, uses, elf)
+    skipped += sum(len(k) for a, _, k in runs if a in doubtful)
+    runs = [r for r in runs if r[0] not in doubtful]
     if not runs:
         return None
     keys = sorted({k for _, _, k in runs}, key=repr)
     number = {k: n for n, k in enumerate(keys)}
     end = max(p[2] + p[5] for p in elf.loads)
-    base = (end + 0xfff) & ~0xfff
+    base = max(end, len(data)) + 0xfff & ~0xfff
     header = 32 * (elf.phnum + 1)
     with tempfile.TemporaryDirectory(prefix="neon") as folder:
         blob, bodies = compile_bodies(keys, uses, base + header, folder)
@@ -502,8 +717,15 @@ def translate(data, extra=(), report=print):
         out[elf.offset(pc):elf.offset(pc) + 4] = thumb_branch(pc, at) if thumb else arm_branch(pc, at)
         stubs.append(s)
         at += len(s)
+    seal = sealed(elf, code)
+    if seal:
+        a, b, c, d, place = seal
+        cut = lambda a, b: struct.pack("<Q", b - a) + bytes(out[elf.offset(a):elf.offset(a) + b - a])
+        out[place:place + 32] = hmac.new(bytes(64), cut(a, b) + cut(c, d), hashlib.sha256).digest()
     blob += b"".join(stubs)
     out += b"\0" * (-len(out) % 4096)
+    if base - len(out) < 1 << 20:
+        out += b"\0" * (base - len(out))  # Android's linker looks for its own program headers in memory where they are in the file
     place = len(out)
     headers = [list(struct.unpack_from("<8I", data, elf.phoff + 32 * k)) for k in range(elf.phnum)]
     for h in headers:
@@ -514,7 +736,7 @@ def translate(data, extra=(), report=print):
     out += b"".join(struct.pack("<8I", *h) for h in headers) + blob[header:]
     struct.pack_into("<I", out, 28, place)
     struct.pack_into("<H", out, 44, len(headers))
-    report(f"{len(code.insns)} instructions reached, {len(runs)} runs of {sum(len(k) for _, _, k in runs)} missing ones, {len(keys)} different, {skipped} left to the kernel, {len(blob) >> 10} KB added")
+    report(f"{len(code.insns)} instructions reached, {len(runs)} runs of {sum(len(k) for _, _, k in runs)} missing ones, {len(keys)} different, {skipped} left to the kernel, {len(blob) >> 10} KB added{', new checksum of its code' if seal else ''}{f', nothing changed around {len(wrong)} contradictions' if wrong else ''}")
     return bytes(out)
 
 
