@@ -24,7 +24,8 @@ def main():
     unwanted = {l.strip() for l in open(sys.argv[4]) if l.startswith("/")} if len(sys.argv) > 4 else set()
     with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(out))) as t:
         debugfs(image, [f"rdump / {t}"])  # contents and links. The owners are not right without root, so they come from the image.
-        maker = subprocess.Popen(["mkfs.erofs", "--quiet", "--tar=f", "-zlz4hc,12", "-C", "16384", "-Eztailpacking,fragments", "-T0", "--all-time", out], stdin=subprocess.PIPE)
+        # Every file gets the date of Android's own images, 1 January 2009. With 0 Java says that a file does not exist, and Google Play services then rejects its own parts.
+        maker = subprocess.Popen(["mkfs.erofs", "--quiet", "--tar=f", "-zlz4hc,12", "-C", "16384", "-Eztailpacking,fragments", "-T1230768000", "--all-time", out], stdin=subprocess.PIPE)
         with tarfile.open(fileobj=maker.stdin, mode="w|", format=tarfile.PAX_FORMAT, bufsize=1 << 20) as tar:
             count = {"files": 0, "folders": 0, "links": 0, "bytes": 0}
 

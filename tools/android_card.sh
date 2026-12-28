@@ -19,10 +19,10 @@ build)
 	ls -ls "$c";;
 try)
 	n=$2 mb=$3; shift 3; t=$p/vendor/hosttools/root; rm -f "$o/$n".{log,img}
-	truncate -s 4G "$o/$n.img"; mke2fs -q -t ext4 -d "$c" "$o/$n.img"
+	truncate -s 6G "$o/$n.img"; mke2fs -q -t ext4 -d "$c" "$o/$n.img"
 	(sleep 20; "$p/tools/android_shell.py" "$n-start" sh "mkdir -p /mnt; mount -t ext4 /dev/vda /mnt; (sh /mnt/card.sh /mnt $* > /dev/ttyAMA0 2>&1 &)") &
 	LD_LIBRARY_PATH=$t/usr/lib exec "$t/usr/bin/qemu-system-arm" -L "$t/usr/share/qemu" -M virt,highmem=off -cpu cortex-a15,neon=off,vfp-d32=off -smp 4 -m "$mb" -accel tcg,thread=multi -global virtio-mmio.force-legacy=false -device virtio-rng-device \
 		-display none -serial "file:$o/$n.log" -monitor "unix:$o/$n.mon,server,nowait" -no-reboot -kernel "$p/build/k-virt/arch/arm/boot/zImage" -initrd "$p/build/initramfs.cpio" -drive "if=none,id=d,file=$o/$n.img,format=raw" -device virtio-blk-device,drive=d \
-		-device virtio-serial-device -chardev "socket,id=con,path=$o/$n-start.sh,server=on,wait=off" -device virtconsole,chardev=con -chardev "socket,id=sh,path=$o/$n.sh,server=on,wait=off" -device virtconsole,chardev=sh -device virtio-gpu-device,xres=640,yres=480 -device virtio-tablet-device -device virtio-keyboard-device \
+		-device virtio-serial-device -chardev "socket,id=con,path=$o/$n-start.sh,server=on,wait=off" -device virtconsole,chardev=con -chardev "socket,id=sh,path=$o/$n.sh,server=on,wait=off" -device virtconsole,chardev=sh -device virtio-gpu-device,xres=640,yres=480 -device virtio-multitouch-device -device virtio-keyboard-device -qmp "unix:$o/$n.qmp,server,nowait" \
 		-netdev user,id=n -device virtio-net-device,netdev=n -append "console=ttyAMA0 console=hvc0 $*";;
 esac

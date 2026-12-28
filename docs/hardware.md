@@ -35,6 +35,17 @@ Addresses are physical. "Measured" means seen on a camera, "traced" means read f
 Most buttons are resistor ladders on converter 1 (0xf2407000), channels 0, 1 and 3. The values are in the device tree.
 Centre, playback, wheel and flash buttons go through the power chip (traced, not working yet).
 
+## Touch panel
+
+Read from Sony's programs, not yet tried by us on a camera (29 Dec 2026).
+
+- An I2C chip with the 7-bit address 0x1b. Its registers look like those of a Synaptics RMI4 chip.
+- Reset is pin 5.10, low = reset. The interrupt is pin 0.2, GIC 123.
+- After power-on: pin 5.10 high, 150 ms, set bit 0 of register 0x6c, 100 ms, set bit 7 of register 0x37, 20 ms.
+- Finger data: 32 bytes from register 0x12. Byte 1 is the state of the chip, bytes 3 and 4 have two bits for each finger (1 = pressed). Finger n starts at byte 5 + 5n: x bits 11:4, y bits 11:4, low four bits of both (x in the low half), widths, pressure. Five fingers, 0 to 1023 in both directions.
+- The I2C controller is at 0xf2401000, GIC 199. All registers have 16 bits. Before a write, wait until bit 15 of that register is 0. `mainline/drivers/i2c-cxd90014.c` has the register list.
+- Its clock and reset bits: 0xf2a30040 bit 1, 0xf2a30060 bit 17, 0xf2a300b0 bit 3. Which is which is not known.
+
 ## Screen
 
 - Display block 0xf3440000, timing 0xf3402000 (frame counter 0xf3402098), panel serial port 0xf2405200.

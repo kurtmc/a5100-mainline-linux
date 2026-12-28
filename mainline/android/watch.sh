@@ -11,8 +11,10 @@ while :; do
 	t=$(cut -d. -f1 /proc/uptime)
 	[ -d "/proc/$pid" ] || { echo "WATCH Android's init has ended"; end=0; }
 	set -- $(awk '/^MemTotal/{t=$2}/^MemAvailable/{a=$2}/^SwapTotal/{s=$2}/^SwapFree/{f=$2} END{print int(t/1024), int(a/1024), int((s-f)/1024)}' /proc/meminfo)
-	n=$(in_android "getprop sys.boot_completed; getprop init.svc.zygote; getprop init.svc.surfaceflinger; getprop init.svc.bootanim" | tr '\n' ' ')
-	echo "WATCH ${t}s of $1 MB: $2 MB free, $3 MB swapped. booted, zygote, surfaceflinger, animation: $n load $(cut -d' ' -f1 /proc/loadavg)"
+	[ -n "$last" ] && n=1 || n=$(in_android "getprop sys.boot_completed; getprop init.svc.zygote; getprop init.svc.surfaceflinger; getprop init.svc.bootanim" | tr '\n' ' ')
+	most=$(grep -s ^Threads /proc/[0-9]*/status | sed 's|/proc/\([0-9]*\)/status:Threads:.\(.*\)|\2 \1|' | sort -rn | head -1)
+	set -- "$@" $(cat /proc/loadavg)
+	echo "WATCH ${t}s of $1 MB: $2 MB free, $3 MB swapped, load $4, ${7#*/} threads (${most% *} in $(tr '\0' ' ' < /proc/${most#* }/cmdline 2>/dev/null)). booted, zygote, surfaceflinger, animation: $n"
 	case "$n" in 1*) [ -z "$last" ] && { last=$t; echo "WATCH ANDROID IS UP after ${t}s"; };; esac
 	[ -n "$end" ] && [ "$t" -gt "$end" ] && { dmesg | tail -40; tail -20 /run/init.log; echo "WATCH the end"; poweroff -f; }
 	sleep 10
