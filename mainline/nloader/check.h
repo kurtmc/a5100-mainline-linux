@@ -2,7 +2,7 @@
  * Runs in the loader module just before the switch, to find out why pictures stop. Results go to CHECK_LOG, tools/live_takeover.py fetches them.
  * 1. Record the picture registers at full speed while Sony's software runs.
  * 9. Profile: 4 very short freezes in each of 90 halves of a picture, in the first 4 ms. At each one the held processors write down what they do (profile.h).
- * 10 and up. Swap tests: freeze Sony's software for a part of one picture, until the front end has taken it and the next sensor message is out, and do on this processor what Sony's software would have done. Each test takes over a little more.
+ * 10 and up. Swap tests: freeze Sony's software for a part of one picture, until the front end has taken it, and do on this processor what Sony's software would have done. Each test takes over a little more.
  *    The first test that spoils its picture names the step that is wrong or missing. A spoiled picture jams the start for good, so it also ends the check.
  * 8. Wait for a good moment to stop Sony's software: the chain and the start are ready for the next picture.
  * 2. All of Sony's software is stopped (the caller did that). Take over its picture and go on in its order. 3. Rest. 4. Start again from rest, chain first. 5. The same without the sensor message.
@@ -95,7 +95,7 @@ static void watch(volatile struct check_log *log, unsigned int stage, unsigned i
 	for (unsigned int round = 0; round < 400000; round++) {
 		look(log, 0);
 		phase_detect |= phase_seen();
-		if (!(rd(CAPTURE) == 1 && rd(OUTPUT) == 1 && rd(MESSAGE_WAITS) == 1 && rd(START) == 0 && rd(0xfc080108) & 0x10))
+		if (!(rd(CAPTURE) == 1 && rd(OUTPUT) == 1 && rd(MESSAGE_ON) == 1 && rd(START) == 0 && rd(0xfc080108) & 0x10))
 			ready = 0;
 		else if (!ready++)
 			since = ticks();
@@ -181,13 +181,13 @@ static void guard(volatile struct check_log *log, unsigned int next)
 	together();
 }
 
-/* Returns 1 if the picture was taken, 2 if the next message had to be sent by hand, 0 if it was not taken, -1 if no picture was ready. */
+/* Returns 1 if the picture was taken, 0 if not, -1 if no picture was ready. */
 static int swap_test(volatile struct check_log *log, volatile struct shots *shots, unsigned int number)
 {
 	int us = swaps[number].us, what = swaps[number].what;
 
 	for (int tries = 0; tries < 60; tries++) {
-		unsigned int half = us >= 0, at, start, taken, ran, bank, end = 16300, step = 0, errors = 0, phase = 0, stuck;
+		unsigned int half = us >= 0, at, start, taken, ran, bank, end = 12600, step = 0, errors = 0, phase = 0;
 		struct cycle c;
 
 		if (!until_half(!half) || !until_half(half))
@@ -257,15 +257,12 @@ static int swap_test(volatile struct check_log *log, volatile struct shots *shot
 				shoot(shots, 10 + number);
 		}
 		taken = ((rd(FE_STATUS) >> 24) - taken) & 0xff;
-		stuck = rd(MESSAGE_WAITS) & 1;	/* it goes out at 15.7, and without it no next picture comes */
-		if (stuck)
-			push_message();
 		thaw();
-		note(log, RESULT, errors << 16 | stuck << 8 | taken);
+		note(log, RESULT, errors << 16 | taken);
 		for (int i = 1; i <= 3; i++)	/* until it has caught up */
 			guard(log, start + 2 * 40000 * i);
 		look(log, 0);
-		return taken != 1 || errors ? 0 : stuck ? 2 : 1;
+		return taken == 1 && !errors;
 	}
 	note(log, STAGE, 10 + number);
 	note(log, RESULT, 0xffffffff);

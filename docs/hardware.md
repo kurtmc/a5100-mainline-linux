@@ -126,16 +126,18 @@ Bit 0 and bit 16 of the start registers seem to mean the same as in 0xfc0a2210: 
 
 **The run of 16:50 took a complete picture without Sony's software** (measured): it was stopped 3.3 ms before a start, and `picture.h` did everything after that. The front end took the picture and reported event 8 at 12.3 ms, and the writer finished. The next picture did not come, START stayed 1. Two things were different from Sony's pictures:
 
-- The sensor message that was loaded before the start did not go out. Under Sony's software the hardware sends it 15.7 ms after each start. What makes it do that is not known.
+- The sensor message that was loaded before the start did not go out. This was a wrong reading, see the run of 17:04.
 - Sony starts one more generator for every picture, 0xfc0a1110 bit 0, in the same job that loads the sensor message (0x2551a0). Its messages call it DrvSGC, so it probably drives the sensor. `picture.h` lacked it.
 
-`picture.h` now starts that generator, and sends the message by software (0xfc088808 = 1, 0, 1, as in 0x18e37c) if it is still there at 17 ms. The swap tests now freeze Sony's software until 16.3 ms and tell whether the message went out. The loader also marks both raw picture buffers after it stopped Sony's software, so a raw picture without marks is from this loop.
+For the next run `picture.h` started that generator, and sent the message by software (0xfc088808 = 1, 0, 1, as in 0x18e37c) if it is still there at 17 ms. The loader also marks both raw picture buffers after it stopped Sony's software, so a raw picture without marks is from this loop.
 
 **The run of 17:04 took pictures in a row under mainline Linux** (measured): 25 pictures in each 4 second test, 80 ms apart, with event 8 for every one. In the first four tests the engine at 0xf3880000 also wrote them to memory, and the raw data shows the scene. Three problems are left:
 
-- Every second picture is missed. START stays 1 in that cycle and the picture comes in the next one. The drive generator does run in both.
-- The sensor message never goes out (0xfc088300 stays 1), also not when it is sent by software. It also stays when Sony's software is only frozen from 4.0 ms after the start until 16.3 ms, so something that Sony's software does in that time sends it.
+- Every second picture is missed. START stays 1 in that cycle and the picture comes in the next one. The cause (found in Sony's code and in the log of this run): the drive generator runs for one half of 20 ms, and Sony's software starts it in both halves, at 15.6 ms and at 36.0 ms after the start. `picture.h` started it once.
+- The sensor message was loaded only once. 0xfc088300 bit 0 is not a sign from the hardware, as this file said before. Sony's software writes 1 when it loads a message in half 0, and at 15.6 ms in half 1 it clears the 128 data registers, the count in 0xfc08830c and that bit (0x18e308, 0x18e340). `picture.h` waited for the hardware to clear it and so never loaded another one.
 - From the fifth test on (`frames mn`, which does not copy the front end's settings) the front end still reported its pictures, but the capture units and the writer reported almost nothing and no new data came. A later `frames m` did not repair it.
+
+`picture.h` now starts the drive in both halves, clears the message like Sony, and begins with a picture only after a half in which the sensor was driven. Not yet run on the camera.
 
 The run of 16:18 gave nothing. The program that waits for live view took the start of the camera for it. It now also counts interrupt 40, which only comes with pictures.
 
@@ -163,10 +165,11 @@ The cycle, in ms after the start fires:
 | 3.1 | request the picture |
 | 8.9 | the front end begins to take the picture |
 | 12.3 | event 8, picture done: clear the request |
+| 15.6 | start the sensor's drive again, clear the sensor message |
 | 20 | half 0 begins |
 | 21.8 | arm the table |
 | 22.5 | set up the capture units, set up and start the engine that writes to memory |
-| 36 | start the capture units, then send the sensor message |
+| 36 | start the capture units and the sensor's drive, then load the sensor message |
 | 40 | next picture |
 
 `mainline/initramfs/picture.h` is this cycle, with one change: it starts the chain first and arms afterwards, so a late program cannot jam the start. The loader (`mainline/nloader/check.h`) stops Sony's software in the 4 ms when a chain and a start are both ready, and takes over that picture in Sony's order. `frames.c` runs it under mainline and `check.h` runs it before the switch. `frames_sim.h` is a pretend camera that stops at any write that was not traced and at any step in the wrong half, and jams like the real one. Code addresses are file offsets in `av-cam.bin`, firmware 3.10.

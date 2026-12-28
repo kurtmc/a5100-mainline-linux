@@ -22,6 +22,7 @@ int main(int argc, char **argv)
 
 	sony_runs = 1;
 	*reg(0xfc080108) = 8;
+	*reg(0xfc0a1110) = driven = 1;	/* Sony's software drives the sensor all the time */
 	int good = check_sony(&log, &shots);
 	for (unsigned int end = t + (argc > 1 ? atoi(argv[1]) : 0); t < end; )
 		now_us();

@@ -70,7 +70,7 @@ def collect(port=None):
     if off: return say('hardware sample skipped: look at the clocks first')  # reading a block without its clock can stop the camera
     for n, s in got.items():
         if s: snap(n + '-mainline', s[0], 120, 2)
-TESTS = ['frames 2000 m', 'frames 2000 m', 'frames 2000', 'frames 2000 mo', 'frames 2000 mn', 'frames 2000 ms', 'build/live/play/b-mode', 'frames 2000 m']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
+TESTS = ['frames 2000 m', 'frames 2000 m', 'frames 2000', 'frames 2000 mo', 'frames 2000 ms', 'frames 10000 m']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
 BUFFERS = {'raw-a': (0x94a28800, 0x2b0800), 'raw-b': (0x94cd9000, 0x2b0800), 'live-a': (PICTURES['live-a'], FRAME), 'live-b': (PICTURES['live-b'], FRAME)}
 def tests(port=None, scripts=TESTS, back=True):
     """Run the prepared scripts one after another and look for new pictures after each. Then restart into Sony's software, so the battery is not left running."""

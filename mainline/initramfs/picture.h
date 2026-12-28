@@ -23,14 +23,14 @@
 #define FRAME_FIRST	0x537afa00	/* Sony names pictures by the address of their entry in a ring of 16 */
 #define FRAME_LAST	0x537b01f8
 #define FRAME_SIZE	0x88
-#define MESSAGE_WAITS	0xfc088300	/* the sensor message is loaded and not sent yet */
+#define MESSAGE_ON	0xfc088300	/* the loaded sensor message goes out at the next start. Sony's software writes 1 and 0, the hardware does not change it */
 #define SET(list) for (unsigned int i = 0; i < sizeof(list) / sizeof(list[0]); i++) wr(list[i][0], list[i][1])
 
 /* The table at fc016fd0: address (fcxxxxxx as 01xxxxxx) and value of each write that the hardware makes at the frame sync. */
 static const unsigned int start_table[][2] = { { 0xfc016ff0, 0x010a2210 }, { 0xfc016ff4, 1 }, { 0xfc016fe8, 0x0102a00c }, { 0xfc016fec, 0 }, { 0xfc016fe0, 0x0102a00c }, { 0xfc016fe4, 0xfc0 } };
 
 /* The third message of Sony's live view mode setup (190e68), sent by the hardware at the next frame sync. One byte per register from fc088340. */
-static const unsigned int message_head[][2] = { { 0xfc088800, 0 }, { 0xfc088808, 1 }, { 0xfc088304, 0 }, { 0xfc088308, 2 }, { MESSAGE_WAITS, 1 }, { 0xfc08830c, 0 } };
+static const unsigned int message_head[][2] = { { 0xfc088800, 0 }, { 0xfc088808, 1 }, { 0xfc088304, 0 }, { 0xfc088308, 2 }, { MESSAGE_ON, 1 }, { 0xfc08830c, 0 } };
 static const unsigned char message[] = {
 	0x81, 0x04, 0x81, 0x00, 0x9c, 0x08, 0x81, 0x07, 0x81, 0x01, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x81,
 	0x04, 0x81, 0x00, 0x85, 0x44, 0x81, 0x04, 0x81, 0x00, 0x8d, 0x30, 0x81, 0x04, 0x81, 0x00, 0xa1,
@@ -187,24 +187,32 @@ static void phase_start(void)
 	wr(PHASE_START, rd(PHASE_START) | 1);
 }
 
-/* The generator that drives the sensor, DrvSGC in Sony's messages. Sony starts it for every picture, together with the phase outputs and just before the sensor message (2551a0). */
+/* The generator that drives the sensor, DrvSGC in Sony's messages. It runs for one half, so Sony starts it twice for every picture (2551a0). With one start per picture the sensor gives every second picture only. */
 #define DRIVE_START	0xfc0a1110
 
-/* Start the loaded message like Sony's software does for one that cannot wait (18e37c). */
-static void push_message(void)
+static void drive(void)
 {
-	for (unsigned int i = 0; i < 3; i++)
-		wr(0xfc088808, ~i & 1);
+	if (!(rd(DRIVE_START) & 1))
+		wr(DRIVE_START, rd(DRIVE_START) | 1);
 }
 
-enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, PHASE, DRIVE, PUSH, STEPS, NOTHING = -1 };
+/* What Sony's software does with the sensor message after it went out (18e308, 18e340). The hardware does not clear it. */
+static void clear_message(void)
+{
+	for (unsigned int i = 0; i < 128; i++)
+		wr(0xfc088340 + 4 * i, 0);
+	wr(0xfc08830c, rd(0xfc08830c) & ~0xffu);
+	wr(MESSAGE_ON, rd(MESSAGE_ON) & ~1u);
+}
+
+enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, PHASE, DRIVE, REDRIVE, STEPS, NOTHING = -1 };
 static const unsigned int plan_steps[3] = { 5, 5, 5 };
 static const struct step { unsigned int us; int what; } plan[3][5] = {
 	{ { 2500, SETUP }, { 15500, GO }, { 15550, DRIVE }, { 15600, ARM }, { 15700, MESSAGE } },
-	{ { PHASE_US, PHASE }, { 2400, DISARM }, { 2450, LOAD }, { 3000, REQUEST }, { 17000, PUSH } },
+	{ { PHASE_US, PHASE }, { 2400, DISARM }, { 2450, LOAD }, { 3000, REQUEST }, { 15600, REDRIVE } },
 	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16050, DRIVE }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
 };
-struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded; };
+struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded, driven; };
 
 /* Returns the units whose interrupt was acknowledged, one bit each. */
 static unsigned int unit_interrupts(struct cycle *c)
@@ -269,7 +277,7 @@ static void cycle_begin(struct cycle *c)
 			sync_jobs();
 		}
 		c->next = (ticks() - c->sync_at) / 2 >= PHASE_US + 100;	/* Sony's software has started the phase data */
-	} else if (rd(HALF) & 1) {	/* Sony's software did the work of this half. Only see that the message goes out */
+	} else if (rd(HALF) & 1) {	/* Sony's software did the work of this half up to here */
 		c->sync_at = rd(0xf3c30038);
 		c->half = c->synced = 1;
 		c->next = plan_steps[1] - 1;
@@ -325,6 +333,8 @@ static int cycle_step(struct cycle *c, int send)
 	if (c->synced != 1 || c->next >= plan_steps[row] || us < s[c->next].us)
 		return NOTHING;
 	s += c->next++;
+	if (!c->half && !c->driven)	/* the sensor gives a picture only if it was driven in the half before too */
+		return NOTHING;
 	switch (s->what) {
 	case PHASE:
 		if (!phase_detect)
@@ -332,14 +342,14 @@ static int cycle_step(struct cycle *c, int send)
 		phase_start();
 		break;
 	case DRIVE:
-		wr(DRIVE_START, rd(DRIVE_START) | 1);
+		drive();
 		for (int i = 0; phase_detect && i < 3; i++)
 			wr(phase_outputs[i], rd(phase_outputs[i]) | 1);
 		break;
-	case PUSH:	/* the hardware sends the message 15.7 ms after the start */
-		if (!rd(MESSAGE_WAITS))
-			return NOTHING;
-		push_message();
+	case REDRIVE:
+		drive();
+		clear_message();
+		c->driven = 1;
 		break;
 	case ARM:
 		c->jammed += rd(START) & 1;
@@ -362,7 +372,7 @@ static int cycle_step(struct cycle *c, int send)
 		c->pictures++;
 		break;
 	case MESSAGE:
-		if (!send || rd(MESSAGE_WAITS))
+		if (!send)
 			return NOTHING;
 		SET(message_head);
 		for (unsigned int i = 0; i < sizeof(message); i++)

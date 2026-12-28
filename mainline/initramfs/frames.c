@@ -108,7 +108,7 @@ int main(int argc, char **argv)
 	}
 	if (c.armed)
 		disarm(&c);
-	printf("  pictures prepared %u, STARTED %u, syncs %u, armed %u, messages %u, asked %u, busy %u, late %u, jammed %u, messages sent by hand %u\n", c.pictures, ran, c.count[SYNC], c.count[ARM], c.count[MESSAGE], c.count[REQUEST], c.busy, c.late, c.jammed, c.count[PUSH]);
+	printf("  pictures prepared %u, STARTED %u, syncs %u, armed %u, messages %u, asked %u, busy %u, late %u, jammed %u, driven %u\n", c.pictures, ran, c.count[SYNC], c.count[ARM], c.count[MESSAGE], c.count[REQUEST], c.busy, c.late, c.jammed, c.count[DRIVE] + c.count[REDRIVE]);
 	printf("  events:");
 	for (int i = 0; i < EVENTS; i++)
 		if (events_seen[i])
