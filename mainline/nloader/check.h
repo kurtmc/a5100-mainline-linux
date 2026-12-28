@@ -1,8 +1,11 @@
 /*
  * Runs in the loader module just before the switch, to find out why pictures stop. Results go to CHECK_LOG, tools/live_takeover.py fetches them.
- * 1. Record the picture registers at full speed while Sony's software still runs, and return at a good moment to stop it: the chain and the start are ready for the next picture.
+ * 1. Record the picture registers at full speed while Sony's software runs.
+ * 10 and up. Swap tests: freeze Sony's software for a part of one picture, until the front end has taken it, and do on this processor what Sony's software would have done. Each test takes over a little more.
+ *    The first test that spoils its picture names the step that is wrong or missing. A spoiled picture jams the start for good, so it also ends the check.
+ * 8. Wait for a good moment to stop Sony's software: the chain and the start are ready for the next picture.
  * 2. All of Sony's software is stopped (the caller did that). Take over its picture and go on in its order. 3. Rest. 4. Start again from rest, chain first. 5. The same without the sensor message.
- * The includer has rd(), wr() and pet(). Time is the camera's 2 MHz counter.
+ * The includer has rd(), wr(), pet(), freeze(), thaw(), alone() and together(). Time is the camera's 2 MHz counter.
  */
 #include "../initramfs/picture.h"
 #include "shots.h"
@@ -10,26 +13,26 @@
 #define CHECK_LOG	0x90f08000u	/* between the loader's page table and the register samples */
 #define CHECK_SIZE	0x8000u
 #define CHECK_MAGIC	0x4b434843u
-#define CHECK_MAX	((CHECK_SIZE - 16) / 12)
+#define CHECK_MAX	((CHECK_SIZE - 32) / 12)
 #define TICKS_PER_MS	2000u
 
-enum { STAGE = 0xffffff00, EVENT = 0xffffff01, STEP = 0xffffff02, UNIT = 0xffffff03, READY = 0xffffff04 };	/* log keys that are not register addresses */
-struct check_log { unsigned int magic, count, lost, spare, entry[CHECK_MAX][3]; };	/* time, key, value */
+enum { STAGE = 0xffffff00, EVENT = 0xffffff01, STEP = 0xffffff02, UNIT = 0xffffff03, READY = 0xffffff04, FREEZE = 0xffffff05, RESULT = 0xffffff06, RESCUE = 0xffffff07 };	/* log keys that are not register addresses */
+struct check_log { unsigned int magic, count, lost, still_held, held[4], entry[CHECK_MAX][3]; };	/* held: how many freezes held 0 to 3 other processors. entry: time, key, value */
 
-/* All registers of shot_list, twice in each of the first two pictures of stage 1 and of stage 2. Sony's software and hardware are quiet at these times. */
+/* All registers of shot_list, twice in the picture of each swap test and in the first ones of stage 2. The hardware is quiet at these times, Sony's software is not. */
 #define SHOT_LOG	0x90fe0000u	/* behind the last register sample */
 #define SHOT_SIZE	0x8000u
 #define SHOT_MAGIC	0x544f4853u
-#define SHOTS		8
+#define SHOTS		18
 static const unsigned int shot_at[2] = { 4400, 7500 };	/* us after the start */
 struct shots { unsigned int magic, count, words, spare; struct { unsigned int stage, at, end, value[SHOT_WORDS]; } shot[SHOTS]; };
 _Static_assert(sizeof(struct shots) <= SHOT_SIZE, "too many shots");
 
-static void shoot(volatile struct shots *s, unsigned int stage, unsigned int most)
+static void shoot(volatile struct shots *s, unsigned int stage)
 {
 	unsigned int n = s->count, sync_at = rd(0xf3c30038), us = (ticks() - sync_at) / 2, k = 0;
 
-	if (n >= most || !(rd(HALF) & 1) || us - shot_at[n & 1] >= 200)	/* the late ones wait for the next picture, so that the order stays */
+	if (n >= SHOTS || !(rd(HALF) & 1) || us - shot_at[n & 1] >= 200)	/* the late ones wait for the next picture, so that the order stays */
 		return;
 	s->shot[n].stage = stage;
 	s->shot[n].at = us;
@@ -70,7 +73,7 @@ static void look(volatile struct check_log *log, int all)
 }
 
 /* Only records. With settle, it also waits for a moment when a chain and a start have both been ready for that many us. The round limit ends it if the counter stands still. */
-static void watch(volatile struct check_log *log, volatile struct shots *shots, unsigned int stage, unsigned int ms, unsigned int settle)
+static void watch(volatile struct check_log *log, unsigned int stage, unsigned int ms, unsigned int settle)
 {
 	unsigned int begin = ticks(), since = begin, us, ready = 1;	/* ready when it began: it is not known for how long */
 
@@ -78,10 +81,6 @@ static void watch(volatile struct check_log *log, volatile struct shots *shots, 
 	look(log, 1);
 	for (unsigned int round = 0; round < 400000; round++) {
 		look(log, 0);
-		if (settle)
-			shoot(shots, stage, SHOTS / 2);
-		else
-			pet();
 		if (!(rd(CAPTURE) == 1 && rd(OUTPUT) == 1 && rd(MESSAGE_WAITS) == 1 && rd(START) == 0 && rd(0xfc080108) & 0x10))
 			ready = 0;
 		else if (!ready++)
@@ -91,6 +90,155 @@ static void watch(volatile struct check_log *log, volatile struct shots *shots, 
 			break;
 	}
 	note(log, READY, settle && ready ? us : 0);
+}
+
+static void rest(volatile struct check_log *log)
+{
+	unsigned int begin = ticks();
+
+	note(log, STAGE, 3);
+	look(log, 1);
+	for (unsigned int round = 0; round < 400000 && ticks() - begin < 60 * TICKS_PER_MS; round++) {
+		look(log, 0);
+		pet();
+	}
+}
+
+/* Waits until the counter has passed t. False if it stands still. */
+static int until(unsigned int t)
+{
+	for (unsigned int round = 0; round < 1000000; round++)
+		if ((int)(ticks() - t) >= 0)
+			return 1;
+	return 0;
+}
+
+static int until_half(unsigned int half)
+{
+	unsigned int begin = ticks();
+
+	for (unsigned int round = 0; round < 400000 && ticks() - begin < 100 * TICKS_PER_MS; round++)
+		if ((rd(HALF) & 1) == half)
+			return 1;
+	return 0;
+}
+
+/* What this processor does in a swap test. Sony's software also finds the interrupts of that time when it goes on. */
+enum { WATCH = 0, ASK_AGAIN, COPY_AGAIN, FRONT_END, SYNC_TOO };
+static const struct swap { int us, what; } swaps[] = {	/* us after the start, or before it. The freeze begins up to 0.2 ms late. */
+	{ 4000, WATCH }, { 3400, WATCH },	/* Sony asked for the picture at 3.1 */
+	{ 3400, ASK_AGAIN },		/* take the request back and ask again */
+	{ 3400, COPY_AGAIN },		/* the same, and copy the settings again in between */
+	{ 2100, FRONT_END },		/* before Sony's disarm: disarm, copy and ask */
+	{ 300, FRONT_END },
+	{ -600, SYNC_TOO },		/* also the link bits and the timers */
+	{ -3300, SYNC_TOO },		/* Sony started the chain and loaded the message before */
+};
+#define SWAPS (sizeof(swaps) / sizeof(swaps[0]))
+
+static void ask(unsigned int bank)
+{
+	wr(FE_REQUEST, (rd(FE_REQUEST) & ~BANK_BITS) | bank << 4 | 1);
+}
+
+/* Sony's software is late after a freeze. If a start is armed and no chain waits for it, disarm it, or it jams for good. next: the time of the start. Keeps only this processor to itself, for 3.5 ms. */
+static void guard(volatile struct check_log *log, unsigned int next)
+{
+	unsigned int saved = 0;
+	struct cycle c;
+
+	until(next - 2 * 3500);
+	alone();
+	while ((int)(ticks() - next) < -2 * 30)
+		if ((int)(ticks() - next) > -2 * 800 && rd(0xfc080108) & 0x10 && !(rd(CAPTURE) == 1 && rd(OUTPUT) == 1)) {
+			disarm(&c);
+			if (!saved++)
+				note(log, RESCUE, rd(CAPTURE) | rd(OUTPUT) << 4);
+		}
+	together();
+}
+
+/* Returns 1 if the picture was taken, 0 if not, -1 if no picture was ready. */
+static int swap_test(volatile struct check_log *log, volatile struct shots *shots, unsigned int number)
+{
+	int us = swaps[number].us, what = swaps[number].what;
+
+	for (int tries = 0; tries < 12; tries++) {
+		unsigned int half = us >= 0, at, start, taken, ran, bank, end = what >= FRONT_END ? 12600 : 9300, step = 0, errors = 0;
+		struct cycle c;
+
+		if (!until_half(!half) || !until_half(half))
+			return -1;
+		at = rd(0xf3c30038) + 2 * (half ? us : 20000 + us);	/* the time of that sync */
+		start = at - 2 * us;
+		if (!until(at))
+			return -1;
+		if (ticks() - at > 2 * 200)	/* Sony's software took this processor in between */
+			continue;
+		ran = freeze();
+		log->held[ran & 3]++;
+		if (ran != 3 || (us < 3000 && rd(FE_REQUEST) & 1) || (half ? !(rd(START) >> 16 & 1) : !(rd(CAPTURE) == 1 && rd(OUTPUT) == 1 && rd(0xfc080108) & 0x10 && !(rd(START) & 1)))) {
+			thaw();
+			continue;
+		}
+		note(log, STAGE, 10 + number);
+		note(log, FREEZE, us);
+		look(log, 1);
+		taken = rd(FE_STATUS) >> 24;
+		bank = ~rd(FE_REQUEST) >> 4 & 1;
+		for (unsigned int i = 0; i < sizeof(c) / 4; i++)
+			((unsigned int *)&c)[i] = 0;
+		while ((int)(ticks() - start) < (int)(2 * end)) {
+			int now = (int)(ticks() - start) / 2;
+
+			look(log, 0);
+			if (rd(0xfc0a0020) && !errors++)
+				note(log, EVENT, 10);
+			if (what == SYNC_TOO && step == 0 && now >= 30) {
+				sync_work(1, rd(0xf3c30038));
+				note(log, STEP, SYNC);
+				step = 1;
+			}
+			if (what == SYNC_TOO && step == 0)
+				continue;
+			if (what >= FRONT_END && step <= 1 && now >= 2400) {
+				disarm(&c);
+				note(log, STEP, DISARM);
+				step = 2;
+			} else if (what >= FRONT_END && step == 2 && now >= 2450) {
+				if (bank_ready(bank))
+					bank_load(bank);
+				note(log, STEP, LOAD);
+				step = 3;
+			} else if (what >= FRONT_END && step == 3 && now >= 3000) {
+				ask(bank);
+				note(log, STEP, REQUEST);
+				step = 4;
+			} else if ((what == ASK_AGAIN || what == COPY_AGAIN) && step == 0) {
+				bank ^= 1;	/* the one that Sony asked for */
+				wr(FE_REQUEST, rd(FE_REQUEST) & ~1u);
+				if (what == COPY_AGAIN && bank_ready(bank)) {
+					bank_load(bank);
+					note(log, STEP, LOAD);
+				}
+				ask(bank);
+				note(log, STEP, REQUEST);
+				step = 4;
+			}
+			if (now > 4000)
+				shoot(shots, 10 + number);
+		}
+		taken = ((rd(FE_STATUS) >> 24) - taken) & 0xff;
+		thaw();
+		note(log, RESULT, errors << 16 | taken);
+		for (int i = 1; i <= 3; i++)	/* until it has caught up */
+			guard(log, start + 2 * 40000 * i);
+		look(log, 0);
+		return taken == 1 && !errors;
+	}
+	note(log, STAGE, 10 + number);
+	note(log, RESULT, 0xffffffff);
+	return -1;
 }
 
 static void loop(volatile struct check_log *log, volatile struct shots *shots, unsigned int stage, unsigned int ms, int send, int sony_order)
@@ -112,27 +260,39 @@ static void loop(volatile struct check_log *log, volatile struct shots *shots, u
 			note(log, STEP, n);
 		if ((v = unit_interrupts(&c)))
 			note(log, UNIT, v);
-		shoot(shots, stage, SHOTS);
+		shoot(shots, stage);
 	}
 	if (c.armed)
 		disarm(&c);
 }
 
-static void check_sony(volatile struct check_log *log, volatile struct shots *shots)
+/* Returns whether pictures still run. */
+static int check_sony(volatile struct check_log *log, volatile struct shots *shots)
 {
-	log->count = log->lost = 0;
+	int good = 1;
+
+	log->count = log->lost = log->still_held = 0;
+	for (int i = 0; i < 4; i++)
+		log->held[i] = 0;
 	log->magic = CHECK_MAGIC;
 	shots->count = 0;
 	shots->words = SHOT_WORDS;
 	shots->magic = SHOT_MAGIC;
-	watch(log, shots, 1, 160, 200);
+	watch(log, 1, 80, 0);
+	for (unsigned int i = 0; i < SWAPS && good == 1; i++)
+		good = swap_test(log, shots, i);
+	if (good)
+		watch(log, 8, 80, 200);
+	return !!good;
 }
 
-static void check_stopped(volatile struct check_log *log, volatile struct shots *shots)
+static void check_stopped(volatile struct check_log *log, volatile struct shots *shots, int good)
 {
-	loop(log, shots, 2, 400, 1, 1);
-	watch(log, shots, 3, 60, 0);
-	loop(log, shots, 4, 300, 1, 0);
-	loop(log, shots, 5, 200, 0, 0);
+	if (good) {
+		loop(log, shots, 2, 200, 1, 1);
+		rest(log);
+		loop(log, shots, 4, 160, 1, 0);
+		loop(log, shots, 5, 120, 0, 0);
+	}
 	note(log, STAGE, 6);
 }

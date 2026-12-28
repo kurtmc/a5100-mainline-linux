@@ -168,6 +168,18 @@ static unsigned int ticks(void) { return rd(0xf3c300e0); }	/* 2 MHz */
 
 static const unsigned int link_at[3][2] = { { 0xf3120038, 0x101 }, { 0xf3000038, 0x101 }, { 0xf3100038, 0x100 } };
 
+/* What Sony's interrupts 35 and 83 do at a sync. */
+static void sync_work(unsigned int half, unsigned int sync_at)
+{
+	unsigned int v = rd(0xf3120048);
+
+	if (v)
+		wr(0xf3120048, v);
+	for (int i = 0; i < 3; i++)	/* 181b70 */
+		wr(link_at[i][0], link_at[i][1] | half << 16);
+	set_timers(sync_at);
+}
+
 static void disarm(struct cycle *c)
 {
 	wr(0xfc080108, rd(0xfc080108) & ~0x10u);
@@ -217,7 +229,7 @@ static void load(const unsigned int (*list)[2], unsigned int n, unsigned int oth
 /* Call this all the time. Does what is due and returns that step, or NOTHING. */
 static int cycle_step(struct cycle *c, int send)
 {
-	unsigned int us, v;
+	unsigned int us;
 	unsigned int row = c->half ? 1 : c->sony_order ? 2 : 0;
 	const struct step *s = plan[row];
 
@@ -233,12 +245,8 @@ static int cycle_step(struct cycle *c, int send)
 		c->late += c->next < plan_steps[row] && c->count[SYNC];
 		c->synced = 1;
 		c->next = 0;
-		if ((v = rd(0xf3120048)))
-			wr(0xf3120048, v);
 		c->half = rd(HALF) & 1;
-		for (int i = 0; i < 3; i++)	/* interrupt 35, 181b70 */
-			wr(link_at[i][0], link_at[i][1] | c->half << 16);
-		set_timers(c->sync_at);
+		sync_work(c->half, c->sync_at);
 		c->count[SYNC]++;
 		return SYNC;
 	}
