@@ -92,10 +92,11 @@ def colour(cam):
     run = lambda c, t=30: cam.run(c, t)[1].decode(errors='replace').strip(); cam.push(open('build/colour', 'rb').read(), '/tmp/colour'); run('chmod 755 /tmp/colour'); works = None
     def make(name, at, options=''):
         nonlocal works
-        for unit in [works] if works else ['b', 'a', 'b o', 'a o']:  # Sony's live view uses one of the two scalers, and which one was not the same in two recordings
+        if works == 'none': return  # the first picture failed with every choice
+        for unit in [works] if works else ['a 1 k w', 'b 1 w', 'a 1 w']:  # k: first as Sony's software left it
             out = run('/tmp/colour %x %s %s; echo "exit $?"' % (at, unit, options), 20); say('colour picture', name, 'scaler', unit + '\n' + out)
             if 'exit 0' in out: works = unit; break
-        else: return
+        else: works = works or 'none'; return
         run('/tmp/grab %x %x /tmp/x' % (PICTURES['live-a'], FRAME)); d = cam.pull('/tmp/x'); open('%s/linux-%s.uyvy' % (OUT, name), 'wb').write(d); png(d, '%s/linux-%s.png' % (OUT, name)); return d
     for n in ('raw-b', 'raw-a'): make(n, BUFFERS[n][0])  # first, because the next ones replace the raw pictures
     for i, f in enumerate([f for f in DEVELOP if os.path.exists(f)], 1):
