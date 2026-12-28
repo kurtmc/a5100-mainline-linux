@@ -66,6 +66,48 @@ static void pet(void)
 	*reg(0xf2402004) = 0x10;
 }
 
+/* Hold the other three processors and keep this one, for a few ms, then let Sony's software go on. */
+static volatile u32 held, let_go;
+
+static void count_held(u32 by)
+{
+	u32 v, failed;
+
+	do {
+		asm volatile("ldrex %0, [%2]\n add %0, %0, %3\n strex %1, %0, [%2]" : "=&r"(v), "=&r"(failed) : "r"(&held), "r"(by) : "memory", "cc");
+	} while (failed);
+	asm volatile("dmb" : : : "memory");
+}
+
+static void hold(void *unused)	/* in an interrupt, so nothing else runs here */
+{
+	count_held(1);
+	while (!let_go)
+		asm volatile("" : : : "memory");
+	count_held(-1u);
+}
+
+/* Returns how many processors it holds. */
+static u32 freeze(void)
+{
+	let_go = 0;
+	asm volatile("dsb" : : : "memory");
+	smp_call_function(hold, 0, 0);
+	asm volatile("cpsid i" : : : "memory");
+	for (u32 round = 0; held < 3 && round < 100000; round++)
+		asm volatile("" : : : "memory");
+	return held;
+}
+
+static void thaw(void)
+{
+	let_go = 1;
+	asm volatile("dsb" : : : "memory");
+	for (u32 round = 0; held && round < 2000000; round++)
+		asm volatile("" : : : "memory");
+	asm volatile("cpsie i" : : : "memory");
+}
+
 #include "check.h"
 static volatile struct check_log *check_log;
 
@@ -117,7 +159,7 @@ static void go(void *unused)
 
 int init_module(void)
 {
-	u32 size = PAYLOAD_SIZE;
+	u32 size = PAYLOAD_SIZE, good;
 	volatile u8 *area = __arm_ioremap(AREA, 0x8000, MT_DEVICE);
 	volatile u8 *img = __arm_ioremap(IMAGE, size, MT_DEVICE);
 	u32 ttbr = cp_read(c2, 0, c0, 0);
@@ -165,7 +207,16 @@ int init_module(void)
 	if (!(check_log = __arm_ioremap(CHECK_LOG, CHECK_SIZE, MT_DEVICE)))
 		return -ENOMEM;
 	printk("a5100-nload: starting the mainline kernel\n");
-	check_sony(check_log);	/* returns at the moment to stop Sony's software, so nothing slow may follow */
+	good = check_sony(check_log);	/* returns at the moment to stop Sony's software, so nothing slow may follow */
+#ifdef REHEARSAL
+	for (u32 i = 0; i < 24; i++) {	/* there is no picture cycle in the emulator, so try the freeze by itself */
+		check_log->held[freeze() & 3]++;
+		for (volatile u32 k = 0; k < 1000000; k++)
+			;
+		thaw();
+	}
+	check_log->still_held = held;
+#endif
 #ifdef REHEARSAL	/* the emulated kernel does not start the watchdog that is on after a normal start (cxd90014_wdt_start in Sony's wdt.c) */
 	*reg(0xf2402000) = 0x80000012;
 	*reg(0xf2402008) = 500500;
@@ -174,7 +225,7 @@ int init_module(void)
 	smp_call_function(go, 0, 0);
 	asm volatile("cpsid if" : : : "memory");
 	watchdog_count = *reg(0xf8000620);
-	check_stopped(check_log);
+	check_stopped(check_log, good);
 	checked = 1;
 	asm volatile("dsb" : : : "memory");
 	go(0);
