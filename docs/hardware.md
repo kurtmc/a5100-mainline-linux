@@ -45,6 +45,7 @@ Centre, playback, wheel and flash buttons go through the power chip (traced, not
 - 0xf3440040/48/50/58 set bits and 0xf3440044/4c/54/5c clear them. Reading gives the current state, so writing back what you read switches things off. Doing that to 0xf344004c turned the panel solid white.
 - 0xf3440414 bit 0 selects 32 bits a pixel. 0xf3445538 holds the layer switches.
 - The reader at 0xf3441380 looks the same but belongs to the other output.
+- **The reader at 0xf3441200 is the camera picture under the menus.** It reads the packed 1024x684 picture that the raw engine makes (step 1 below), not the 640x360 one, and the display scales it. Like the other reader it needs its address (0xf3441220, a full address) and a 3 for every frame. The upper layer must be transparent there, all bits 0. `mainline/initramfs/view.c` does this: live view under mainline, 251 of 251 pictures in 10 seconds with 500 screen frames (measured 28 December 2026 19:01, seen with a webcam).
 
 ## Power chip ("Darwin")
 
