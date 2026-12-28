@@ -15,7 +15,7 @@
 enum { STAGE = 0xffffff00, EVENT = 0xffffff01, STEP = 0xffffff02, UNIT = 0xffffff03, READY = 0xffffff04 };	/* log keys that are not register addresses */
 struct check_log { unsigned int magic, count, lost, spare, entry[CHECK_MAX][3]; };	/* time, key, value */
 
-static const unsigned int seen[] = { 0xfc080104, 0xfc080108, 0xfc0a2210, 0xfc0a2218, 0xfc02a00c, 0xfc088300, 0xfc0100f0, 0xfc0100f8, 0xfc0100fc, 0xfc01ff00, 0xf3120038, 0xf3c30004, 0xf3c30030, 0xf3402028, 0xf3000410, 0xf3020610, 0xf3000048, 0xf3120048 };
+static const unsigned int seen[] = { 0xfc080104, 0xfc080108, 0xfc0a2210, 0xfc0a2218, 0xfc02a00c, 0xfc088300, 0xfc0100f0, 0xfc0100f8, 0xfc0100fc, 0xfc01ff00, 0xf3120038, 0xf3c30004, 0xf3c30030, 0xf3402028, 0xf3000410, 0xf3020610, 0xf3000048, 0xf3120048, 0xf3881000, 0xf38812a0 };
 #define SEEN (sizeof(seen) / sizeof(seen[0]))
 static unsigned int before[SEEN];
 
@@ -83,7 +83,7 @@ static void loop(volatile struct check_log *log, unsigned int stage, unsigned in
 			note(log, EVENT, n);
 		if ((n = cycle_step(&c, send)) != NOTHING)
 			note(log, STEP, n);
-		if ((v = unit_interrupts()))
+		if ((v = unit_interrupts(&c)))
 			note(log, UNIT, v);
 	}
 	if (c.armed)

@@ -103,7 +103,10 @@ From Sony's code:
 What was missing, from Sony's code run offline on the memory of a camera in live view. Not yet proven on the camera: the one run with the full cycle (28 December 2026, 13:44) began with a jammed start, so it says nothing about the cycle.
 
 - The capture units must be set up and started again for every picture. The live view task (0x9738) does it: about 550 register writes for the setup and 350 for the start, the last of them being the start bits 0xf3000c10 to 0xf3000410, 0xf3120410 and 0xf3120310. `tools/live_chain.py header` writes them to `mainline/initramfs/chain.h`.
-- They are the same for every picture, apart from two buffer addresses inside the chip (0xf30022a0 and 0xf30024a0) that swap. The registers match samples taken under Sony's live view.
+- A second engine at 0xf3880000 takes the picture from the capture chain and writes it to memory. A job of the live view task (0x2d8fb4) sets it up and starts it for every picture with 183 register writes. 0xf38812a0 is the buffer, 0x14a28800 or 0x14cd9000, counted from 0x80000000. Interrupt 40 says that it is done: write 0xf0 to 0xf3881000, then set bit 0 of 0xf3880034.
+- The colour picture is made later by 16 more passes of the same engine, from DMA lists at 0x96190180 and 0x96199980. Each list entry is source, register, next entry and control word. **These passes also write to 0x8ec34000 and 0x8ee9c000, which is memory that mainline uses.**
+- 0xf3002400 reads 0x803 from the setup until the picture starts and 0x802 otherwise (measured).
+- The register writes are the same for every picture, apart from the buffer in memory and two buffer addresses inside the chip (0xf30022a0 and 0xf30024a0) that swap. The registers match samples taken under Sony's live view.
 - A picture lasts two syncs of 20 ms. 0xf3402028 bit 0 tells which half it is. The start waits for the beginning of half 1. The units must be started in half 0, with bit 16 set in 0xf3120038 and 0xf3000038.
 
 The cycle, in ms after the start fires:
@@ -116,7 +119,7 @@ The cycle, in ms after the start fires:
 | 12.3 | event 8, picture done |
 | 20 | half 0 begins |
 | 21.8 | arm the table |
-| 22.5 | set up the capture units |
+| 22.5 | set up the capture units, set up and start the engine that writes to memory |
 | 36 | start the capture units, then send the sensor message |
 | 40 | next picture |
 

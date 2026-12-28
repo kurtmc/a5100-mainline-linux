@@ -14,7 +14,7 @@ PICTURES = {'live-a': 0x93022000, 'live-b': 0x930ed800}; FRAME = 640 * 360 * 2  
 WATCH = [a + 0x28000 for a in PICTURES.values()] + [0x930c4000, 0x9318f800, 0x94a78000, 0x94d28000, 0x9336d000, 0x96578000]
 def build():
     """Always build what goes to the camera: run 6 lost a test because the module was older than its source."""
-    subprocess.run(['gcc', '-Wall', '-Wno-parentheses', '-o', 'build/check_test', 'mainline/nloader/check_test.c'], check=True)
+    subprocess.run(["gcc", "-O2", "-Wall", "-Wno-parentheses", "-o", "build/check_test", 'mainline/nloader/check_test.c'], check=True)
     with open('build/check_test.bin', 'wb') as f: subprocess.run(['build/check_test'], check=True, stdout=f)
     for script in ('tools/build_helpers.sh', 'tools/build_nloader.sh'): subprocess.run(['bash', script], check=True, stdout=subprocess.DEVNULL)
     say('helpers and loader module built from the current sources')
@@ -67,7 +67,7 @@ def collect(port=None):
     if off: return say('hardware sample skipped: look at the clocks first')  # reading a block without its clock can stop the camera
     for n, s in got.items():
         if s: snap(n + '-mainline', s[0], 120, 2)
-TESTS = ['frames 2000 m', 'frames 2000 m', 'frames 2000', 'frames 2000 mo', 'frames 2000 dms', 'build/live/play/b-mode', 'frames 2000 dm']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
+TESTS = ['frames 2000 m', 'frames 2000 m', 'frames 2000', 'frames 2000 mo', 'frames 2000 mn', 'frames 2000 dms', 'build/live/play/b-mode', 'frames 2000 dm']  # a file from tools/live_scripts.py, or the helper mainline/initramfs/frames.c with its options
 BUFFERS = {'raw-a': (0x94a28800, 0x2b0800), 'raw-b': (0x94cd9000, 0x2b0800), 'live-a': (PICTURES['live-a'], FRAME), 'live-b': (PICTURES['live-b'], FRAME)}
 def tests(port=None, scripts=TESTS, back=True):
     """Run the prepared scripts one after another and look for new pictures after each. Then restart into Sony's software, so the battery is not left running."""

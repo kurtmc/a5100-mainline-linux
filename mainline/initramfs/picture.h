@@ -2,7 +2,7 @@
  * What Sony's camera software does for each live view picture, driven by polling. Shared by frames.c and the check in the loader module. The includer has rd() and wr().
  *
  * The sensor link gives a sync every 20 ms, a picture is two of them long. Bit 0 of HALF tells which half it is. Times in ms after the sync, as recorded in Sony's live view (build/live/take6):
- *   half 0:  0.03 link bits, 1.8 arm the start, 2.5 set up the capture chain, 16 start the chain and load the sensor message
+ *   half 0:  0.03 link bits, 1.8 arm the start, 2.5 set up the capture chain and start the engine that writes the picture to memory, 16 start the chain and load the sensor message
  *   half 1:  (the start fires by itself) 0.03 link bits, 2.4 disarm, 3.0 ask the front end for the picture
  * The start only runs if the chain waits for it. A start that fires without a chain jams the start for good: START reads 1 until the camera restarts (measured in take6 and take9).
  * So the start is armed after the chain was started, unless Sony's order is asked for, and a start that somebody else left armed without a chain is disarmed. Every write was traced in Sony's code with tools/live_call.py and tools/live_chain.py.
@@ -16,6 +16,7 @@
 #define START		0xfc0a2210	/* bit 0: a start waits, bit 16: the picture runs */
 #define CAPTURE		0xf3000410	/* first and last unit of the chain. Bit 0: waits for a start, bit 16: takes a picture */
 #define OUTPUT		0xf3020610
+#define SETUP_DONE	0xf3002400	/* bit 0: the chain and the writer are set up for a picture that did not come yet */
 #define MESSAGE_WAITS	0xfc088300	/* the sensor message is loaded and not sent yet */
 #define SET(list) for (unsigned int i = 0; i < sizeof(list) / sizeof(list[0]); i++) wr(list[i][0], list[i][1])
 
@@ -50,7 +51,8 @@ static int front_end_event(void)
 }
 
 /* The interrupts of the capture chain, with the writes that Sony's handlers make for each bit. */
-#define UNITS		10
+#define UNITS		11
+#define WRITER_DONE	10
 static const struct unit { unsigned int status, bit, writes, write[6][2]; } units[UNITS] = {
 	{ 0xf3000048, 0x4000000, 6, { { 0xf3000048, 0x4000000 }, { 0xf3000010, 4 }, { 0xf3000014, 4 }, { 0xf3000010, 8 }, { 0xf3000024, 0x98f }, { 0xf3000014, 8 } } },		/* 36 */
 	{ 0xf3000048, 0x8000000, 6, { { 0xf3000048, 0x8000000 }, { 0xf3000010, 8 }, { 0xf3002000, 0x10 }, { 0xf3002000, 0x10000 }, { 0xf3002000, 0x100000 }, { 0xf3000014, 8 } } },
@@ -60,10 +62,19 @@ static const struct unit { unsigned int status, bit, writes, write[6][2]; } unit
 	{ 0xf3030104, 1, 1, { { 0xf3030104, 1 } } }, { 0xf3030104, 2, 1, { { 0xf3030104, 2 } } },										/* 67 */
 	{ 0xf3030144, 1, 1, { { 0xf3030144, 1 } } }, { 0xf3030144, 2, 2, { { 0xf3030144, 2 }, { 0xf30313f4, 0 } } },								/* 68 */
 	{ 0xf3040004, 2, 1, { { 0xf3040004, 2 } } },																/* 73 */
+	[WRITER_DONE] = { 0xf3881000, 0xf0, 2, { { 0xf3881000, 0xf0 }, { 0xf3880034, 1 } } },											/* 40 */
 };
 
+enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, STEPS, NOTHING = -1 };
+static const struct step { unsigned int us; int what; } plan[3][4] = {
+	{ { 2500, SETUP }, { 15500, GO }, { 15600, ARM }, { 15700, MESSAGE } },
+	{ { 2400, DISARM }, { 3000, REQUEST } },
+	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
+};
+struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer; };
+
 /* Returns the units whose interrupt was acknowledged, one bit each. */
-static unsigned int unit_interrupts(void)
+static unsigned int unit_interrupts(struct cycle *c)
 {
 	static unsigned int second;	/* Sony sets the line of the next interrupt 36 in turn, 98f was next at the switch */
 	unsigned int done = 0;
@@ -75,16 +86,10 @@ static unsigned int unit_interrupts(void)
 		for (unsigned int k = 0; k < units[i].writes; k++)
 			wr(units[i].write[k][0], units[i].write[k][0] == 0xf3000024 && second++ & 1 ? 0x3298f : units[i].write[k][1]);
 	}
+	if (done >> WRITER_DONE & 1)
+		c->writing = 0;
 	return done;
 }
-
-enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, STEPS, NOTHING = -1 };
-static const struct step { unsigned int us; int what; } plan[3][4] = {
-	{ { 2500, SETUP }, { 15500, GO }, { 15600, ARM }, { 15700, MESSAGE } },
-	{ { 2400, DISARM }, { 3000, REQUEST } },
-	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
-};
-struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order; };
 
 static unsigned int ticks(void) { return rd(0xf3c300e0); }	/* 2 MHz */
 
@@ -105,6 +110,7 @@ static void cycle_begin(struct cycle *c)
 	c->bank = (rd(FE_REQUEST) >> 4 & 1) ^ !(rd(FE_REQUEST) & 1);	/* a request that still waits is repeated, otherwise it is the other bank's turn */
 	c->armed = rd(0xfc080108) >> 4 & 1;	/* taken over from Sony's software */
 	c->pictures = rd(CAPTURE) & rd(OUTPUT) & 1;
+	c->writing = rd(SETUP_DONE) & 1;
 	if (c->armed && !c->pictures)
 		disarm(c);
 	wr(0xf3c30008, 0x40);	/* an old sync */
@@ -114,6 +120,19 @@ static void cycle_begin(struct cycle *c)
 static int cycle_rests(const struct cycle *c)
 {
 	return c->synced == 1 && c->half && !c->armed && (ticks() - c->sync_at) / 2 >= 17000;
+}
+
+/* The front end's bank also alternates, and it is known after a restart of this loop, so it selects the buffers. */
+static void load(const unsigned int (*list)[2], unsigned int n, unsigned int other)
+{
+	for (unsigned int i = 0; i < n; i++) {
+		unsigned int v = list[i][1];
+
+		for (unsigned int k = 0; other && k < sizeof(chain_swap) / 8; k++)
+			if (list[i][0] == chain_swap[k][0])
+				v ^= chain_swap[k][1];
+		wr(list[i][0], v);
+	}
 }
 
 /* Call this all the time. Does what is due and returns that step, or NOTHING. */
@@ -152,14 +171,10 @@ static int cycle_step(struct cycle *c, int send)
 		c->armed = 1;
 		break;
 	case SETUP:
-		for (unsigned int i = 0; i < sizeof(chain_setup) / 8; i++) {
-			unsigned int a = chain_setup[i][0];
-
-			v = chain_setup[i][1];
-			for (unsigned int k = 0; c->bank && k < 2; k++)	/* the bank also alternates, and it is known after a restart of this loop */
-				if (a == chain_swap[k])
-					v ^= 0xc01c6080 ^ 0xc0184200;
-			wr(a, v);
+		load(chain_setup, sizeof(chain_setup) / 8, c->bank);
+		if (!c->writing && !c->no_writer) {	/* an engine that still waits for the last picture takes the next one */
+			load(chain_writer, sizeof(chain_writer) / 8, c->bank);
+			c->writing = 1;
 		}
 		break;
 	case GO:

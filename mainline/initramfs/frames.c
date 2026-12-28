@@ -1,12 +1,12 @@
 /*
- * frames MS [d][m][s][o]: do the work that Sony's camera software does for every live view picture (picture.h), after a switch to mainline during live view, and report what the hardware did.
+ * frames MS [d][m][s][o][n]: do the work that Sony's camera software does for every live view picture (picture.h), after a switch to mainline during live view, and report what the hardware did.
  *
- * d: load the front end's bank first, from the copy commands that Sony left in memory (3a1b68). m: load the sensor message for each picture. s: start the front end first (5c0904). o: Sony's order, which arms the start before the chain runs.
+ * d: load the front end's bank first, from the copy commands that Sony left in memory (3a1b68). m: load the sensor message for each picture. s: start the front end first (5c0904). o: Sony's order, which arms the start before the chain runs. n: leave out the engine that writes to memory.
  * Every write here was traced in Sony's code. It stops if the live view clocks are not on.
  */
 static const unsigned int chain[2] = { 0x9391b100, 0x9391b1e0 };	/* Sony's copy commands for bank 0 and 1: size - 1, from, to, .., next | 1 */
 static const unsigned int watched[] = { 0xfc0a2210, 0xfc080104, 0xfc088300, 0xfc0100f0, 0xfc0100f8, 0xfc0100fc, 0xf3000040, 0xf3000044, 0xf3000410, 0xf3002400, 0xf3002404, 0xf3020284, 0xf3020610, 0xf3020c00,
-	0xf3030120, 0xf3030164, 0xf3040008, 0xf3120038, 0xf3120048, 0xf3402028, 0xfc0a2218 };
+	0xf3030120, 0xf3030164, 0xf3040008, 0xf3120038, 0xf3120048, 0xf3402028, 0xfc0a2218, 0xf3881000, 0xf38812a0 };
 #define WATCHED (sizeof(watched) / sizeof(watched[0]))
 
 #ifdef SIMULATE
@@ -99,6 +99,7 @@ int main(int argc, char **argv)
 	}
 	cycle_begin(&c);
 	c.sony_order = !!strchr(flags, 'o');
+	c.no_writer = !!strchr(flags, 'n');
 	begin = now_us();
 	while (now_us() - begin < ms * 1000 || !cycle_rests(&c)) {
 		int n = front_end_event(), step = cycle_step(&c, !!strchr(flags, 'm'));
@@ -107,7 +108,7 @@ int main(int argc, char **argv)
 			printf("  %6u us event %d, status %08x, frame %08x\n", now_us() - begin, n, rd(FE_STATUS), rd(0xfc0100f0));
 		if (step == SETUP && strchr(flags, 'd'))
 			load_bank(c.bank, 0);
-		v = unit_interrupts();
+		v = unit_interrupts(&c);
 		for (int i = 0; i < UNITS; i++)
 			acks[i] += v >> i & 1;
 		for (unsigned int i = 0; i < WATCHED; i++)
