@@ -4,6 +4,7 @@
  * Memory is a file (MEM) with Sony's lists in it. A write that Sony's software does not make ends the test, and so does work at a time when the real units would clash.
  * PRESS=MS,MS: the shutter button is pressed at these times, for 300 ms each. HELD: it is pressed from the start. NOFIX, NOCOLOUR: these units never finish.
  * LIGHT=US: the small colour picture is as bright as the one in the memory when the sensor gets this much light, and changes with its square root. Without it the light changes nothing.
+ * WHITE=RED,BLUE: the scene is as grey as in the memory with these gains, and has more red or blue with higher ones.
  * A full-size photo is only its order here: the three lists in turn, at a time when live view rests, and live view may touch nothing before the last one. The developed picture is in the memory from the start. NOPHOTO: the capture fails.
  */
 #include <errno.h>
@@ -69,6 +70,16 @@ static void expose(void)
 		memcpy(was, now, sizeof(was));
 	}
 	while (percent * percent / 100 * atoi(getenv("LIGHT")) / 100 < sensor_light_us) percent++;
+	if (getenv("WHITE")) {
+		int red = atoi(getenv("WHITE")), blue = atoi(strchr(getenv("WHITE"), ',') + 1), r = *reg(0xf3014200) & 0xffff, b = *reg(0xf3014204) >> 16;
+
+		for (unsigned int i = 0; r && i < sizeof(was); i += 4) {
+			int y = was[i + 1], u = was[i] + (b - blue) * y / blue / 4, v = was[i + 2] + (r - red) * y / red / 3;
+
+			now[i] = u < 0 ? 0 : u > 255 ? 255 : u;
+			now[i + 2] = v < 0 ? 0 : v > 255 ? 255 : v;
+		}
+	}
 	for (unsigned int i = 1; i < sizeof(was); i += 2) now[i] = was[i] * percent > 25500 ? 255 : was[i] * percent / 100;
 }
 

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "chain.h"
+#include "white.h"
 static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done, phase_runs, odd, waited, sensor_light_us;
 static const unsigned int phase_regs[5] = { 0xfc0a2710, 0xfc0a2610, 0xfc0a2310, 0xfc098280, 0xfc099110 };
 static unsigned int *reg(unsigned int a) { for (unsigned int n = 0, i = (a >> 2) * 2654435761u >> 19; n < 8192; n++, i = (i + 1) % 8192) { if (reg_a[i] == a) return &reg_v[i]; if (!reg_a[i]) { reg_a[i] = a; return &reg_v[i]; } } abort(); }
@@ -189,5 +190,14 @@ static void wr(unsigned int a, unsigned int v)
 		*reg(a) = v; }
 	else if (in(chain_go, sizeof(chain_go) / 8, a, v)) { if (half || *reg(0xf3120038) != 0x10101) FAIL("chain started without the link bits"); *reg(a) = v; }
 	else if (job_write(a, v)) { *reg(a) = v; if (a == 0xf3020b88) jobs_done = 1; }
+	else if (white_value(a, (struct white){ 1, 1 }) && !(a & PHOTO_UNIT)) {
+		static struct white now;
+		static unsigned int count;
+
+		if (half || since < 12000 || since > 15500) FAIL("white balance changed while a picture is made");
+		if (a == white_at[0]) { now.red = v; if (count % 10) FAIL("only %u registers of the white balance", count % 10); }
+		if (a == white_at[1]) now.blue = v;
+		if (!white_sane((struct white){ now.red, now.blue ? now.blue : 479 }) || v != white_value(a, now)) FAIL("white balance %08x = %x", a, v);
+		count++; *reg(a) = v; }
 	else FAIL("write %08x = %08x", a, v);
 }

@@ -3,7 +3,7 @@
 Linux 7.4 running on a Sony a5100 (ILCE-5100) camera, with its own drivers for the screen, buttons, Wi-Fi and USB.
 It loads into the camera's memory over USB from a normal power-on. The camera's flash is not reflashed, and taking the battery out brings Sony's software back.
 
-This is a hardware port in progress, not a replacement for Sony's software. **It shows live view, takes full-size photos (6000x4000) with automatic exposure, saves them on the memory card, and goes on with live view.** There is no focus, no white balance and no mechanical shutter yet, and the shortest time is 1/72 s, so photos in daylight come out too bright.
+This is a hardware port in progress, not a replacement for Sony's software. **It shows live view, takes full-size photos (6000x4000) with automatic exposure and white balance, saves them on the memory card, and goes on with live view.** There is no focus and no mechanical shutter yet, and the shortest time is 1/72 s, so photos in daylight come out too bright.
 
 ## What works
 

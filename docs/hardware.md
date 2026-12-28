@@ -243,6 +243,12 @@ Measured on the camera on 29 December 2026.
   - Sony switches the curtain off (0xfc0a1b80 = 0) before the picture frame. Without that it goes on into the picture frame, ahead of the readout.
 - **The table at 0xfc0a1b90 holds the clocks per line minus one**, like 0xfc0a1120. With 864 instead of 863 the curtain is one clock a line slower than the readout. Its pulses then move through the readout of a line, and the photo has a thin bright and a thin dark line 229 lines apart, again every 864 lines, about 1% of full brightness at ISO 375.
 
+### White balance
+
+- Red and blue are multiplied, green is not. 256 is 1. Sony writes the gains into its own photos (tags 0x2010 and 0x9408 of the maker note, with a simple substitution cipher), and the same numbers stand in the register writes of that moment.
+- Live view has them in unit 0xf3010000, a photo in 0xf3110000, at the same offsets: red at 0x1900 and 0x4900, blue at 0x1908 and 0x4908, red with green above it at 0x4200, green with blue above it at 0x4204. 0x4000 divided by the gain is at 0x1400 and 0x4400 for red, 0x140c and 0x440c for blue.
+- `mainline/initramfs/white.h` changes all ten between two pictures. Live view makes the nearly grey parts of its small picture grey, and a photo gets the same gains. In a room with lamps and a window it chose 617 and 538, Sony had 664 and 479 there (29 December 2026).
+
 ### Back to live view
 
 - The capture resets the correction half of the raw engine (unit 2 of 0xf3880000, all its registers read 0). `back.ops` switches it on again: 0xf3880004 = 0x202, 0xf3880008 = 0x77f00 and its memory ports.

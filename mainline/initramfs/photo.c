@@ -1,7 +1,7 @@
 /*
  * photo DIR SECONDS [EVERY [LISTS]]: a small camera. Shows live view, and when the shutter button is pressed all the way it takes a photo and saves it as DIR/LNX_0001.JPG, or the next free number. It never replaces a file.
  * With LISTS, a directory with the files of tools/still_replay.py, the photo is 6000x4000 (still.h). Without, it is what the screen shows, 640x360 (convert.h).
- * Exposure is automatic (light.h). EVERY takes a photo every so many seconds without the button, for tests, 0 does not. Ends after SECONDS.
+ * Exposure and white balance are automatic (light.h, white.h). EVERY takes a photo every so many seconds without the button, for tests, 0 does not. Ends after SECONDS.
  *
  * A second process makes the file. The screen keeps a small picture as long as that takes, live view goes on after a full-size photo. A press during the 0.4 s that such a photo takes does not count, one while its file is being saved does.
  */
@@ -181,8 +181,11 @@ int main(int argc, char **argv)
 		light = full ? photo_light(&lists.capture, l.meter.wanted ? l.meter.wanted : l.meter.light) : light_split(l.meter.light, 14, STEADY, LIVE_MOST);
 		exif_make(&details, time(0), light.time, light.gain * 100 / GAIN_1);
 		if (full) {
+			photo_white(&lists.capture, l.meter.white);
+			photo_white(&lists.develop, l.meter.white);
+			photo_white(&lists.back, l.meter.white);
 			status = photo_take(&l, &lists);
-			printf("photo taken in %u ms, %d: %u us of light, ISO %u\n", (now_us() - last) / 1000, status, light.time, light.gain * 100 / GAIN_1);
+			printf("photo taken in %u ms, %d: %u us of light, ISO %u, white balance %u %u\n", (now_us() - last) / 1000, status, light.time, light.gain * 100 / GAIN_1, l.meter.white.red, l.meter.white.blue);
 			if (status & 3)
 				failed++;
 			else if (!(saving = fork()))

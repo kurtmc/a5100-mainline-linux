@@ -10,6 +10,7 @@
  * So the start is armed after the chain was started, unless Sony's order is asked for, and a start that somebody else left armed without a chain is disarmed. Every write was traced in Sony's code with tools/live_call.py and tools/live_chain.py.
  */
 #include "chain.h"
+#include "white.h"
 
 #define FE_REQUEST	0xfc0100fc	/* bit 0: asked, bit 4: with the settings of this bank */
 #define FE_FRAME	0xfc0100f0	/* the name of the last picture: the first word of its settings */
@@ -234,7 +235,7 @@ static const struct step { unsigned int us; int what; } plan[3][6] = {
 	{ { PHASE_US, PHASE }, { 2400, DISARM }, { 2450, LOAD }, { 3000, REQUEST }, { 15600, REDRIVE } },
 	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16050, DRIVE }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
 };
-struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded, driven, slip, slipped, slips, light, shutter, gain; };
+struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded, driven, slip, slipped, slips, light, shutter, gain; struct white white; };	/* light, white.red: 0 if there is nothing new */
 
 /* Returns the units whose interrupt was acknowledged, one bit each. */
 static unsigned int unit_interrupts(struct cycle *c)
@@ -413,10 +414,13 @@ static int cycle_step(struct cycle *c, int send)
 		c->pictures++;
 		break;
 	case LIGHT:
-		if (!c->light)
+		if (!c->light && !c->white.red)
 			return NOTHING;
-		sensor_light(c->shutter, c->gain);
-		c->light = 0;
+		if (c->light)
+			sensor_light(c->shutter, c->gain);
+		for (int i = 0; c->white.red && i < 10; i++)	/* Sony does this 3 ms earlier, also between two pictures */
+			wr(white_at[i], white_value(white_at[i], c->white));
+		c->light = c->white.red = 0;
 		break;
 	case MESSAGE:
 		if (!send)

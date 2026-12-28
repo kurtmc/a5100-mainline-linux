@@ -1,0 +1,50 @@
+#pragma once
+/*
+ * White balance: how much the red and the blue of the raw picture are multiplied, green stays as it is. Found by looking for the gains in the notes of Sony's own photos among the register writes of the same moment.
+ * The unit that makes colours for live view (0xf3010000) and the one for photos (0xf3110000) have the same registers for it, and a change needs all of them: the gains, twice more for parts that work on corrected colours, and 0x4000 divided by them.
+ */
+#include "divide.h"
+
+#define WHITE_1		256
+#define WHITE_LEAST	300	/* daylight has much red, a light bulb much blue: Sony's gains were red 646 to 665 and blue 479 to 481 in a room with both lamps and a window */
+#define WHITE_MOST	1000
+#define PHOTO_UNIT	0x100000
+
+struct white { unsigned int red, blue; };
+
+static const unsigned int white_at[10] = { 0xf3011900, 0xf3011908, 0xf3011400, 0xf301140c, 0xf3014200, 0xf3014204, 0xf3014400, 0xf301440c, 0xf3014900, 0xf3014908 };
+
+/* What one of these registers gets, in either unit. 0 for all other registers. */
+static unsigned int white_value(unsigned int at, struct white w)
+{
+	switch (at & ~PHOTO_UNIT) {
+	case 0xf3011900: case 0xf3014900: return w.red;
+	case 0xf3011908: case 0xf3014908: return w.blue;
+	case 0xf3011400: case 0xf3014400: return divide(0x4000 * WHITE_1, w.red);
+	case 0xf301140c: case 0xf301440c: return divide(0x4000 * WHITE_1, w.blue);
+	case 0xf3014200: return WHITE_1 << 16 | w.red;
+	case 0xf3014204: return w.blue << 16 | WHITE_1;
+	}
+	return 0;
+}
+
+static inline int white_sane(struct white w)
+{
+	return w.red >= WHITE_LEAST && w.red <= WHITE_MOST && w.blue >= WHITE_LEAST && w.blue <= WHITE_MOST;
+}
+
+/* What part of a picture looks like: the sums of U - 128, V - 128 and the brightness of its points. */
+struct tint { int u, v; unsigned int bright, count; };
+
+/* Half of the way to a gain that makes these points grey. The colour is off by slope / 2 of (U or V) / brightness, with the picture's gamma in it. */
+static inline unsigned int white_step(unsigned int gain, int off, const struct tint *t, unsigned int slope)
+{
+	unsigned int size = off < 0 ? -off : off, change;
+
+	if (size < t->count)	/* less than 1 of 256 on average */
+		return gain;
+	change = divide(gain * (size / 4), divide(t->bright, slope) + 1);
+	change = change > gain / 4 ? gain / 4 : change;
+	gain = off > 0 ? gain - change : gain + change;
+	return gain < WHITE_LEAST ? WHITE_LEAST : gain > WHITE_MOST ? WHITE_MOST : gain;
+}

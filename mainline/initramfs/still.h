@@ -4,6 +4,7 @@
  * capture.ops takes the raw picture, develop.ops makes a picture with colours from it, back.ops gives the units live view's settings again. The includer has rd() and wr(), and picture.h for the front end.
  */
 #include "jpeg.h"
+#include "white.h"
 
 #define PICTURE		0xa9800000	/* UYVY, where develop.ops puts it */
 #define WIDTH		6000
@@ -117,6 +118,16 @@ static struct light photo_light(const struct list *capture, unsigned int light)
 	if (found != 15)
 		stop("the photo's list is too old", found, capture->count);
 	return s;
+}
+
+/* Give the colours of the next photo these gains, in all three lists. */
+static void photo_white(const struct list *l, struct white w)
+{
+	struct op *op = (struct op *)l->op;
+
+	for (unsigned int i = 0; i < l->count; i++)
+		if (op[i].kind == 4 && white_value(op[i].at, w))
+			op[i].value = white_value(op[i].at, w);
 }
 
 static int play_talks;	/* print how long each wait took */

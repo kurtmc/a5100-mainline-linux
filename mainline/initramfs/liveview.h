@@ -4,7 +4,7 @@
  *
  * The screen has two layers. The lower one, reader 0xf3441200, takes corrected pictures and scales them, as Sony's software set it up. The upper one has Linux's text, so it is made transparent.
  * A reader works through one picture and stops, so it is started again for every frame of the screen.
- * With l.automatic set, light time and gain follow the brightness of a small copy of every fifth picture (light.h).
+ * With l.automatic set, light time and gain follow the brightness of a small copy of every fifth picture (light.h), and the white balance makes its nearly grey parts grey (white.h).
  */
 #ifdef SIMULATE
 #include "liveview_sim.h"
@@ -31,6 +31,8 @@ struct meter {
 	unsigned int since, begin, line, sum, failed;
 	unsigned int light;	/* what the sensor gets, 0 if that is not known */
 	unsigned int wanted;	/* what would bring the brightness that light.h aims at. Can be more than live view is able to do */
+	struct tint tint[2];	/* of all points that are neither black nor white, and of the nearly grey ones */
+	struct white white;	/* what the picture gets */
 };
 
 struct live {
@@ -96,7 +98,22 @@ static void live_light(struct live *l, unsigned int light)
 	l->c.light = 1;
 }
 
-/* Call this after cycle_begin(). The sensor may have other settings now. */
+/* Make the picture's nearly grey points grey. If there are few of them, the average of all points. */
+static void live_white(struct live *l)
+{
+	struct meter *m = &l->meter;
+	const struct tint *t = &m->tint[m->tint[1].count > 360];
+	struct white w = m->white;
+
+	if (t->count < 360)
+		return;
+	w.red = white_step(w.red, t->v, t, 6);	/* 2.2 for the gamma, times 1.4 for red and 1.8 for blue, times 2 */
+	w.blue = white_step(w.blue, t->u, t, 8);
+	if (w.red != m->white.red || w.blue != m->white.blue)
+		l->c.white = m->white = w;
+}
+
+/* Starts the sensor's cycle. The sensor may have other settings now. */
 static void live_begin(struct live *l)
 {
 	cycle_begin(&l->c);
@@ -105,12 +122,19 @@ static void live_begin(struct live *l)
 	l->meter.doing = REST;
 	if (l->automatic)
 		live_light(l, l->meter.light ? l->meter.light : 5 * STEADY);
+	if (l->automatic && !l->meter.white.red) {
+		l->meter.white = (struct white){ rd(0xf3014200) & 0xffff, rd(0xf3014204) >> 16 };	/* Sony's last choice */
+		if (!white_sane(l->meter.white))
+			l->meter.white = (struct white){ 664, 479 };
+	}
+	if (l->automatic)
+		l->c.white = l->meter.white;
 }
 
-/* Measure the brightness in small steps, so that nothing else has to wait. ready: a picture that was just corrected, or 0. small: the small copy is complete. */
+/* Measure brightness and colours in small steps, so that nothing else has to wait. ready: a picture that was just corrected, or 0. small: the small copy is complete. */
 static void live_meter(struct live *l, unsigned int ready, int small)
 {
-	enum { STEP = 8, W = 640, H = 360 };
+	enum { STEP = 8, W = 640, H = 360, GREY = 24 };
 	struct meter *m = &l->meter;
 	unsigned int mean;
 
@@ -124,16 +148,25 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 		m->failed += !small;
 		m->since = l->corrected;
 		m->line = m->sum = 0;
+		memset(m->tint, 0, sizeof(m->tint));
 	} else if (m->doing == READING) {
 		for (unsigned int x = 0; x < W / 2; x += STEP / 2) {
-			unsigned int y = small_picture[m->line * W / 2 + x] >> 8 & 255;
+			unsigned int uyvy = small_picture[m->line * W / 2 + x], y = uyvy >> 8 & 255;
+			int u = (uyvy & 255) - 128, v = (uyvy >> 16 & 255) - 128;
 
 			m->sum += y * y;
+			for (int i = 0; y >= 32 && y <= 220 && i <= (abs(u) <= GREY && abs(v) <= GREY); i++) {
+				m->tint[i].u += u;
+				m->tint[i].v += v;
+				m->tint[i].bright += y;
+				m->tint[i].count++;
+			}
 		}
 		m->line += STEP;
 		if (m->line < H)
 			return;
 		m->doing = REST;
+		live_white(l);
 		mean = m->sum / (W / STEP * (H / STEP)) + 1;
 		mean = divide(BRIGHTNESS * BRIGHTNESS * 64, mean);	/* 64: as bright as it should be */
 		mean = mean < 8 ? 8 : mean > 512 ? 512 : mean;
