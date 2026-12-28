@@ -1,0 +1,19 @@
+#!/bin/busybox sh
+# Runs beside Android: prints how the start gets on, how much memory is left, and Android's log if a.log=1 is on the kernel command line. a.watch=SECONDS: power off after that time.
+PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
+arg() { sed -n "s/.*\ba\.$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
+end=$(arg watch); log=$(arg log); r=/run/android; last=
+pid=; while [ -z "$pid" ]; do sleep 1; pid=$(for p in /proc/[0-9]*; do [ "$(sed -n 's/^NSpid:[^0-9]*[0-9]*[^0-9]*//p' $p/status 2>/dev/null)" = 1 ] && [ "$(cat $p/comm)" = init ] && echo ${p#/proc/}; done | head -1); [ "$(cut -d. -f1 /proc/uptime)" -gt 60 ] && break; done
+echo "WATCH Android's init is process $pid"
+in_android() { nsenter -t "$pid" -m -p -i -u /system/bin/sh -c "PATH=/system/bin:/vendor/bin $*" 2>/dev/null; }
+[ "$log" = 1 ] && (while :; do in_android "logcat -b all -v uptime -T 1" ; sleep 2; done > /dev/ttyAMA0) &
+while :; do
+	t=$(cut -d. -f1 /proc/uptime)
+	[ -d "/proc/$pid" ] || { echo "WATCH Android's init has ended"; end=0; }
+	set -- $(awk '/^MemTotal/{t=$2}/^MemAvailable/{a=$2}/^SwapTotal/{s=$2}/^SwapFree/{f=$2} END{print int(t/1024), int(a/1024), int((s-f)/1024)}' /proc/meminfo)
+	n=$(in_android "getprop sys.boot_completed; getprop init.svc.zygote; getprop init.svc.surfaceflinger; getprop init.svc.bootanim" | tr '\n' ' ')
+	echo "WATCH ${t}s of $1 MB: $2 MB free, $3 MB swapped. booted, zygote, surfaceflinger, animation: $n load $(cut -d' ' -f1 /proc/loadavg)"
+	case "$n" in 1*) [ -z "$last" ] && { last=$t; echo "WATCH ANDROID IS UP after ${t}s"; };; esac
+	[ -n "$end" ] && [ "$t" -gt "$end" ] && { dmesg | tail -40; tail -20 /run/init.log; echo "WATCH the end"; poweroff -f; }
+	sleep 10
+done
