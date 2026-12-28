@@ -8,7 +8,8 @@ sys.path.insert(0, 'tools')
 import live_check, live_profile, live_snap as ls
 OUT = 'build/live/take'; WV, SNAP = ls.WV, ls.SNAP; say = ls.say
 FILES = {'livesnap': 'build/livesnap', 'regsnap': 'build/regsnap', 'livejump.sh': 'mainline/initramfs/livejump.sh', 'regs.txt': 'build/live/regs.txt', 'regs2.txt': 'build/live/regs2.txt', 'regs3.txt': 'build/live/regs3.txt',
-         'unplug.ko': 'build/nloader/a5100_unplug.ko', 'payload.bin': 'build/nloader/payload.bin', 'mod.ko': 'build/nloader/a5100_nload.ko'}
+         'develop': 'build/develop', 'unplug.ko': 'build/nloader/a5100_unplug.ko', 'payload.bin': 'build/nloader/payload.bin', 'mod.ko': 'build/nloader/a5100_nload.ko'}
+DEVELOP = ['build/live/take20/1-frames-2000-m-raw-a.mem', 'build/live/take22/6-frames-10000-m-raw-a.mem']  # raw pictures taken by mainline. Sony's live view makes colour pictures from them (mainline/initramfs/develop.c)
 SAMPLES = {'regs': 0x90f10000, 'regs2': 0x90f60000, 'regs3': 0x90fb0000}  # where livejump.sh keeps them
 PICTURES = {'live-a': 0x93022000, 'live-b': 0x930ed800}; FRAME = 640 * 360 * 2  # found in the first recording
 WATCH = [a + 0x28000 for a in PICTURES.values()] + [0x930c4000, 0x9318f800, 0x94a78000, 0x94d28000, 0x9336d000, 0x96578000]
@@ -18,6 +19,9 @@ def build():
     subprocess.run(["gcc", "-O2", "-Wall", "-Wno-parentheses", "-o", "build/check_test", 'mainline/nloader/check_test.c'], check=True)
     with open('build/check_test.bin', 'wb') as f: subprocess.run(['build/check_test'], check=True, stdout=f)
     for script in ('tools/build_helpers.sh', 'tools/build_nloader.sh'): subprocess.run(['bash', script], check=True, stdout=subprocess.DEVNULL)
+    os.makedirs('build/live/pictures', mode=0o700, exist_ok=True)
+    for i, f in enumerate([f for f in DEVELOP if os.path.exists(f)], 1):
+        name = 'picture%d' % i; open('build/live/pictures/' + name, 'wb').write(open(f, 'rb').read(570 * 1152)); FILES[name] = 'build/live/pictures/' + name
     say('helpers and loader module built from the current sources')
 def png(uyvy, to):
     """640x360 UYVY as a PNG file."""
@@ -35,7 +39,7 @@ def start(cam, sh):
     sh('mkdir -p %s; mount -t tmpfs -o size=4m tmpfs %s' % (SNAP, SNAP), 1)
     if SNAP not in sh('cat /proc/mounts'): raise SystemExit('no RAM disk, nothing started')
     for name, local in FILES.items(): cam.writeFile(WV + '/' + name, open(local, 'rb').read())
-    sh('chmod 755 %s/livesnap %s/regsnap' % (WV, WV), 1); sizes = sh('ls -l %s' % WV)
+    sh('chmod 755 %s/livesnap %s/regsnap %s/develop' % (WV, WV, WV), 1); sizes = sh('ls -l %s' % WV)
     for name, local in FILES.items():
         if not any(l.split()[-1] == name and str(os.path.getsize(local)) in l.split() for l in sizes.splitlines() if l.split()): raise SystemExit('%s did not arrive whole, nothing started\n%s' % (name, sizes))
     sh('%s/livesnap %s 21600 600 999999 %s/livejump.sh' % (WV, SNAP, WV), 1); time.sleep(3); log = sh('cat %s/log' % SNAP); print(log)
@@ -61,6 +65,10 @@ def collect(port=None):
     for n, s in got.items(): say(n, 'sampled under Sony: %d registers, %d rounds, %d ms' % (len(s[0]), len(s[1]), s[1][-1][0] // 1000) if s else 'NOT KEPT')
     say('check before the switch\n' + live_check.summary(memory('check.bin', 0x90f08000, 0x8000)) + '\n' + live_check.shots(memory('shots.bin', 0x90fe0000, 0x8000)))
     p = live_profile.load(memory('profile.bin', 0x90fe8000, 0x18000)); say('profile of Sony\'s software:', '%d records of %d tasks' % (len(p[1]), len(p[0])) if p else 'NONE')
+    report = struct.unpack('<16I', memory('develop.bin', 0x94ad0800, 64)); done = report[1] if report[0] == 0x4c564544 else 0
+    say('developed by Sony\'s live view: %d pictures; looks and rebuilt lists %s, addresses right after it %d of 32' % (done, report[2:2 + 2 * done], report[8]))
+    for i, at in enumerate((0x94bd0800, 0x94c41000, 0x94e81000, 0x94ef1800)[:2 * done]):
+        n = 'developed-%d%s' % (i // 2 + 1, 'ab'[i % 2]); png(memory(n + '.uyvy', at, FRAME), '%s/%s.png' % (OUT, n))
     for n in ('raw-a', 'raw-b'):  # the loader marked both after it stopped Sony's software, so a picture without marks is from its own loop
         d = memory(n + '-check.mem', *BUFFERS[n]); left = sum(d[i:i + 4] == b'\xc3\xc3\x5a\x5a' for i in range(0, len(d) - 3, 4)); say(n, 'marks left:', left)
     def snap(name, addrs, rounds, ms): cam.push((' '.join('%x' % a for a in addrs) + '\n').encode(), '/tmp/l'); say(name, run('/tmp/regsnap /dev/mem /tmp/l /tmp/o %d %d; echo returned $?' % (rounds, ms)).strip()); d = cam.pull('/tmp/o'); open('%s/%s.bin' % (OUT, name), 'wb').write(d); return sample(d)
