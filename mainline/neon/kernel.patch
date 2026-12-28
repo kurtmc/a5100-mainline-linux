@@ -1,0 +1,123 @@
+--- a/arch/arm/vfp/vfpmodule.c
++++ b/arch/arm/vfp/vfpmodule.c
+@@ -184,6 +184,16 @@
+  *   - we could be preempted if tree preempt rcu is enabled, so
+  *	it is unsafe to use thread->cpu.
+  */
++#ifdef CONFIG_NEON
++static void neon_thread_notify(struct thread_info *thread, unsigned long cmd);
++static void neon_upper_load(struct vfp_hard_struct *v);
++static void neon_upper_store(struct vfp_hard_struct *v);
++#else
++static inline void neon_thread_notify(struct thread_info *thread, unsigned long cmd) {}
++static inline void neon_upper_load(struct vfp_hard_struct *v) {}
++static inline void neon_upper_store(struct vfp_hard_struct *v) {}
++#endif
++
+ static int vfp_notifier(struct notifier_block *self, unsigned long cmd, void *v)
+ {
+ 	struct thread_info *thread = v;
+@@ -227,6 +237,7 @@
+ 		vfp_thread_copy(thread);
+ 		break;
+ 	}
++	neon_thread_notify(thread, cmd);
+ 
+ 	return NOTIFY_DONE;
+ }
+@@ -584,6 +595,7 @@
+ 
+ 	/* Ensure that the saved hwstate is up-to-date. */
+ 	vfp_sync_hwstate(thread);
++	neon_upper_load(hwstate);
+ 
+ 	/*
+ 	 * Copy the floating point registers. There can be unused
+@@ -629,6 +641,7 @@
+ 	 * registers see asm/hwcap.h for details.
+ 	 */
+ 	memcpy(&hwstate->fpregs, &ufp->fpregs, sizeof(hwstate->fpregs));
++	neon_upper_store(hwstate);
+ 	/*
+ 	 * Copy the status and control register.
+ 	 */
+@@ -695,6 +708,10 @@
+ 	return 1;
+ }
+ 
++#ifdef CONFIG_NEON
++#include "neon_emulate.c"
++#endif
++
+ /*
+  * vfp_support_entry - Handle VFP exception
+  *
+@@ -713,6 +730,11 @@
+ 
+ 	if (!user_mode(regs))
+ 		return vfp_kmode_exception(regs, trigger);
++
++#ifdef CONFIG_NEON
++	if (neon_emulates(regs, trigger) && !neon_emulate(regs, trigger))
++		return 0;
++#endif
+ 
+ 	vfp_state_hold();
+ 	fpexc = fmrx(FPEXC);
+@@ -968,6 +990,13 @@
+ 			elf_hwcap |= HWCAP_NEON;
+ 			for (int i = 0; i < ARRAY_SIZE(neon_support_hook); i++)
+ 				register_undef_hook(&neon_support_hook[i]);
++		} else if (IS_ENABLED(CONFIG_NEON)) {
++			neon_emulating = true;
++			for (int i = 0; i < ARRAY_SIZE(neon_support_hook); i++)
++				register_undef_hook(&neon_support_hook[i]);
++			for (int i = 0; i < ARRAY_SIZE(neon_divide_hook); i++)
++				register_undef_hook(&neon_divide_hook[i]);
++			pr_info("VFP: emulating NEON\n");
+ 		}
+ 
+ 		if (IS_ENABLED(CONFIG_VFPv3)) {
+--- a/arch/arm/kernel/process.c
++++ b/arch/arm/kernel/process.c
+@@ -377,6 +377,12 @@
+ }
+ 
+ static struct page *signal_page;
++
++#ifdef CONFIG_NEON
++extern void neon_setup_mm(void);
++#else
++static inline void neon_setup_mm(void) {}
++#endif
+ extern struct page *get_signal_page(void);
+ 
+ static int sigpage_mremap(const struct vm_special_mapping *sm,
+@@ -401,6 +407,7 @@
+ 	unsigned long hint;
+ 	int ret = 0;
+ 
++	neon_setup_mm();
+ 	if (!signal_page)
+ 		signal_page = get_signal_page();
+ 	if (!signal_page)
+--- a/arch/arm/include/asm/mmu.h
++++ b/arch/arm/include/asm/mmu.h
+@@ -12,6 +12,7 @@
+ #endif
+ 	atomic_t	vmalloc_seq;
+ 	unsigned long	sigpage;
++	unsigned long	neon;	/* where the threads keep d16 to d31 if the processor has none */
+ #ifdef CONFIG_VDSO
+ 	unsigned long	vdso;
+ #endif
+--- a/arch/arm/include/asm/processor.h
++++ b/arch/arm/include/asm/processor.h
+@@ -29,6 +29,7 @@
+ };
+ 
+ struct thread_struct {
++	unsigned int		neon_slot;	/* the thread's place in mm->context.neon */
+ 							/* fault info	  */
+ 	unsigned long		address;
+ 	unsigned long		trap_no;

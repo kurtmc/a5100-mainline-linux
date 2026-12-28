@@ -111,7 +111,7 @@ int main(int argc, char **argv)
 			sig = run(thumb, high, &b);
 			ok = !sig && a.d[2] == b.d[r] && !memcmp(a.r, b.r, sizeof a.r);
 		}
-		if (!ok && bad++ < 20) printf("BAD %s %08x (low form %08x): signal %d, status %08x %08x\n", thumb ? "Thumb" : "ARM", high, low, sig, a.fpscr, b.fpscr);
+		if (!ok && bad++ < 20) printf("BAD %s %08x (low form %08x): signal %d, status %08x %08x, d0 %016llx %016llx, d2 %016llx\n", thumb ? "Thumb" : "ARM", high, low, sig, a.fpscr, b.fpscr, a.d[0], b.d[0], a.d[2]);
 	}
 	printf("%ld upper register instructions, %ld BAD\n", count, bad);
 	return bad != 0;

@@ -13,6 +13,7 @@ static int peek(u32 at, int size, u64 *x) { *x = 0; memcpy(x, (void *)(uintptr_t
 static int poke(u32 at, int size, u64 x) { memcpy((void *)(uintptr_t)at, &x, size); return 0; }
 #define NEON_READ(at, size, x) peek(at, size, x)
 #define NEON_WRITE(at, size, x) poke(at, size, x)
+#define NEON_VFP(b, text, s) (void)(b)	/* test_upper.c checks these */
 #include "neon.h"
 
 struct state { u64 d[32]; u32 r[16], fpscr; };	/* the code below knows the offsets */

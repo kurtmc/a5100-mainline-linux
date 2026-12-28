@@ -41,4 +41,4 @@ grep -q DRM_CXD90014 "$tiny/Makefile" || echo 'obj-$(CONFIG_DRM_CXD90014) += cxd
 grep -q DRM_CXD90014 "$tiny/Kconfig" || printf '\nconfig DRM_CXD90014\n\ttristate "Sony CXD90014 camera screen"\n\tdepends on DRM && MMU && ARCH_CXD90014\n\tselect DRM_CLIENT_SELECTION\n\tselect DRM_GEM_SHMEM_HELPER\n\tselect DRM_KMS_HELPER\n\thelp\n\t  The screen on the back of Sony cameras such as the ILCE-5100.\n' >> "$tiny/Kconfig"
 # NEON for processors without it.
 vfp=$tree/arch/arm/vfp; cp "$here/neon/neon.h" "$here/neon/neon_emulate.c" "$vfp/"
-grep -q neon_emulate "$vfp/vfpmodule.c" || patch -s -p1 -d "$tree" < "$here/neon/vfpmodule.patch"
+grep -q neon_emulate "$vfp/vfpmodule.c" || patch -s -p1 -d "$tree" < "$here/neon/kernel.patch"

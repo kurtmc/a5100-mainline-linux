@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * NEON, and the VFP registers d16 to d31, for processors that have only VFPv3-D16 or VFPv4-D16. Included by vfpmodule.c, which calls neon_emulate() for the
- * instructions that neon_emulates() names. The upper registers live in the thread's saved state, which has room for them on every processor.
+ * instructions that neon_emulates() names.
  *
- * /sys/kernel/debug/neon/stats counts; with the parameter neon.profile=1, /sys/kernel/debug/neon/profile tells which files and pages of code the instructions are in.
+ * The upper registers live in the memory of the program, where code that a translator put in place of NEON instructions can reach them, too: at exec every
+ * program gets an area with NEON_SLOT bytes for each thread there can be, and the thread's TPIDRURW register points to its part.
+ *
+ * /sys/kernel/debug/neon/stats counts; with the parameter neon.profile=1, /sys/kernel/debug/neon/profile tells which files and places the instructions are in.
  */
 #include <linux/debugfs.h>
 #include <linux/hashtable.h>
+#include <linux/idr.h>
+#include <linux/mman.h>
 #include <linux/mm.h>
 #include <linux/moduleparam.h>
 #include <linux/percpu.h>
 #include <linux/seq_file.h>
 #include <linux/file.h>
 #include <asm/opcodes.h>
+#include <asm/tls.h>
 
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "neon."
@@ -20,6 +26,52 @@
 static bool neon_emulating __ro_after_init;
 static bool neon_profile;
 module_param_named(profile, neon_profile, bool, 0644);
+
+#define NEON_SLOT 128
+#define NEON_SLOTS 16384
+static DEFINE_IDA(neon_slots);
+
+/* Between the saved state, where the emulation and signals want them, and their home. */
+static bool neon_has_home(void) { return neon_emulating && current->mm && current->mm->context.neon && get_tpuser(); }
+static void neon_upper_load(struct vfp_hard_struct *v)
+{
+	if (neon_has_home() && copy_from_user(&v->fpregs[16], (void __user *)get_tpuser(), NEON_SLOT)) memset(&v->fpregs[16], 0, NEON_SLOT);
+}
+static void neon_upper_store(struct vfp_hard_struct *v)
+{
+	if (neon_has_home() && copy_to_user((void __user *)get_tpuser(), &v->fpregs[16], NEON_SLOT)) pr_warn_ratelimited("neon: %s lost d16 to d31\n", current->comm);
+}
+static unsigned long neon_home(struct task_struct *p, struct mm_struct *mm)
+{
+	int slot = p->thread.neon_slot;
+
+	if (!slot) slot = ida_alloc_range(&neon_slots, 1, NEON_SLOTS - 1, GFP_ATOMIC);
+	p->thread.neon_slot = slot > 0 ? slot : 0;
+	return slot > 0 && mm && mm->context.neon ? mm->context.neon + slot * NEON_SLOT : 0;
+}
+static void neon_thread_notify(struct thread_info *thread, unsigned long cmd)
+{
+	struct task_struct *p = container_of(thread, struct task_struct, thread_info);
+
+	if (!neon_emulating) return;
+	if (cmd == THREAD_NOTIFY_COPY) {	/* the number in the copy is still its parent's */
+		p->thread.neon_slot = 0;
+		thread->tp_value[1] = neon_home(p, current->mm);
+	} else if (cmd == THREAD_NOTIFY_EXIT && p->thread.neon_slot) {
+		ida_free(&neon_slots, p->thread.neon_slot);
+		p->thread.neon_slot = 0;
+	}
+}
+void neon_setup_mm(void);
+void neon_setup_mm(void)
+{
+	unsigned long at;
+
+	if (!neon_emulating) return;
+	at = vm_mmap(NULL, 0, NEON_SLOTS * NEON_SLOT, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, 0);
+	current->mm->context.neon = IS_ERR_VALUE(at) ? 0 : at;
+	set_tpuser(neon_home(current, current->mm));
+}
 
 struct neon_counts { unsigned long traps, instructions, unknown, divides; };
 static DEFINE_PER_CPU(struct neon_counts, neon_counts);
@@ -66,10 +118,6 @@ static int neon_write(u32 at, int size, u64 x)
 	default: return put_user((u32)x, (u32 __user *)at) || put_user((u32)(x >> 32), (u32 __user *)(at + 4));
 	}
 }
-#define NEON_READ(at, size, x) neon_read(at, size, x)
-#define NEON_WRITE(at, size, x) neon_write(at, size, x)
-#include "neon.h"
-
 /* While the VFP unit is ours, nobody's registers are in it. */
 static void neon_unit_take(u32 fpscr)
 {
@@ -84,133 +132,42 @@ static void neon_unit_give(void)
 	vfp_state_release();
 }
 
-#define VFP_OP(text) asm volatile(".fpu vfpv4\nvldmia %0, {d0-d2}\n" text "\nvstmia %0, {d0}" : : "r" (b) : "cc", "memory")
-/* The VFP instructions with double precision registers, i in the ARM encoding. */
-static int neon_vfp(struct pt_regs *regs, struct vfp_hard_struct *v, u32 i)
-{
-	int vd = (i >> 18 & 16) | (i >> 12 & 15), vn = (i >> 3 & 16) | (i >> 16 & 15), vm = (i >> 1 & 16) | (i & 15), rt = i >> 12 & 15, rn = i >> 16 & 15, k, op;
-	u32 *single = (u32 *)v->fpregs, at, *flags = &v->fpscr;
-	u64 *d = v->fpregs, b[3];
+#define NEON_READ(at, size, x) neon_read(at, size, x)
+#define NEON_WRITE(at, size, x) neon_write(at, size, x)
+#define NEON_VFP(b, text, s) do { \
+	neon_unit_take(*(s)->qc); \
+	asm volatile(".fpu vfpv4\nvldmia %0, {d0-d2}\n" text "\nvstmia %0, {d0}" : : "r" (b) : "cc", "memory"); \
+	*(s)->qc = fmrx(FPSCR); \
+	neon_unit_give(); \
+} while (0)
+#include "neon.h"
 
-	if ((i & 0x0fe00fd0) == 0x0c400b10) {	/* two core registers and a doubleword */
-		if (i >> 20 & 1) { regs->uregs[rt] = (u32)d[vm]; regs->uregs[rn] = d[vm] >> 32; }
-		else d[vm] = (u64)regs->uregs[rn] << 32 | (u32)regs->uregs[rt];
-		return 0;
-	}
-	if ((i & 0x0e000f00) == 0x0c000b00) {	/* load and store, one or several */
-		int count = (i & 0xff) / 2, load = i >> 20 & 1, p = i >> 24 & 1, up = i >> 23 & 1, w = i >> 21 & 1;
-		u32 base = regs->uregs[rn];
-
-		if (rn == 15) base = thumb_mode(regs) ? (base + 4) & ~3 : base + 8;
-		if (p && !w) { at = up ? base + (i & 0xff) * 4 : base - (i & 0xff) * 4; count = 1; }
-		else if (p == up) return NEON_UNKNOWN;
-		else at = up ? base : base - (i & 0xff) * 4;
-		if (vd + count > 32 || !count) return NEON_UNKNOWN;
-		for (k = 0; k < count; k++, at += 8)
-			if (load ? neon_read(at, 8, &d[vd + k]) : neon_write(at, 8, d[vd + k])) return NEON_FAULT;
-		if (w) regs->uregs[rn] = up ? base + (i & 0xff) * 4 : base - (i & 0xff) * 4;
-		return 0;
-	}
-	if ((i & 0x0f000e10) != 0x0e000a00) return NEON_UNKNOWN;
-	op = i >> 20 & 0xb;
-	if (!(i >> 8 & 1)) {	/* only the conversion from single precision has a doubleword */
-		if ((i & 0x0fbf0ed0) != 0x0eb70ac0) return NEON_UNKNOWN;
-		b[0] = b[1] = 0; b[2] = single[(i & 15) << 1 | (i >> 5 & 1)];
-		neon_unit_take(*flags); VFP_OP("vcvt.f64.f32 d0, s4"); d[vd] = b[0];
-		goto out;
-	}
-	if (op == 0xb && !(i >> 6 & 1)) {	/* a constant */
-		u32 c = (i >> 12 & 0xf0) | (i & 15);
-
-		d[vd] = (u64)((c & 0x80) << 24 | (c & 0x40 ? 0x3fc00000 : 0x40000000) | (c & 0x3f) << 16) << 32;
-		return 0;
-	}
-	b[0] = d[vd]; b[1] = d[vn]; b[2] = d[vm];
-	if (op == 0xb) {
-		int what = i >> 16 & 15, more = i >> 7 & 1, s = (i >> 12 & 15) << 1 | (i >> 22 & 1);
-
-		if (what == 0) { d[vd] = more ? b[2] & ~(1ull << 63) : b[2]; return 0; }
-		if (what == 1 && !more) { d[vd] = b[2] ^ 1ull << 63; return 0; }
-		if (what == 8) b[2] = single[(i & 15) << 1 | (i >> 5 & 1)];
-		neon_unit_take(*flags);
-		switch (what << 1 | more) {
-		case 3: VFP_OP("vsqrt.f64 d0, d2"); d[vd] = b[0]; break;
-		case 8: VFP_OP("vcmp.f64 d0, d2"); break;
-		case 9: VFP_OP("vcmpe.f64 d0, d2"); break;
-		case 10: VFP_OP("vcmp.f64 d0, #0.0"); break;
-		case 11: VFP_OP("vcmpe.f64 d0, #0.0"); break;
-		case 15: VFP_OP("vcvt.f32.f64 s0, d2"); single[s] = b[0]; break;
-		case 16: VFP_OP("vcvt.f64.u32 d0, s4"); d[vd] = b[0]; break;
-		case 17: VFP_OP("vcvt.f64.s32 d0, s4"); d[vd] = b[0]; break;
-		case 24: VFP_OP("vcvtr.u32.f64 s0, d2"); single[s] = b[0]; break;
-		case 25: VFP_OP("vcvt.u32.f64 s0, d2"); single[s] = b[0]; break;
-		case 26: VFP_OP("vcvtr.s32.f64 s0, d2"); single[s] = b[0]; break;
-		case 27: VFP_OP("vcvt.s32.f64 s0, d2"); single[s] = b[0]; break;
-		default: neon_unit_give(); return NEON_UNKNOWN;
-		}
-		goto out;
-	}
-	neon_unit_take(*flags);
-	switch (op << 1 | (i >> 6 & 1)) {
-	case 0x00: VFP_OP("vmla.f64 d0, d1, d2"); break;
-	case 0x01: VFP_OP("vmls.f64 d0, d1, d2"); break;
-	case 0x02: VFP_OP("vnmls.f64 d0, d1, d2"); break;
-	case 0x03: VFP_OP("vnmla.f64 d0, d1, d2"); break;
-	case 0x04: VFP_OP("vmul.f64 d0, d1, d2"); break;
-	case 0x05: VFP_OP("vnmul.f64 d0, d1, d2"); break;
-	case 0x06: VFP_OP("vadd.f64 d0, d1, d2"); break;
-	case 0x07: VFP_OP("vsub.f64 d0, d1, d2"); break;
-	case 0x10: VFP_OP("vdiv.f64 d0, d1, d2"); break;
-	case 0x12: VFP_OP("vfnms.f64 d0, d1, d2"); break;
-	case 0x13: VFP_OP("vfnma.f64 d0, d1, d2"); break;
-	case 0x14: VFP_OP("vfma.f64 d0, d1, d2"); break;
-	case 0x15: VFP_OP("vfms.f64 d0, d1, d2"); break;
-	default: neon_unit_give(); return NEON_UNKNOWN;
-	}
-	d[vd] = b[0];
-out:
-	*flags = fmrx(FPSCR);
-	neon_unit_give();
-	return 0;
-}
-
-/* Does this instruction, in the ARM encoding, need emulation? */
-static bool neon_wants(u32 i)
-{
-	if ((i & 0xfe000000) == 0xf2000000 || (i & 0xff100000) == 0xf4000000) return true;
-	if (i >> 28 == 0xf) return false;
-	if ((i & 0x0f000f10) == 0x0e000b10) return (i & 0x00c00060) || (i & 0x80);	/* not a 32-bit lane, or an upper register */
-	if ((i & 0x0fe00fd0) == 0x0c400b10) return i & 0x20;
-	if ((i & 0x0e000f00) == 0x0c000b00) return (i & 0x00400000) || ((i & 0x01200000) != 0x01000000 && (i >> 12 & 15) + (i & 0xff) / 2 > 16);
-	if ((i & 0x0f000f10) == 0x0e000b00) return (i & 0x00400020) || ((i & 0x80) && (i & 0x00b00000) != 0x00b00000);
-	return (i & 0x0fff0ed0) == 0x0ef70ac0;
-}
 static bool neon_emulates(struct pt_regs *regs, u32 insn)
 {
 	return neon_emulating && neon_wants(thumb_mode(regs) ? neon_from_thumb(insn) : insn);
 }
 
-/* Which code the instructions are in, by page. */
-struct neon_page { struct hlist_node node; struct file *file; unsigned long page, count, traps; u32 insn; };
-static DEFINE_HASHTABLE(neon_pages, 12);
+/* Which code the instructions are in, by offset in the file. */
+struct neon_page { struct hlist_node node; struct file *file; unsigned long at, count, traps; u32 insn; bool thumb; };
+static DEFINE_HASHTABLE(neon_pages, 14);
 static DEFINE_SPINLOCK(neon_pages_lock);
 static void neon_note(struct pt_regs *regs, u32 insn, unsigned long count)
 {
 	struct vm_area_struct *vma;
 	struct file *file = NULL;
 	struct neon_page *p, *new = NULL;
-	unsigned long pc = regs->ARM_pc, page = pc >> PAGE_SHIFT, key;
+	unsigned long pc = regs->ARM_pc, at = pc, key;
 
 	mmap_read_lock(current->mm);
 	vma = find_vma(current->mm, pc);
-	if (vma && vma->vm_file) { file = get_file(vma->vm_file); page = ((pc - vma->vm_start) >> PAGE_SHIFT) + vma->vm_pgoff; }
+	if (vma && vma->vm_file) { file = get_file(vma->vm_file); at = pc - vma->vm_start + (vma->vm_pgoff << PAGE_SHIFT); }
 	mmap_read_unlock(current->mm);
-	key = (file ? (unsigned long)file_inode(file) : 0) ^ page * 0x9e3779b1;
+	key = (file ? (unsigned long)file_inode(file) : 0) ^ at * 0x9e3779b1;
 	new = kmalloc_obj(*new);
 	spin_lock(&neon_pages_lock);
 	hash_for_each_possible(neon_pages, p, node, key)
-		if (p->page == page && (p->file ? file_inode(p->file) : NULL) == (file ? file_inode(file) : NULL)) { p->count += count; p->traps++; goto found; }
-	if (new) { *new = (struct neon_page){ .file = file, .page = page, .count = count, .traps = 1, .insn = insn }; hash_add(neon_pages, &new->node, key); new = NULL; file = NULL; }
+		if (p->at == at && (p->file ? file_inode(p->file) : NULL) == (file ? file_inode(file) : NULL)) { p->count += count; p->traps++; goto found; }
+	if (new) { *new = (struct neon_page){ .file = file, .at = at, .count = count, .traps = 1, .insn = insn, .thumb = thumb_mode(regs) }; hash_add(neon_pages, &new->node, key); new = NULL; file = NULL; }
 found:
 	spin_unlock(&neon_pages_lock);
 	kfree(new);
@@ -234,9 +191,11 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 
 	vfp_sync_hwstate(ti);
 	vfp_flush_hwstate(ti);
+	neon_upper_load(v);
 	for (;;) {
 		if (neon_condition(regs, i)) {
 			struct neon_regs s = { v->fpregs, (u32 *)regs->uregs, &v->fpscr };
+			unsigned long pc = regs->ARM_pc;
 
 			if ((i & 0xff000000) == 0xf4000000) {
 				rc = neon_memory(&s, i);
@@ -247,7 +206,10 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 				rc = neon_data(&s, i);
 				neon_unit_give();
 			} else {
-				rc = neon_vfp(regs, v, i);
+				regs->ARM_pc += thumb ? 4 : 8;	/* what a load sees */
+				if (thumb) regs->ARM_pc &= ~3;
+				rc = neon_vfp(&s, i);
+				regs->ARM_pc = pc;
 			}
 			if (rc) break;
 		}
@@ -266,6 +228,7 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 		}
 		if (!neon_wants(i)) break;
 	}
+	neon_upper_store(v);
 	/* Put the registers back now. Otherwise the next VFP instruction would trap for them. */
 	vfp_state_hold();
 	fmxr(FPEXC, (fmrx(FPEXC) & ~FPEXC_EX) | FPEXC_EN);
@@ -332,7 +295,7 @@ static int neon_profile_show(struct seq_file *m, void *unused)
 	int bucket;
 
 	hash_for_each(neon_pages, bucket, p, node) {
-		seq_printf(m, "%lu %lu %lx %08x ", p->count, p->traps, p->page, p->insn);
+		seq_printf(m, "%lu %lu %lx %c %08x ", p->count, p->traps, p->at, p->thumb ? 't' : 'a', p->insn);
 		if (p->file) seq_file_path(m, p->file, "\n"); else seq_puts(m, "-");
 		seq_putc(m, '\n');
 	}

@@ -8,6 +8,7 @@
  *
  * The including file provides NEON_READ(address, size, &u64) and NEON_WRITE(address, size, u64), which return nonzero if the memory cannot be reached, and the
  * operations on single precision numbers, which take and return their bits: nf_add, nf_sub, nf_mul, nf_fma, nf_lt, nf_le, nf_eq, nf_from_int, nf_to_int.
+ * NEON_VFP(b, instruction, regs) runs a VFP instruction, given as text, on d0 to d2, which it loads from the array b, and stores d0 there again.
  */
 #ifndef NEON_H
 #define NEON_H
@@ -17,11 +18,14 @@
 #define NEON_INLINE static inline __attribute__((always_inline))
 #define NEON_BITS(insn, high, low) ((insn) >> (low) & (0xffffffffu >> (31 - (high) + (low))))
 
+#ifndef NEON_REGS
+#define NEON_REGS
 struct neon_regs {
 	u64 *d;		/* 32 of them */
-	u32 *r;		/* r0 to r15 */
-	u32 *qc;	/* a word whose bit 27 is set when a result was saturated */
+	u32 *r;		/* r0 to r14, and in r15 what an instruction reads there */
+	u32 *qc;	/* FPSCR; its bit 27 is set when a result was saturated */
 };
+#endif
 
 /* The ARM encoding of a 32-bit Thumb instruction (first halfword on top), or 0 if it does not belong to NEON or VFP. */
 NEON_INLINE u32 neon_from_thumb(u32 insn)
@@ -778,9 +782,9 @@ NEON_INLINE int neon_memory(struct neon_regs *s, u32 i)
 			}
 			if (load)
 				for (k = 0; k < parts; k++) {
-					u64 m = neon_mask(bytes * 8) << index * bytes * 8, *to = &s->d[vd + k * step];
+					u64 m = neon_mask(bytes * 8) << index * bytes * 8;
 
-					*to = (*to & ~m) | v[k] << index * bytes * 8;
+					s->d[vd + k * step] = (s->d[vd + k * step] & ~m) | v[k] << index * bytes * 8;
 				}
 		}
 	}
@@ -821,12 +825,121 @@ NEON_INLINE int neon_transfer(struct neon_regs *s, u32 i)
 	return 0;
 }
 
+/* A single precision register. */
+NEON_INLINE u32 neon_single(struct neon_regs *s, int n) { u64 d = s->d[n >> 1]; return n & 1 ? d >> 32 : d; }
+/* Two cases, because clang 23.1.7 for ARM loses the upper half of d & ~(0xffffffffull << at) with at = (n & 1) * 32. */
+NEON_INLINE void neon_single_set(struct neon_regs *s, int n, u32 x)
+{
+	u64 d = s->d[n >> 1];
+
+	s->d[n >> 1] = n & 1 ? (d & 0xffffffff) | (u64)x << 32 : (d >> 32 << 32) | x;
+}
+
+/* The VFP instructions with double precision registers, for processors that have only the first 16. */
+NEON_INLINE int neon_vfp(struct neon_regs *s, u32 i)
+{
+	int vd = (i >> 18 & 16) | (i >> 12 & 15), vn = (i >> 3 & 16) | (i >> 16 & 15), vm = (i >> 1 & 16) | (i & 15), rt = i >> 12 & 15, rn = i >> 16 & 15, k, op;
+	u64 b[3], x;
+
+	if ((i & 0x0fe00fd0) == 0x0c400b10) {	/* two core registers and a doubleword */
+		if (i >> 20 & 1) { x = s->d[vm]; s->r[rt] = (u32)x; s->r[rn] = (u32)(x >> 32); }
+		else s->d[vm] = (u64)s->r[rn] << 32 | (u32)s->r[rt];
+		return 0;
+	}
+	if ((i & 0x0e000f00) == 0x0c000b00) {	/* load and store, one or several */
+		int count = (i & 0xff) / 2, load = i >> 20 & 1, p = i >> 24 & 1, up = i >> 23 & 1, w = i >> 21 & 1;
+		u32 base = s->r[rn], at;
+
+		if (p && !w) { at = up ? base + (i & 0xff) * 4 : base - (i & 0xff) * 4; count = 1; }
+		else if (p == up) return NEON_UNKNOWN;
+		else at = up ? base : base - (i & 0xff) * 4;
+		if (vd + count > 32 || !count) return NEON_UNKNOWN;
+		for (k = 0; k < count; k++, at += 8) {
+			if (load) { if (NEON_READ(at, 8, &x)) return NEON_FAULT; s->d[vd + k] = x; }
+			else if (NEON_WRITE(at, 8, s->d[vd + k])) return NEON_FAULT;
+		}
+		if (w) s->r[rn] = up ? base + (i & 0xff) * 4 : base - (i & 0xff) * 4;
+		return 0;
+	}
+	if ((i & 0x0f000e10) != 0x0e000a00) return NEON_UNKNOWN;
+	op = i >> 20 & 0xb;
+	b[0] = b[1] = b[2] = 0;
+	if (!(i >> 8 & 1)) {	/* only the conversion from single precision has a doubleword */
+		if ((i & 0x0fbf0ed0) != 0x0eb70ac0) return NEON_UNKNOWN;
+		b[2] = neon_single(s, (i & 15) << 1 | (i >> 5 & 1));
+		NEON_VFP(b, "vcvt.f64.f32 d0, s4", s); s->d[vd] = b[0];
+		return 0;
+	}
+	if (op == 0xb && !(i >> 6 & 1)) {	/* a constant */
+		u32 c = (i >> 12 & 0xf0) | (i & 15);
+
+		if (i & 0xa0) return NEON_UNKNOWN;
+		s->d[vd] = (u64)((c & 0x80) << 24 | (c & 0x40 ? 0x3fc00000 : 0x40000000) | (c & 0x3f) << 16) << 32;
+		return 0;
+	}
+	if (op == 0xb) {
+		int what = i >> 16 & 15, more = i >> 7 & 1, single = (i >> 12 & 15) << 1 | (i >> 22 & 1);
+
+		if (what == 0 || (what == 1 && !more)) { x = s->d[vm]; s->d[vd] = what ? x ^ 1ull << 63 : more ? x & ~(1ull << 63) : x; return 0; }
+		if (what == 4 || what == 5) b[0] = s->d[vd];
+		if (what == 8) b[2] = neon_single(s, (i & 15) << 1 | (i >> 5 & 1)); else if (what != 5) b[2] = s->d[vm];
+		switch (what << 1 | more) {
+		case 3: NEON_VFP(b, "vsqrt.f64 d0, d2", s); break;
+		case 8: NEON_VFP(b, "vcmp.f64 d0, d2", s); return 0;
+		case 9: NEON_VFP(b, "vcmpe.f64 d0, d2", s); return 0;
+		case 10: if (i & 0x2f) return NEON_UNKNOWN; NEON_VFP(b, "vcmp.f64 d0, #0.0", s); return 0;
+		case 11: if (i & 0x2f) return NEON_UNKNOWN; NEON_VFP(b, "vcmpe.f64 d0, #0.0", s); return 0;
+		case 15: NEON_VFP(b, "vcvt.f32.f64 s0, d2", s); break;
+		case 16: NEON_VFP(b, "vcvt.f64.u32 d0, s4", s); break;
+		case 17: NEON_VFP(b, "vcvt.f64.s32 d0, s4", s); break;
+		case 24: NEON_VFP(b, "vcvtr.u32.f64 s0, d2", s); break;
+		case 25: NEON_VFP(b, "vcvt.u32.f64 s0, d2", s); break;
+		case 26: NEON_VFP(b, "vcvtr.s32.f64 s0, d2", s); break;
+		case 27: NEON_VFP(b, "vcvt.s32.f64 s0, d2", s); break;
+		default: return NEON_UNKNOWN;
+		}
+		if (what == 7 || what >= 12) neon_single_set(s, single, (u32)b[0]); else s->d[vd] = b[0];
+		return 0;
+	}
+	b[1] = s->d[vn]; b[2] = s->d[vm];
+	switch (op << 1 | (i >> 6 & 1)) {
+	case 0x00: b[0] = s->d[vd]; NEON_VFP(b, "vmla.f64 d0, d1, d2", s); break;
+	case 0x01: b[0] = s->d[vd]; NEON_VFP(b, "vmls.f64 d0, d1, d2", s); break;
+	case 0x02: b[0] = s->d[vd]; NEON_VFP(b, "vnmls.f64 d0, d1, d2", s); break;
+	case 0x03: b[0] = s->d[vd]; NEON_VFP(b, "vnmla.f64 d0, d1, d2", s); break;
+	case 0x04: NEON_VFP(b, "vmul.f64 d0, d1, d2", s); break;
+	case 0x05: NEON_VFP(b, "vnmul.f64 d0, d1, d2", s); break;
+	case 0x06: NEON_VFP(b, "vadd.f64 d0, d1, d2", s); break;
+	case 0x07: NEON_VFP(b, "vsub.f64 d0, d1, d2", s); break;
+	case 0x10: NEON_VFP(b, "vdiv.f64 d0, d1, d2", s); break;
+	case 0x12: b[0] = s->d[vd]; NEON_VFP(b, "vfnms.f64 d0, d1, d2", s); break;
+	case 0x13: b[0] = s->d[vd]; NEON_VFP(b, "vfnma.f64 d0, d1, d2", s); break;
+	case 0x14: b[0] = s->d[vd]; NEON_VFP(b, "vfma.f64 d0, d1, d2", s); break;
+	case 0x15: b[0] = s->d[vd]; NEON_VFP(b, "vfms.f64 d0, d1, d2", s); break;
+	default: return NEON_UNKNOWN;
+	}
+	s->d[vd] = b[0];
+	return 0;
+}
+
+/* Is this instruction, in the ARM encoding, missing on a processor with VFPv4-D16 and without NEON? */
+NEON_INLINE int neon_wants(u32 i)
+{
+	if ((i & 0xfe000000) == 0xf2000000 || (i & 0xff100000) == 0xf4000000) return 1;
+	if (i >> 28 == 0xf) return 0;
+	if ((i & 0x0f000f10) == 0x0e000b10) return (i & 0x00c00060) || (i & 0x80);	/* not a 32-bit lane, or an upper register */
+	if ((i & 0x0fe00fd0) == 0x0c400b10) return (i & 0x20) != 0;
+	if ((i & 0x0e000f00) == 0x0c000b00) return (i & 0x00400000) || ((i & 0x01200000) != 0x01000000 && (i >> 12 & 15) + (i & 0xff) / 2 > 16);
+	if ((i & 0x0f000f10) == 0x0e000b00) return (i & 0x00400020) || ((i & 0x80) && (i & 0x00b00000) != 0x00b00000);
+	return (i & 0x0fff0ed0) == 0x0ef70ac0;
+}
+
 /* Returns 0, NEON_UNKNOWN (no such instruction here) or NEON_FAULT (memory; nothing has changed but the memory already written). */
 NEON_INLINE int neon_exec(struct neon_regs *s, u32 i)
 {
 	if ((i & 0xfe000000) == 0xf2000000) return neon_data(s, i);
 	if ((i & 0xff000000) == 0xf4000000) return neon_memory(s, i);
 	if ((i & 0x0f000f10) == 0x0e000b10) return neon_transfer(s, i);
-	return NEON_UNKNOWN;
+	return neon_vfp(s, i);
 }
 #endif
