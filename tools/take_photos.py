@@ -1,6 +1,7 @@
 """Take photos with mainline Linux and save them on the camera's memory card. The camera must run mainline already (tools/live_takeover.py now stay).
 
 take_photos.py card            look at the card without changing it
+take_photos.py memory N        take N photos into memory, for a test without the card
 take_photos.py auto N          take N photos, one every 2 seconds, and copy them back to build/live/photos to check them
 take_photos.py button SECONDS  a photo for each press of the shutter button
 """
@@ -24,19 +25,20 @@ def card(cam):
     say(out); return 'mounted ' in out
 def writable(cam):
     out = shell(cam)('mount -o remount,rw /mnt && mkdir -p %s && echo writable; ls %s | tail -3' % (FOLDER, FOLDER)); say(out); return 'writable' in out
-def photos(cam, seconds, every=''):
-    run = shell(cam); cam.push(open('build/photo', 'rb').read(), '/tmp/photo'); run('chmod 755 /tmp/photo'); before = run('ls ' + FOLDER).split()
-    out = run('/tmp/photo %s %d %s; echo "exit $?"' % (FOLDER, seconds, every), seconds + 30); say(out)
+def photos(cam, seconds, every='', folder=FOLDER):
+    run = shell(cam); cam.push(open('build/photo', 'rb').read(), '/tmp/photo'); run('chmod 755 /tmp/photo'); run('mkdir -p ' + folder); before = run('ls --color=never ' + folder).split()
+    out = run('/tmp/photo %s %d %s; echo "exit $?"' % (folder, seconds, every), seconds + 30); say(out)
     # read them again from the card itself, not from memory
-    say(run('sync; umount /mnt && mount -t $(blkid /dev/mmcblk0p1 | grep -q exfat && echo exfat || echo vfat) -o ro /dev/mmcblk0p1 /mnt && echo "mounted again, read only"; dmesg | tail -3'))
-    os.makedirs(OUT, mode=0o700, exist_ok=True); new = [f for f in run('ls ' + FOLDER).split() if f not in before]
+    if folder == FOLDER: say(run('cd /; sync; umount /mnt && mount -t $(blkid /dev/mmcblk0p1 | grep -q exfat && echo exfat || echo vfat) -o ro /dev/mmcblk0p1 /mnt && echo "mounted again, read only"; dmesg | tail -3'))
+    os.makedirs(OUT, mode=0o700, exist_ok=True); new = [f for f in run('ls --color=never ' + folder).split() if f not in before]
     from PIL import Image
     for f in new:
-        d = cam.pull('%s/%s' % (FOLDER, f)); to = '%s/%s-%s' % (OUT, time.strftime('%H%M%S'), f); open(to, 'wb').write(d)
+        d = cam.pull('%s/%s' % (folder, f)); to = '%s/%s-%s' % (OUT, time.strftime('%H%M%S'), f); open(to, 'wb').write(d)
         im = Image.open(to); im.load(); say(to, im.size, len(d), 'bytes', hashlib.md5(d).hexdigest()[:8])
     return len(new)
 if __name__ == '__main__':
     what = sys.argv[1] if len(sys.argv) > 1 else 'card'; cam = camsh.Camera()
+    if what == 'memory': n = int(sys.argv[2]); say(photos(cam, 2 * n + 2, '2', '/tmp/photos'), 'photos in memory'); raise SystemExit
     if not card(cam): raise SystemExit('no card')
     if what == 'card': raise SystemExit
     if not writable(cam): raise SystemExit('the card cannot be written')

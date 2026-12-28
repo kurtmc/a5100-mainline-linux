@@ -16,6 +16,10 @@ config ARCH_CXD90014
 	help
 	  Support for Sony cameras built on the CXD90014, such as the ILCE-5100.
 K
+# The memory card's controller stays off unless its power register also names a voltage, even when a regulator supplies the card.
+sdh30=$tree/drivers/mmc/host/sdhci_f_sdh30.c
+grep -q sdhci_set_power_and_bus_voltage "$sdh30" || sed -i 's/^\t\.set_clock = sdhci_set_clock,$/&\n\t.set_power = sdhci_set_power_and_bus_voltage,/' "$sdh30"
+grep -q sdhci_set_power_and_bus_voltage "$sdh30"
 mkdir -p "$dts/sony"; cp "$here"/dts/*.dts* "$dts/sony/"
 printf '# SPDX-License-Identifier: GPL-2.0\ndtb-$(CONFIG_ARCH_CXD90014) += cxd90014-ilce-5100.dtb\n' > "$dts/sony/Makefile"
 grep -q '^subdir-y += sony$' "$dts/Makefile" || echo 'subdir-y += sony' >> "$dts/Makefile"

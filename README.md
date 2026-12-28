@@ -3,7 +3,7 @@
 Linux 7.4 running on a Sony a5100 (ILCE-5100) camera, with its own drivers for the screen, buttons, Wi-Fi and USB.
 It loads into the camera's memory over USB from a normal power-on. The camera's flash is not reflashed, and taking the battery out brings Sony's software back.
 
-This is a hardware port in progress, not a replacement for Sony's software. **It shows live view, but cannot save photos yet.**
+This is a hardware port in progress, not a replacement for Sony's software. **It shows live view and saves small photos (640x360) on the memory card. Full resolution does not work yet.**
 
 ## What works
 
@@ -16,8 +16,8 @@ This is a hardware port in progress, not a replacement for Sony's software. **It
 | Shutter (half and full), movie, menu, arrows, help, zoom lever | works | each pressed in a fixed order, kernel started from update mode |
 | Wi-Fi (Atheros AR6003) | works | joined a network, 13 Mbit/s each way, kernel started from update mode |
 | Centre button, playback, wheel, flash button | not yet | they sit behind the power chip |
-| Image sensor (Sony IMX210) | live view | 25 pictures a second in colour on the camera's screen, after a switch from Sony's software during live view. No focus, no exposure control, no full resolution yet. See `docs/hardware.md` |
-| Memory card | written, not tested | mainline's driver with the clock, power and pins from Sony's modules |
+| Image sensor (Sony IMX210) | live view and small photos | 25 pictures a second in colour on the camera's screen, JPEG photos of 640x360, after a switch from Sony's software during live view. No focus, no exposure control, no full resolution yet. See `docs/hardware.md` |
+| Memory card | works | 128 GB SDXC card with exFAT, photos saved and read back with the same checksums after a power cycle of the card |
 | Battery level, sound, HDMI, sleep | not started | |
 
 Everything here was tried on **one camera with firmware 3.10**. Other models use the same chip (CXD90014, "BIONZ X"), but nothing has been tried on them.

@@ -56,11 +56,12 @@ Centre, playback, wheel and flash buttons go through the power chip (traced, not
 
 ## Memory card
 
-Everything here comes from Sony's `mmc_drv.ko` and `mcmn_drv.ko` and the settings store. Not tested on the camera yet.
+Works with mainline: a 128 GB SDXC card with exFAT, read and written, files intact after the card was switched off and on. What follows comes from Sony's `mmc_drv.ko` and `mcmn_drv.ko` and the settings store.
 
-- The first Fujitsu SD controller, 0xf0300000, interrupt 186 (SPI). The same kind as the one for Wi-Fi, so mainline's `sdhci_f_sdh30` should drive it.
+- The first Fujitsu SD controller, 0xf0300000, interrupt 186 (SPI). The same kind as the one for Wi-Fi, so mainline's `sdhci_f_sdh30` drives it.
 - Power: settings 00f9043d to 00f90440 name pins 2.5 and 10.6, both on when high.
 - Base clock: 768 MHz divided by n. n - 1 goes to 0xf2a32130, n / 4 - 1 to 0xf2a32140, 0x3f to 0xf2a32150, then 1 to 0xf2a32030, which reads 0 again when the clock has changed. The clock gate is off meanwhile. The registers for Wi-Fi are 0x30 lower. 0xf2a30010 has a bit for each slot that selects another PLL.
+- The controller's power register must name the voltage (0x0f for 3.3 V on), as Sony's driver writes it. With only the "on" bit, which mainline writes when a regulator supplies the card, the bit does not stay set and the first command ends with a line conflict (interrupt status 0x00038000). `mainline/apply.sh` sets `sdhci_set_power_and_bus_voltage` for this. The Wi-Fi slot does not need it, but works with it too.
 - Card and lock switch: 0xf2915010 bits 24 and 25.
 - Pulls of the card's pins: Sony's software writes 0x2f00 to 0xf2912348 and 0xf2912354 and 0x1000 to 0xf2912344 when it starts.
 
@@ -91,7 +92,7 @@ Fujitsu F_USB20HDC at 0xf0210000. The driver here uses plain register transfers,
 
 ## Live view pictures
 
-`mainline/initramfs/photo.c` is a small camera: live view, and a colour picture of 640x360 saved as a JPEG file for each press of the shutter button. It has only run against a pretend camera so far (`liveview_sim.h`). Full resolution is not started. `tools/live_takeover.py` switches to mainline while Sony's live view runs, so the sensor and the picture hardware are already set up. Live view only runs with the USB cable out. Nobody has to pull it: `mainline/nloader/unplug.c` calls the function that Sony's USB driver calls when the cable's power goes away (fusb_notify_vbus, 0x401da614 in the normal 3.10 kernel, 0x401781b8 in the update kernel). The driver looks at the power line again only when it changes, when it starts and after sleep. Then `livesnap.c` pulls GPIO 0.1 low for 0.4 s, which is a half press. This works on the camera (run 22, 18:24): live view came up 20 to 30 seconds later with the cable in and nobody near the buttons, and mainline followed. Switching off the USB port of the laptop is not enough: the camera stays on its USB screen (tried).
+`mainline/initramfs/photo.c` is a small camera: live view, and a colour picture of 640x360 saved as a JPEG file for each press of the shutter button or on a timer. On the camera the timer has been used, with files saved on the memory card. `liveview_sim.h` is a pretend camera to test it on a PC. Full resolution is not started. `tools/live_takeover.py` switches to mainline while Sony's live view runs, so the sensor and the picture hardware are already set up. Live view only runs with the USB cable out. Nobody has to pull it: `mainline/nloader/unplug.c` calls the function that Sony's USB driver calls when the cable's power goes away (fusb_notify_vbus, 0x401da614 in the normal 3.10 kernel, 0x401781b8 in the update kernel). The driver looks at the power line again only when it changes, when it starts and after sleep. Then `livesnap.c` pulls GPIO 0.1 low for 0.4 s, which is a half press. This works on the camera (run 22, 18:24): live view came up 20 to 30 seconds later with the cable in and nobody near the buttons, and mainline followed. Switching off the USB port of the laptop is not enough: the camera stays on its USB screen (tried).
 
 Measured on the camera, under Sony's software:
 
