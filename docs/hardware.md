@@ -15,7 +15,7 @@ Addresses are physical. "Measured" means seen on a camera, "traced" means read f
 ## Clocks and pins
 
 - Clock block 0xf2a30000. Each register has a value word, a set word at +4 and a clear word at +8.
-- SD slot 1 (Wi-Fi): 0x70 bits 8-11. Serial port 1 (screen): 0x30 bit 25 and 0xb0 bit 12.
+- SD slots: 0x70 bits 0-3 for the memory card, bits 8-11 for Wi-Fi. Serial port 1 (screen): 0x30 bit 25 and 0xb0 bit 12.
 - Pin banks at 0xf2910000 + 0x100 x bank: direction +0x00, input +0x10, input enable +0x20, function +0x30 (1 = plain pin, 0 = built-in function), output +0x40. Set and clear words as above.
 
 | Pin | Use |
@@ -25,7 +25,8 @@ Addresses are physical. "Measured" means seen on a camera, "traced" means read f
 | 1.2 | screen serial select |
 | 1.4 | Wi-Fi chip reset |
 | 6.2 | Wi-Fi power. Without it the chip answers but never becomes ready |
-| 0.6 | card power |
+| 2.5, 10.6 | SD card power: 2.5 on, wait, then 10.6. Off in the other order |
+| 0.6 | power for a Memory Stick in the same slot (from the settings of that driver) |
 | 3.20 | flash unit. **Do not drive** |
 | 5.4 | lens line. **Do not drive** |
 
@@ -52,6 +53,16 @@ Centre, playback, wheel and flash buttons go through the power chip (traced, not
 - A separate Cortex-M controller on serial port 3 (0xf2405600), with its own firmware.
 - It is told a state at start: 7 = normal, 4 = update mode. In state 4 it never powers the screen (traced), which is why a kernel started from update mode has a dark screen. The sensor is probably the same (inferred).
 - States 1 and 3 switch off or restart. **Do not send it anything you have not traced.**
+
+## Memory card
+
+Everything here comes from Sony's `mmc_drv.ko` and `mcmn_drv.ko` and the settings store. Not tested on the camera yet.
+
+- The first Fujitsu SD controller, 0xf0300000, interrupt 186 (SPI). The same kind as the one for Wi-Fi, so mainline's `sdhci_f_sdh30` should drive it.
+- Power: settings 00f9043d to 00f90440 name pins 2.5 and 10.6, both on when high.
+- Base clock: 768 MHz divided by n. n - 1 goes to 0xf2a32130, n / 4 - 1 to 0xf2a32140, 0x3f to 0xf2a32150, then 1 to 0xf2a32030, which reads 0 again when the clock has changed. The clock gate is off meanwhile. The registers for Wi-Fi are 0x30 lower. 0xf2a30010 has a bit for each slot that selects another PLL.
+- Card and lock switch: 0xf2915010 bits 24 and 25.
+- Pulls of the card's pins: Sony's software writes 0x2f00 to 0xf2912348 and 0xf2912354 and 0x1000 to 0xf2912344 when it starts.
 
 ## Wi-Fi
 
@@ -80,7 +91,7 @@ Fujitsu F_USB20HDC at 0xf0210000. The driver here uses plain register transfers,
 
 ## Live view pictures
 
-Mainline does not take pictures yet. `tools/live_takeover.py` switches to mainline while Sony's live view runs, so the sensor and the picture hardware are already set up. Live view only runs with the USB cable out. Nobody has to pull it: `mainline/nloader/unplug.c` calls the function that Sony's USB driver calls when the cable's power goes away (fusb_notify_vbus, 0x401da614 in the normal 3.10 kernel, 0x401781b8 in the update kernel). The driver looks at the power line again only when it changes, when it starts and after sleep. Then `livesnap.c` pulls GPIO 0.1 low for 0.4 s, which is a half press. This works on the camera (run 22, 18:24): live view came up 20 to 30 seconds later with the cable in and nobody near the buttons, and mainline followed. Switching off the USB port of the laptop is not enough: the camera stays on its USB screen (tried).
+`mainline/initramfs/photo.c` is a small camera: live view, and a colour picture of 640x360 saved as a JPEG file for each press of the shutter button. It has only run against a pretend camera so far (`liveview_sim.h`). Full resolution is not started. `tools/live_takeover.py` switches to mainline while Sony's live view runs, so the sensor and the picture hardware are already set up. Live view only runs with the USB cable out. Nobody has to pull it: `mainline/nloader/unplug.c` calls the function that Sony's USB driver calls when the cable's power goes away (fusb_notify_vbus, 0x401da614 in the normal 3.10 kernel, 0x401781b8 in the update kernel). The driver looks at the power line again only when it changes, when it starts and after sleep. Then `livesnap.c` pulls GPIO 0.1 low for 0.4 s, which is a half press. This works on the camera (run 22, 18:24): live view came up 20 to 30 seconds later with the cable in and nobody near the buttons, and mainline followed. Switching off the USB port of the laptop is not enough: the camera stays on its USB screen (tried).
 
 Measured on the camera, under Sony's software:
 

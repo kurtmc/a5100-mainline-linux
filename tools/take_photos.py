@@ -1,0 +1,43 @@
+"""Take photos with mainline Linux and save them on the camera's memory card. The camera must run mainline already (tools/live_takeover.py now stay).
+
+take_photos.py card            look at the card without changing it
+take_photos.py auto N          take N photos, one every 2 seconds, and copy them back to build/live/photos to check them
+take_photos.py button SECONDS  a photo for each press of the shutter button
+"""
+import datetime, hashlib, os, re, sys, time
+sys.path.insert(0, 'tools'); import camsh
+MODULE = 'build/modules/lib/modules/7.4.0/kernel/drivers/mmc/host/sdhci_f_sdh30.ko'
+FOLDER, OUT = '/mnt/DCIM/199LINUX', 'build/live/photos'
+say = lambda *a: print(time.strftime('%T'), *a, flush=True)
+def shell(cam): return lambda c, t=30: cam.run(c, t)[1].decode(errors='replace').strip()
+def card(cam):
+    """Start the card's controller and mount the card read only. Nothing is written."""
+    run = shell(cam)
+    if 'mmcblk' not in run('ls /sys/class/block'):
+        # single registers that Sony's card driver reads or writes: card and lock switch, pins, clock source, clock gates, divider
+        say('before:', run('for a in 0xf2915010 0xf2912340 0xf2912350 0xf2a30010 0xf2a30070 0xf2a32130 0xf2a32140 0xf2a32150; do mem r $a; done | tr "\\n" " "'))
+        run('date -u -s "%s"' % datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S'))
+        cam.push(open(MODULE, 'rb').read(), '/tmp/sd.ko'); say(run('dmesg -c > /dev/null; insmod /tmp/sd.ko; echo "insmod $?"; for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /sys/class/block/mmcblk0 ] && break; sleep .5; done; sleep .5; dmesg | tail -30'))
+    say(run('ls /sys/class/block; cat /sys/block/mmcblk0/size /sys/block/mmcblk0/ro /sys/block/mmcblk0/device/type; cat /proc/mounts | grep mnt'))
+    if '/mnt' in run('cat /proc/mounts'): return True
+    out = run('mkdir -p /mnt; p=/dev/mmcblk0p1; [ -e $p ] || p=/dev/mmcblk0; for t in exfat vfat; do mount -t $t -o ro $p /mnt && echo "mounted $t" && break; done; df -m /mnt | tail -1; ls -la /mnt /mnt/DCIM; dmesg | tail -4', 40)
+    say(out); return 'mounted ' in out
+def writable(cam):
+    out = shell(cam)('mount -o remount,rw /mnt && mkdir -p %s && echo writable; ls %s | tail -3' % (FOLDER, FOLDER)); say(out); return 'writable' in out
+def photos(cam, seconds, every=''):
+    run = shell(cam); cam.push(open('build/photo', 'rb').read(), '/tmp/photo'); run('chmod 755 /tmp/photo'); before = run('ls ' + FOLDER).split()
+    out = run('/tmp/photo %s %d %s; echo "exit $?"' % (FOLDER, seconds, every), seconds + 30); say(out)
+    # read them again from the card itself, not from memory
+    say(run('sync; umount /mnt && mount -t $(blkid /dev/mmcblk0p1 | grep -q exfat && echo exfat || echo vfat) -o ro /dev/mmcblk0p1 /mnt && echo "mounted again, read only"; dmesg | tail -3'))
+    os.makedirs(OUT, mode=0o700, exist_ok=True); new = [f for f in run('ls ' + FOLDER).split() if f not in before]
+    from PIL import Image
+    for f in new:
+        d = cam.pull('%s/%s' % (FOLDER, f)); to = '%s/%s-%s' % (OUT, time.strftime('%H%M%S'), f); open(to, 'wb').write(d)
+        im = Image.open(to); im.load(); say(to, im.size, len(d), 'bytes', hashlib.md5(d).hexdigest()[:8])
+    return len(new)
+if __name__ == '__main__':
+    what = sys.argv[1] if len(sys.argv) > 1 else 'card'; cam = camsh.Camera()
+    if not card(cam): raise SystemExit('no card')
+    if what == 'card': raise SystemExit
+    if not writable(cam): raise SystemExit('the card cannot be written')
+    n = int(sys.argv[2]); done = photos(cam, 2 * n + 2, '2') if what == 'auto' else photos(cam, n); say(done, 'new photos on the card')

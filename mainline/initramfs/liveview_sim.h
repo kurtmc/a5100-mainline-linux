@@ -1,0 +1,158 @@
+#pragma once
+/*
+ * A pretend camera for testing view.c and photo.c on a PC: frames_sim.h for the sensor and the capture chain, and here the screen, the raw engine's correction, the scaler with the output unit, and the shutter button.
+ * Memory is a file (MEM) with Sony's lists in it. A write that Sony's software does not make ends the test, and so does work at a time when the real units would clash.
+ * PRESS=MS,MS: the shutter button is pressed at these times, for 300 ms each. HELD: it is pressed from the start. NOFIX, NOCOLOUR: these units never finish.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#define rd sim_rd
+#define wr sim_wr
+#include "frames_sim.h"
+#undef rd
+#undef wr
+#include "colour.h"
+#define FIX_US		3300
+#define COLOUR_US	3600
+
+static unsigned int fix_from, fix_until, colour_until, reader_until, reader_frame, fixed_of[2], next_picture = 1, picture_in[2], list_at, starts, colours, scaler_reads, link_out, link_in;
+
+static unsigned int *memory(unsigned int a)
+{
+	static char *lists;
+
+	if (!lists)
+		lists = mmap(0, 0x20000, PROT_READ | PROT_WRITE, MAP_SHARED, open(MEM, O_RDWR), 0x96190000);
+	return (unsigned int *)(lists + a - 0x96190000);
+}
+
+static int listed(const unsigned int (*list)[2], unsigned int n, unsigned int a, unsigned int v)
+{
+	for (unsigned int i = 0; i < n; i++)
+		if (list[i][0] == a && list[i][1] == v)
+			return 1;
+	return 0;
+}
+#define LISTED(l) listed(l, sizeof(l) / sizeof(l[0]), a, v)
+
+static int pressed(void)
+{
+	char *s = (getenv)("PRESS");
+
+	if (getenv("HELD"))
+		return 1;
+	for (; s && *s; s = strchr(s, ',') ? strchr(s, ',') + 1 : 0) {
+		unsigned int at = atoi(s) * 1000;
+
+		if (t >= at && t < at + 300000)
+			return 1;
+	}
+	return 0;
+}
+
+static unsigned int rd(unsigned int a)
+{
+	static unsigned int seen;
+
+	if (written != seen && writer == 3) {	/* a raw picture is complete */
+		seen = written;
+		picture_in[*reg(0xf38812a0) == 0x14cd9000] = next_picture++;
+	}
+	if (fix_until && t >= fix_until && !getenv("NOFIX")) {
+		fix_until = 0;
+		*reg(0xf3881000) |= 0x1000;
+	}
+	if (colour_until && t >= colour_until && !getenv("NOCOLOUR")) {
+		colour_until = 0;
+		*reg(0xf3040004) |= 2;
+	}
+	if (reader_until && t >= reader_until) {
+		reader_until = 0;
+		*reg(0xf3441200) = 2;
+	}
+	switch (a) {
+	case 0xf3402098: return now_us() / 20000;
+	case 0xf2910010: return pressed() ? 2 : 0x2002;
+	case 0xf0103030: return 1;
+	case 0xf3441200: return *reg(a) ? *reg(a) : 2;
+	case 0xf3441224: return 1024;
+	case 0xf3441228: return 128;
+	case 0xf344122c: return 683;
+	case 0xf3441320: return 0x92ec0000;
+	case 0xf38812a0: return *reg(a) ? *reg(a) : 0x14a28800;
+	}
+	return a >= 0x96190000 && a < 0x961b0000 ? *memory(a) : sim_rd(a);
+}
+
+/* Walk the list like the DMA channel does. Returns which raw picture goes where. */
+static void fix(void)
+{
+	unsigned int e = list_at - 16, from = 0, to = 0, strips = 0, n = 0;
+
+	for (; e; e = *memory(e + 8), n++) {
+		if (e < 0x96190000 || e >= 0x961a4000 || n > 65) FAIL("list leads to %x", e);
+		if (*memory(e + 4) != 0xf388b000) continue;
+		if (!strips++) { from = memory(*memory(e))[1]; to = memory(*memory(e))[6]; }
+	}
+	if (n != 66 || strips != 16) FAIL("list with %u entries, %u strips", n, strips);
+	if ((from != 0x14a28800 && from != 0x14cd9000) || (to != 0x14bd1000 && to != 0x14e82000)) FAIL("correct %x to %x", from, to);
+	if (writer == 2) FAIL("correction started while a raw picture is written");
+	fix_from = picture_in[from == 0x14cd9000];
+	if (!fix_from) FAIL("corrects a buffer without a picture");
+	fixed_of[to == 0x14e82000] = fix_from;
+	fix_until = t + FIX_US; starts++;
+}
+
+static void wr(unsigned int a, unsigned int v)
+{
+	if (a >= 0x96190000 && a < 0x961a4000) {
+		if (fix_until) FAIL("list changed while it is used");
+		*memory(a) = v;
+	} else if (a == 0x94ad1800) {
+		if (v != 0xa0a0a0a0) FAIL("fill word %x", v);
+	} else if (a == 0xf3441220) {
+		if (v != 0x94bd1000 && v != 0x94e82000) FAIL("screen shows %x", v);
+		if (!fixed_of[v == 0x94e82000]) FAIL("screen shows a buffer without a picture");
+		*reg(a) = v;
+	} else if (a == 0xf3441200) {
+		if (v != 3) FAIL("reader = %x", v);
+		if (t / 20000 == reader_frame) FAIL("reader started twice in a frame");
+		reader_frame = t / 20000; reader_until = t + 15000; *reg(a) = 3;
+	} else if (a == 0xf3881000 && v == 0xf000) {
+		if (fix_until) FAIL("correction acknowledged while it runs");
+		*reg(a) &= ~0xf000u;
+	} else if (a == 0xf3880034 && v == 0x100) {
+	} else if (a == 0xf0103100) { if (v != 0x94ad1800) FAIL("DMA starts from %x", v);
+	} else if (a == 0xf0103108) { list_at = v;
+	} else if (a == 0xf0103110) {
+		if (v != 0x100c800 && v != 0x100c801) FAIL("DMA setting %x", v);
+		if (v & 1) { if (fix_until) FAIL("correction started twice"); fix(); }
+	} else if (a == 0xf3881008 && v != 0xf0) { if ((v & 0xf000) != 0xf000) FAIL("interrupts %x", v); *reg(a) = v;	/* 0xf0 is the writer's own */
+	} else if (LISTED(colour_fix)) { *reg(a) = v;
+	} else if (a == 0xf30b1220) {
+		if (v != 0x14bd1000 && v != 0x14e82000) FAIL("scaler reads %x", v);
+		scaler_reads = v; *reg(a) = v; if (!fixed_of[v == 0x14e82000]) FAIL("scaler reads a buffer without a picture");
+	} else if (a >> 8 == 0xf34000 || a >> 8 == 0xf34001 || a >> 8 == 0xf34002 || a >> 8 == 0xf34003) {
+		if (!((a & ~0x210u) == 0xf3400064 && v == 0x15) && !LISTED(colour_clock_on) && !LISTED(colour_clock_off) && !LISTED(colour_open_b)) FAIL("clock %x = %x", a, v);
+		if (colour_until) FAIL("clock changed while the colour picture is made");
+		if (a == 0xf3400110 || a == 0xf3400310) link_in = 1;
+	} else if ((a >> 16 == 0xf30b || a >> 16 == 0xf304) && (LISTED(colour_clock_off) || LISTED(colour_open_b) || LISTED(colour_scale_b) || LISTED(colour_output) || a == 0xf3040004 || (a == 0xf30b1000 && v == 0xf0) || (a == 0xf30b0034 && v == 1))) {
+		if (!link_in && !(a == 0xf3040100 && !v)) FAIL("output unit used without its clock");	/* the camera took that one write without it, four times */
+		if (a == 0xf3040004) { *reg(a) &= ~v; return; }
+		if (a == 0xf30b0034 && v == 1 && colour_until) { if (!getenv("NOCOLOUR")) FAIL("scaler acknowledged while it works"); colour_until = 0; }	/* the way out for a stuck unit, as on the camera in take24 */
+		if (LISTED(colour_scale_b) && fix_until) FAIL("scaler started while its picture is corrected");
+		if (a == 0xf3040110) link_out = 1;
+		*reg(a) = v;
+		if (a == colour_scale_b[sizeof(colour_scale_b) / 8 - 1][0] && v == colour_scale_b[sizeof(colour_scale_b) / 8 - 1][1]) {
+			if (!link_out || !scaler_reads) FAIL("scaler started without its output or picture");
+			colour_until = t + COLOUR_US; colours++; link_out = scaler_reads = 0;
+			fprintf(stderr, "sim: colour picture %u of raw picture %u, on the screen: %u\n", colours, fixed_of[*reg(0xf30b1220) == 0x14e82000], fixed_of[rd(0xf3441220) == 0x94e82000]);
+		}
+	} else if (a >> 8 == 0xf34021 && (LISTED(colour_open_b) || LISTED(colour_scale_b) || LISTED(colour_output))) { *reg(a) = v;
+	} else {
+		sim_wr(a, v);
+	}
+}

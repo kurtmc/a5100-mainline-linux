@@ -52,11 +52,10 @@
 		clock-frequency = <48000000>;
 	};
 
-	/* Left as the boot loader set it: 768 MHz divided by 4, from Sony's divider table. */
 	sdif_pll: clock-sdif {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-frequency = <192000000>;
+		clock-frequency = <768000000>;
 	};
 
 	reboot {
@@ -74,7 +73,7 @@
 
 		clkrst: clock-controller@f2a30000 {
 			compatible = "sony,cxd90014-clkrst";
-			reg = <0xf2a30000 0x100>;
+			reg = <0xf2a30000 0x100>, <0xf2a32000 0x200>;
 			clocks = <&sdif_pll>;
 			#clock-cells = <1>;
 		};
@@ -86,7 +85,20 @@
 			#reset-cells = <1>;
 		};
 
-		/* Fujitsu SD host. Slot 0 is the memory card. */
+		/* Fujitsu SD hosts. Slot 0 is the memory card, slot 1 is Wi-Fi. */
+		sdif0: mmc@f0300000 {
+			compatible = "fujitsu,mb86s70-sdhci-3.0";
+			reg = <0xf0300000 0x1000>;
+			interrupts = <GIC_SPI 186 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clkrst 0>, <&clkrst 0>;
+			clock-names = "iface", "core";
+			assigned-clocks = <&clkrst 0>;
+			assigned-clock-rates = <192000000>;
+			sdhci-caps-mask = <0x0 0xffff>;
+			sdhci-caps = <0x0 0xc0bf>;
+			status = "disabled";
+		};
+
 		sdif1: mmc@f0301000 {
 			compatible = "fujitsu,mb86s70-sdhci-3.0";
 			reg = <0xf0301000 0x1000>;
@@ -140,6 +152,14 @@
 		gpio1: gpio@f2910100 {
 			compatible = "sony,cxd90014-gpio";
 			reg = <0xf2910100 0x100>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "disabled";
+		};
+
+		gpio2: gpio@f2910200 {
+			compatible = "sony,cxd90014-gpio";
+			reg = <0xf2910200 0x100>;
 			gpio-controller;
 			#gpio-cells = <2>;
 			status = "disabled";

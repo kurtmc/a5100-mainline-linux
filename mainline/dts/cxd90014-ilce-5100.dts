@@ -28,6 +28,29 @@
 		reg = <0x80000000 0x10000000>;
 	};
 
+	/* Memory card. Settings 00f9043d to 00f90440. Sony switches the first one on, waits, then the second one, and off in the other order. */
+	reg_sd: regulator-sd {
+		compatible = "regulator-fixed";
+		regulator-name = "sd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio2 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <20000>;
+		off-on-delay-us = <200000>;
+	};
+
+	reg_sd_io: regulator-sd-io {
+		compatible = "regulator-fixed";
+		regulator-name = "sd-io";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio10 6 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <20000>;
+		vin-supply = <&reg_sd>;
+	};
+
 	/* Settings 00f90138 and 00f90109. The chip answers on SDIO without it, but never becomes ready. */
 	reg_wifi: regulator-wifi {
 		compatible = "regulator-fixed";
@@ -174,11 +197,26 @@
 	status = "okay";
 };
 
+&gpio2 {
+	status = "okay";
+};
+
 &gpio6 {
 	status = "okay";
 };
 
 &gpio10 {
+	status = "okay";
+};
+
+/* Memory card slot */
+&sdif0 {
+	vmmc-supply = <&reg_sd_io>;
+	bus-width = <4>;
+	cap-sd-highspeed;
+	no-sdio;
+	no-mmc;
+	no-1-8-v;
 	status = "okay";
 };
 

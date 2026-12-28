@@ -10,29 +10,10 @@
  */
 #include "registers.h"
 #include "correct.h"
+#include "convert.h"
 
 #define FIXED		FIXED_A
-#define COLOUR		0x93022000u
-#define COLOUR_SIZE	(640 * 360 * 2)
 #define MARK		0x5a5ac3c3u
-#define SCALER_DONE	0xf0
-#define SET(list)	set(list, sizeof(list) / sizeof(list[0]))
-
-static unsigned int route = 1;
-
-static void set(const unsigned int (*list)[2], unsigned int n)
-{
-	for (unsigned int i = 0; i < n; i++) {
-		unsigned int v = list[i][1];
-
-		if ((list[i][0] & ~0x10000u) == (0xf30a1220 & ~0x10000u))
-			v = ON_BUS(FIXED);
-		else if (list[i][0] == 0xf3041200)
-			v = (v & 0xffff) | route << 16;
-		wr(list[i][0], v);
-	}
-}
-
 static volatile unsigned int *area(unsigned int addr, unsigned int size)
 {
 	unsigned int skip = addr & 4095;
@@ -120,10 +101,10 @@ int main(int argc, char **argv)
 	if ((raw != RAW_A && raw != RAW_B) || (argv[2][0] != 'a' && argv[2][0] != 'b'))
 		return 2;
 	b = argv[2][0] == 'b';
-	base = b ? 0xf30b0000 : 0xf30a0000;
+	base = SCALER(b);
 	for (int i = 3; i < argc; i++) {
 		if (argv[i][0] >= '0' && argv[i][0] <= '3')
-			route = argv[i][0] - '0';
+			convert_link = argv[i][0] - '0';
 		only_first |= argv[i][0] == 't';
 		watched |= argv[i][0] == 'w';
 		keep |= argv[i][0] == 'k';
@@ -149,36 +130,11 @@ int main(int argc, char **argv)
 	if (only_first)
 		return 0;
 
-	/* an attempt that got stuck leaves its unit waiting. Sony's way to end that: clocks off, reset, and set up again */
-	SET(colour_clock_off);
-	for (unsigned int c = 0xf3400064; !keep && c <= 0xf3400074; c += 0x10) {
-		wr(c, 0x15);
-		wr(c + 0x200, 0x15);
-	}
-	SET(colour_clock_on);
-	if (!keep) {
-		if (b)
-			SET(colour_open_b);
-		else
-			SET(colour_open_a);
-	}
-	printf("clocks: scalers %x %x, output %x %x\n", rd(0xf3400060), rd(0xf3400070), rd(0xf3400110), rd(0xf3400310));
-	SET(colour_output);
-	wr(base + 0x1000, SCALER_DONE);
-	if (b)
-		SET(colour_scale_b);
-	else
-		SET(colour_scale_a);
+	convert_start(FIXED, b, keep);
 	if (watched)
 		watch(base);
 	t = wait_for(0xf3040004, 2);
 	printf("steps 2 and 3: %u us, output unit %x %x, scaler status %x, in port %x at %x, out port %x at %x, unit's port %x at %x, colour picture written %u%%\n", t, rd(0xf3040004), rd(0xf3040110), rd(base + 0x1000), rd(base + 0x1200), rd(base + 0x1210),
 	       rd(base + 0x1280), rd(base + 0x1290), rd(0xf3041200), rd(0xf3041210), percent_written(colour, COLOUR_SIZE));
-	t = rd(0xf3040004) & 2;
-	wr(base + 0x1000, SCALER_DONE);
-	wr(base + 0x34, 1);
-	wr(0xf3040004, 2);
-	if (t)
-		SET(colour_clock_off);
-	return t ? 0 : 4;
+	return convert_end(b) ? 0 : 4;
 }
