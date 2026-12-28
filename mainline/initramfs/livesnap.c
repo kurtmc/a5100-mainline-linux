@@ -1,7 +1,7 @@
 /*
  * livesnap DIR SECONDS PAGES [KB TO LEAVE FREE [SCRIPT]]: record what Sony's camera software does in memory while live view runs. For Sony's 3.0 system, no C library.
  * Goes to the background, so it carries on after the USB cable is out. Watches the memory of the camera program, and once more than PAGES
- * pages change between two frames, twice in a row, saves which pages change and a copy of that memory into DIR (a RAM disk).
+ * pages change between two frames and the sensor delivers pictures, twice in a row, saves which pages change and a copy of that memory into DIR (a RAM disk).
  * With SCRIPT it runs that shell script afterwards. It only reads camera memory and /proc. It never touches a hardware register.
  */
 #define PAGE		4096u
@@ -98,6 +98,30 @@ static unsigned int free_kb(void)
 	return strtoul(p, 0, 10);
 }
 
+/* Interrupt 40 comes once for each picture that arrived in memory, 25 a second in live view and never without it. Changing pages alone are not enough: right after a start the camera also changes many. */
+static unsigned int pictures(void)
+{
+	int in = open("/proc/interrupts", O_RDONLY, 0);
+	unsigned int size = 0, sum = 0;
+	long got;
+	char *p;
+
+	while (size < sizeof(text) - 1 && (got = read(in, text + size, sizeof(text) - 1 - size)) > 0)
+		size += got;
+	close(in);
+	text[size] = 0;
+	p = strstr(text, " 40:");
+	if (!p)
+		return 0;
+	for (p += 4; *p == ' ' || (*p >= '0' && *p <= '9'); ) {	/* one count for each processor, then the name */
+		if (*p == ' ')
+			p++;
+		else
+			sum += strtoul(p, &p, 10);
+	}
+	return sum;
+}
+
 /* A cheap sum of every page: 16 words spread over it, at a different place on each odd pass. */
 static unsigned int look(unsigned int *sum)
 {
@@ -130,7 +154,7 @@ static unsigned int compare(unsigned int pages)
 
 int main(int argc, char **argv)
 {
-	unsigned int pages = 0, round, hits = 0, end, need, limit, count, all;
+	unsigned int pages = 0, round, hits = 0, end, need, limit, count, all, seen, last;
 	const char *dir = argv[1];
 	int mem;
 
@@ -156,13 +180,17 @@ int main(int argc, char **argv)
 	say("started, pages and free KB", pages, free_kb());
 	end = strtoul(argv[2], 0, 10) * 1000;
 	limit = strtoul(argv[3], 0, 10);
+	last = pictures();
 	for (round = 0; now() < end && hits < 2; round++) {
 		look(sums[0]);
 		ms(50);
 		look(sums[1]);
 		count = compare(pages);
-		hits = count >= limit ? hits + 1 : 0;
+		seen = pictures();
+		hits = count >= limit && seen - last >= 50 ? hits + 1 : 0;	/* a round takes about 4.5 seconds */
 		say("round, pages changed", round, count);
+		say("pictures", seen, seen - last);
+		last = seen;
 		keep(dir, "/proc/interrupts", "irq", hits ? 100 + round : round % 4);
 		if (hits < 2)
 			ms(4000);
