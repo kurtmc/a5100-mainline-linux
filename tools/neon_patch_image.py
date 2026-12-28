@@ -11,7 +11,7 @@ import android_hooks, neon_translate
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
 
-HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc"}  # libraries that get functions of mainline/android before the translation
+HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc", "/system/bin/surfaceflinger": "renderengine_cpu.cc"}  # libraries that get functions of mainline/android before the translation
 
 
 def debugfs(image, commands, write=False):

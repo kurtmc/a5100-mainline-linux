@@ -50,15 +50,23 @@ def hooked(data, source, report=print):
         said = [x.split() for x in subprocess.run(["llvm-nm", f"{folder}/hooks.o"], capture_output=True, text=True, check=True).stdout.splitlines()]
         missing = [x[1] for x in said if x[0] == "U"]
         ours = [x[2] for x in said if len(x) == 3 and re.match("(hook|virtual|calls)__", x[2])]
-        with open(f"{folder}/names.s", "w") as f:
-            f.write(".syntax unified\n" + "".join(f".globl {n}\n.type {n}, %function\n.set {n}, 0x{known[n]:x}\n" for n in missing if n in known))
-        subprocess.run([f"{NDK}/clang", "--target=armv7a-linux-androideabi33", "-c", f"{folder}/names.s", "-o", f"{folder}/names.o"], check=True)
         base = max(variables + 4096, len(data)) + 0xfff & ~0xfff
         header = 32 * (elf.phnum + 1)
-        with open(f"{folder}/link.ld", "w") as f:
-            f.write(f"SECTIONS {{ . = 0x{base + header:x}; .text : {{ *(.text .text.*) *(.rodata .rodata.*) *(.got .got.*) }} . = 0x{variables:x}; .bss (NOLOAD) : {{ *(.bss .bss.*) }} /DISCARD/ : {{ *(.ARM.*) *(.comment) *(.note*) }} }}")
         builtins = f"{nt.PROJECT}/vendor/alpine/sysroot/usr/lib/llvm23/lib/clang/23/lib/armv7-alpine-linux-musleabihf/libclang_rt.builtins-armhf.a"
-        subprocess.run(["ld.lld", "-T", f"{folder}/link.ld", "-e", "0", "--no-warn-mismatch", "-o", f"{folder}/all.elf", f"{folder}/hooks.o", f"{folder}/names.o", builtins], check=True)
+
+        def link(moved):
+            """Links the functions as if the library was loaded at the address moved."""
+            with open(f"{folder}/names.s", "w") as f:
+                f.write(".syntax unified\n" + "".join(f".globl {n}\n.type {n}, %function\n.set {n}, 0x{known[n] + moved:x}\n" for n in missing if n in known))
+            subprocess.run([f"{NDK}/clang", "--target=armv7a-linux-androideabi33", "-c", f"{folder}/names.s", "-o", f"{folder}/names.o"], check=True)
+            with open(f"{folder}/link.ld", "w") as f:
+                f.write(f"SECTIONS {{ . = 0x{base + header + moved:x}; .text : {{ *(.text .text.*) *(.rodata .rodata.*) *(.got .got.*) }} . = 0x{variables + moved:x}; .bss (NOLOAD) : {{ *(.bss .bss.*) }} /DISCARD/ : {{ *(.ARM.*) *(.comment) *(.note*) }} }}")
+            subprocess.run(["ld.lld", "--pic-veneer", "-T", f"{folder}/link.ld", "-e", "0", "--no-warn-mismatch", "-o", f"{folder}/all.elf", f"{folder}/hooks.o", f"{folder}/names.o", builtins], check=True)
+            subprocess.run(["llvm-objcopy", "-O", "binary", "-j", ".text", f"{folder}/all.elf", f"{folder}/all.bin"], check=True)
+            with open(f"{folder}/all.bin", "rb") as f:
+                return f.read()
+        if link(0x10000000) != link(0):
+            sys.exit("the code only works at one address")
         sections, places = {}, {}
         for line in subprocess.run(["llvm-readelf", "-SW", f"{folder}/all.elf"], capture_output=True, text=True, check=True).stdout.splitlines():
             m = re.match(r"\s*\[ *\d+\] (\S+)\s+\S+\s+([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+) \S+\s+(\S*)", line)
@@ -93,7 +101,7 @@ def hooked(data, source, report=print):
                 code.follow(elf.seeds())
             n = 0
             for pc, (thumb, word, _) in code.insns.items():
-                if thumb and word is not None and bytes(data[elf.offset(pc):elf.offset(pc) + 4]) == call(pc, old & ~1):
+                if thumb and word is not None and bytes(data[elf.offset(pc):elf.offset(pc) + 4]) == call(pc, old):
                     out[elf.offset(pc):elf.offset(pc) + 4] = nt.thumb_branch(pc, new, link=True)
                     n += 1
             if not n:
@@ -108,8 +116,12 @@ def hooked(data, source, report=print):
 
 
 def call(at, to):
+    """The instruction at the address at that calls the function to: bl for Thumb, blx for ARM, as in .plt."""
     try:
-        return nt.thumb_branch(at, to, link=True)
+        if to & 1:
+            return nt.thumb_branch(at, to & ~1, link=True)
+        a, b = struct.unpack("<HH", nt.thumb_branch(at & ~3, to, link=True))
+        return struct.pack("<HH", a, b & ~0x1000)
     except ValueError:
         return None
 

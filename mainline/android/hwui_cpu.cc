@@ -11,19 +11,12 @@
 //   virtual__X  the table of virtual functions has it in place of X. X itself still works.
 //   calls__X    all calls of X in libhwui.so go to it. X itself still works.
 // Written for libhwui.so of LineageOS 20 (Android 13) for 32-bit ARM: the numbers in Pipeline and in the other structures below are from its machine code.
-#include <android/hardware_buffer.h>
-#include <android/log.h>
+#include "skia_cpu.h"
 #include <android/native_window.h>
 #include <dlfcn.h>
 #include <string.h>
-#pragma GCC visibility push(hidden)
 #include "include/core/SkBitmap.h"
-#include "include/core/SkImage.h"
 #include "include/core/SkM44.h"
-#include "include/core/SkSurface.h"
-
-#define NAME(kind, name) __asm__(#kind "__" #name)
-#define SAY(...) __android_log_print(ANDROID_LOG_WARN, "hwui_cpu", __VA_ARGS__)
 
 extern "C" int64_t systemTime(int clock);
 extern "C" int sync_wait(int fd, int timeout);
@@ -77,26 +70,18 @@ static struct {  // only the drawing thread uses it, except "lock" and "unlock"
     float identity[16];
 } state;
 
-static bool can_lock() {
+void* lock_buffer(AHardwareBuffer* buffer, bool write) {
     if (!state.unlock) {
         void* library = dlopen("libnativewindow.so", RTLD_NOW);
         state.lock = (decltype(state.lock))dlsym(library, "AHardwareBuffer_lock");
         state.unlock = (decltype(state.unlock))dlsym(library, "AHardwareBuffer_unlock");
     }
-    return state.lock && state.unlock;
+    void* pixels = nullptr;
+    int error = state.lock(buffer, write ? AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN : AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &pixels);
+    return error ? nullptr : pixels;
 }
 
-static SkColorType color_type(uint32_t format) {
-    switch (format) {
-        case AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM: return kRGBA_8888_SkColorType;
-        case AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM: return kRGB_888x_SkColorType;
-        case AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM: return kRGB_565_SkColorType;
-        case AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT: return kRGBA_F16_SkColorType;
-        case AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM: return kRGBA_1010102_SkColorType;
-        case AHARDWAREBUFFER_FORMAT_R8_UNORM: return kAlpha_8_SkColorType;
-    }
-    return kUnknown_SkColorType;
-}
+void unlock_buffer(AHardwareBuffer* buffer) { state.unlock(buffer, nullptr); }
 
 // Windows
 
@@ -149,11 +134,8 @@ Frame get_frame(Pipeline* p) {
 }
 
 #define DRAW _ZN7android10uirenderer12skiapipeline18SkiaOpenGLPipeline4drawERKNS0_12renderthread5FrameERK6SkRectS9_RKNS0_13LightGeometryEPNS0_16LayerUpdateQueueERKNS0_4RectEbRKNS0_9LightInfoERKNSt3__16vectorINS_2spINS0_10RenderNodeEEENSL_9allocatorISP_EEEEPNS0_19FrameInfoVisualizerE
-#define NAME2(kind, name) NAME(kind, name)
-#define TEXT2(name) #name
-#define TEXT(name) TEXT2(name)
 Drawn original_draw(Pipeline*, const Frame&, const SkRect&, const SkRect&, const void*, void*, const void*, bool, const void*, const void*, void*) __asm__(TEXT(DRAW));
-Drawn draw(Pipeline*, const Frame&, const SkRect&, const SkRect&, const void*, void*, const void*, bool, const void*, const void*, void*) NAME2(virtual, DRAW);
+Drawn draw(Pipeline*, const Frame&, const SkRect&, const SkRect&, const void*, void*, const void*, bool, const void*, const void*, void*) NAME(virtual, DRAW);
 Drawn draw(Pipeline* p, const Frame& frame, const SkRect& screen_dirty, const SkRect& dirty, const void* light, void* layers, const void* content, bool opaque, const void* light_info, const void* nodes, void* profiler) {
     SkIRect wanted = dirty.roundOut();
     if (!wanted.intersect(SkIRect::MakeWH(frame.width, frame.height))) wanted = SkIRect::MakeWH(frame.width, frame.height);
@@ -205,28 +187,18 @@ sk_sp<SkSurface> layer_surface(GrRecordingContext*, SkBudgeted, const SkImageInf
 // Pictures in shared memory
 
 static void release_picture(const void*, void* buffer) {
-    state.unlock((AHardwareBuffer*)buffer, nullptr);
+    unlock_buffer((AHardwareBuffer*)buffer);
     AHardwareBuffer_release((AHardwareBuffer*)buffer);
 }
 
-static sk_sp<SkImage> picture(AHardwareBuffer* buffer, SkAlphaType alpha, sk_sp<SkColorSpace> space) {
-    AHardwareBuffer_Desc d;
-    AHardwareBuffer_describe(buffer, &d);
-    SkColorType type = color_type(d.format);
-    void* pixels = nullptr;
-    int error = type == kUnknown_SkColorType || !can_lock() ? -1 : state.lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &pixels);
-    if (error || !pixels) {
-        SAY("cannot read a picture of %ux%u, format %u: %d", d.width, d.height, d.format, error);
-        return nullptr;
-    }
-    AHardwareBuffer_acquire(buffer);
-    if (type == kRGB_888x_SkColorType) alpha = kOpaque_SkAlphaType;
-    SkImageInfo info = SkImageInfo::Make(d.width, d.height, type, alpha, std::move(space));
-    return SkImage::MakeFromRaster(SkPixmap(info, pixels, d.stride * info.bytesPerPixel()), release_picture, buffer);
+static sk_sp<SkImage> kept_picture(AHardwareBuffer* buffer, SkAlphaType alpha, sk_sp<SkColorSpace> space) {
+    sk_sp<SkImage> image = picture(buffer, alpha, std::move(space), release_picture);
+    if (image) AHardwareBuffer_acquire(buffer);
+    return image;
 }
 
 sk_sp<SkImage> image_from_buffer(AHardwareBuffer*, SkAlphaType, sk_sp<SkColorSpace>, int) NAME(hook, _ZN7SkImage23MakeFromAHardwareBufferEP15AHardwareBuffer11SkAlphaType5sk_spI12SkColorSpaceE15GrSurfaceOrigin);
-sk_sp<SkImage> image_from_buffer(AHardwareBuffer* buffer, SkAlphaType alpha, sk_sp<SkColorSpace> space, int) { return picture(buffer, alpha, std::move(space)); }
+sk_sp<SkImage> image_from_buffer(AHardwareBuffer* buffer, SkAlphaType alpha, sk_sp<SkColorSpace> space, int) { return kept_picture(buffer, alpha, std::move(space)); }
 
 void begin_upload(void*) NAME(hook, _ZN7android10uirenderer11EGLUploader13onBeginUploadEv);
 void begin_upload(void*) {}
@@ -235,14 +207,14 @@ bool upload(void*, const SkBitmap&, const void*, AHardwareBuffer*) NAME(hook, _Z
 bool upload(void*, const SkBitmap& bitmap, const void*, AHardwareBuffer* buffer) {
     AHardwareBuffer_Desc d;
     AHardwareBuffer_describe(buffer, &d);
-    void* pixels = nullptr;
+    void* pixels = lock_buffer(buffer, true);
     SkImageInfo info = bitmap.info().makeColorType(color_type(d.format));
-    if (!can_lock() || state.lock(buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &pixels) || !pixels) {
+    if (!pixels) {
         SAY("cannot write a picture of %ux%u, format %u", d.width, d.height, d.format);
         return false;
     }
     bool good = bitmap.readPixels(info, pixels, d.stride * info.bytesPerPixel(), 0, 0);
-    state.unlock(buffer, nullptr);
+    unlock_buffer(buffer);
     return good;
 }
 
@@ -268,7 +240,7 @@ Texture* make_texture(Texture* t, void*, AHardwareBuffer*) {
 void make_image(Texture*, AHardwareBuffer*, int, void*) NAME(hook, _ZN7android10uirenderer25AutoBackendTextureRelease9makeImageEP15AHardwareBuffer19android_dataspace_tP15GrDirectContext);
 void make_image(Texture* t, AHardwareBuffer* buffer, int dataspace, void*) {
     SkImage* old = t->image;
-    t->image = picture(buffer, kPremul_SkAlphaType, android::uirenderer::DataSpaceToColorSpace(dataspace)).release();
+    t->image = kept_picture(buffer, kPremul_SkAlphaType, android::uirenderer::DataSpaceToColorSpace(dataspace)).release();
     if (old) old->unref();
 }
 
@@ -284,7 +256,7 @@ int fence_wait(int fence, void*) { return fence < 0 ? 0 : sync_wait(fence, 3000)
 
 #define DRAW_LAYER _ZN7android10uirenderer12skiapipeline13LayerDrawable9DrawLayerEP18GrRecordingContextP8SkCanvasPNS0_5LayerEPK6SkRectSB_b
 bool original_draw_layer(const void* context, SkCanvas*, void*, const SkRect*, const SkRect*, bool) __asm__(TEXT(DRAW_LAYER));
-bool draw_layer(const void* context, SkCanvas*, void*, const SkRect*, const SkRect*, bool) NAME2(calls, DRAW_LAYER);
+bool draw_layer(const void* context, SkCanvas*, void*, const SkRect*, const SkRect*, bool) NAME(calls, DRAW_LAYER);
 bool draw_layer(const void* context, SkCanvas* canvas, void* layer, const SkRect* from, const SkRect* to, bool transform) {
     return original_draw_layer(canvas, canvas, layer, from, to, transform);  // it only looks whether there is a context
 }
