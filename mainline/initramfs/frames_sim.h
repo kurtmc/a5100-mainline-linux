@@ -1,11 +1,12 @@
 /* A pretend camera for testing picture.h on a PC. A sync every 20 ms, half 1 begins a picture. At that sync the armed table fires and START waits; it runs only if the capture chain was set up and started in the half before.
  * A start that fires while no chain waits jams for good, as on the real camera (build/live/take6 and take9). Any write that is not in Sony's traces ends the test, so does work in the wrong half.
+ * The front end takes the picture only if its bank was filled for it before the request, or else reports event 10 and jams the start, as in build/live/take10. The request must be cleared after each picture.
  * The writer takes the picture only if it was started before, and must not be started again until that is acknowledged. NOCHAIN: a chain that never answers. sony_runs: Sony's software makes the pictures, for check_test.c. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "chain.h"
-static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written;
+static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken;
 static unsigned int *reg(unsigned int a) { for (int i = 0; i < 8192; i++) { if (reg_a[i] == a) return &reg_v[i]; if (!reg_a[i]) { reg_a[i] = a; return &reg_v[i]; } } abort(); }
 #define FAIL(...) do { printf("BAD at %u us: ", t); printf(__VA_ARGS__); printf("\n"); exit(9); } while (0)
 static void sync_pulse(void)
@@ -23,7 +24,7 @@ static void sync_pulse(void)
 			if (*reg(0xfc016fe0 + 4 * i) != want[i]) FAIL("armed with a wrong table");
 		*reg(0xfc080104) |= 0x10; *reg(0xfc0a2210) |= 1;
 	}
-	if (!getenv("NOCHAIN") && !jammed && *reg(0xfc0a2210) & 1 && *reg(0xf3000410) == 1 && *reg(0xf3020610) == 1 && *reg(0xf3002400) == 0x803 && *reg(0xf3020280) == 3 && *reg(0xf3120038) == 0x10101) {
+	if (!getenv("NOCHAIN") && !jammed && !broken && *reg(0xfc0a2210) & 1 && *reg(0xf3000410) == 1 && *reg(0xf3020610) == 1 && *reg(0xf3002400) == 0x803 && *reg(0xf3020280) == 3 && *reg(0xf3120038) == 0x10101) {
 		*reg(0xfc0a2210) = *reg(0xf3000410) = *reg(0xf3020610) = 0x10000;
 		*reg(0xf3c30030) = 2 * t + 1920; *reg(0xf3c30004) |= 0x10; *reg(0xfc088300) = 0;
 		ran_at = t; writer = writer == 1 ? 2 : writer;
@@ -37,8 +38,9 @@ static void sony(void)
 	unsigned int half = *reg(0xf3402028) & 1, since = 20000 - (next_sync - t);
 
 	if (writer == 3) writer = *reg(0xf3881000) = 0;
+	if (pend8) { pend8 = 0; *reg(0xfc0100fc) &= ~1u; }
 	if (half && sony_step == 3 && since > 2300) { *reg(0xfc080108) = 8; for (int i = 0; i < 6; i++) *reg(0xfc016fe0 + 4 * i) = 0; sony_step = 4; }
-	if (half && sony_step == 4 && since > 3100) { *reg(0xfc0100fc) = expected_bank << 4 | 0x20000000; expected_bank ^= 1; asked = 1; sony_step = 0; }
+	if (half && sony_step == 4 && since > 3100) { *reg(0xfc0100fc) = expected_bank << 4 | 0x20000001; expected_bank ^= 1; asked = 1; sony_step = 0; }
 	if (!half && sony_step == 0 && since > 1800) { for (int i = 0; i < 6; i++) *reg(0xfc016fe0 + 4 * i) = table[i]; *reg(0xfc080104) = 0; *reg(0xfc080108) = 0x18; armed_at = t; sony_step = 1; }
 	if (!half && sony_step == 1 && since > 2600 && !writer) { writer = 1; *reg(0xf3002400) = 0x803; }
 	if (!half && sony_step == 1 && since > 15800) { *reg(0xf3120038) = 0x10101; *reg(0xf3020280) = 3; *reg(0xf3000410) = 1; sony_step = 2; }
@@ -51,6 +53,7 @@ static unsigned int now_us(void)
 	if (sony_runs) sony();
 	if (ran_at && t - ran_at > 8000 && *reg(0xf3000410)) { *reg(0xf3000410) = *reg(0xf3020610) = *reg(0xfc0a2210) = 0; *reg(0xf3002400) = 0x802; *reg(0xf3000048) |= 0x8000000; *reg(0xf302042c) |= 0x3000000; }
 	if (writer == 2 && t - ran_at > 9500) { writer = 3; *reg(0xf3881000) |= 0x10; written++; }
+	if (ran_at && t - ran_at > 8450 && !asked && !broken) { broken = pend10 = 1; *reg(0xfc0a0020) = 2; fprintf(stderr, "sim: the front end took nothing at %u us\n", t); }
 	if (ran_at && t - ran_at > 12300) { ran_at = 0; if (asked) { pend8 = 1; asked = 0; frames_done++; *reg(0xf3000048) |= 0x4000000; } }
 	return t;
 }
@@ -58,7 +61,9 @@ static unsigned int chain_word(unsigned int a)
 {
 	static const unsigned int to[2][4] = { { 0xfc09a400, 0xfc010100, 0xfc010140, 0xfc010490 }, { 0xfc09a400, 0xfc010f00, 0xfc010f40, 0xfc011290 } }, size[4] = { 0x4ff, 0x3f, 0x34f, 0xa6f };
 	int b = a >= 0x9391b1e0; unsigned int o = a - (b ? 0x9391b1e0 : 0x9391b100), i = o / 32, base = a - o % 32;
-	switch (o % 32) { case 0: return size[i]; case 4: return i ? 0x9391c000 : 0x937aec00; case 8: return getenv("BADCHAIN") ? 0x80000000 : to[b][i]; case 20: return i < 3 ? (base + 32) | 1 : 0; }
+	static const unsigned int from[2][4] = { { 0x937ae700, 0x9391b480, 0x9391b4e0, 0x9391c620 }, { 0x937aec00, 0x9391b480, 0x9391b840, 0x9391c620 } };
+
+	switch (o % 32) { case 0: return size[i]; case 4: return from[b][i]; case 8: return getenv("BADCHAIN") ? 0x80000000 : to[b][i]; case 20: return i < 3 ? (base + 32) | 1 : 0; }
 	return 0x30700;
 }
 static unsigned int rd(unsigned int a)
@@ -68,7 +73,7 @@ static unsigned int rd(unsigned int a)
 	if (a == 0xf2a30020) return 0x0107030e;
 	if (a >= 0x9391b100 && a < 0x9391b260) return chain_word(a);
 	if (a >> 28 == 9) return a;
-	if (a == 0xfc01ff00) return pend8 ? 8 : *reg(0xfc080104) ? 11 : 31;
+	if (a == 0xfc01ff00) return pend10 ? 10 : pend8 ? 8 : *reg(0xfc080104) ? 11 : 31;
 	if (a == 0xfc0100fc && !*reg(a)) return 0x10;	/* bank 1 was the last one under Sony */
 	if (a == 0xfc080108) return *reg(a) ? *reg(a) : 8;
 	if (a == 0xfc01f018) return pend8 ? 0x4000000 : 0;
@@ -87,15 +92,24 @@ static void wr(unsigned int a, unsigned int v)
 	else if (a == 0xfc0100fc && !(v & 0x1000000) && ((v & ~0x30000000u) == 1 || (v & ~0x30000000u) == 0x11)) {
 		if ((v >> 4 & 1) != expected_bank) FAIL("wrong bank");
 		if (!half || since > 8000) FAIL("asked in the wrong place");
-		expected_bank ^= 1; asked = 1; *reg(a) = (v & ~1u) | 0x20000000; }
-	else if (a == 0xfc0100fc && !(v & ~0x30000010u)) *reg(a) = v;
+		if (*reg(a) & 1) FAIL("the last request was not cleared");
+		if (filled[expected_bank] != 0x1300) FAIL("asked with %x bytes of settings", filled[expected_bank]);
+		filled[expected_bank] = 0; expected_bank ^= 1; asked = 1; *reg(a) = v | 0x20000000; }
+	else if (a == 0xfc0100fc && !(v & 1)) *reg(a) = v;
 	else if ((a == 0xfc0100f4 && !v) || (a == 0xfc01e018 && v == 0x8000000)) ;
 	else if (a == 0xf3c30008 && v == 0x40) *reg(0xf3c30004) &= ~v;
 	else if (a == 0xfc080104 && v) { *reg(a) &= ~v; cleared = 1; }
 	else if (a == 0xfc080108 && (v == 8 || v == 0x18)) { if (v == 0x18) { if (half) FAIL("armed in the wrong half"); armed_at = t; } *reg(a) = v; }
 	else if (a >= 0xfc016fe0 && a <= 0xfc016ff4) { if (v && *reg(0xfc080108) & 0x10) FAIL("table changed while armed"); *reg(a) = v; }
 	else if (a == 0xfc088800 || a == 0xfc088808 || (a >= 0xfc088300 && a <= 0xfc0883c4)) { if (a == 0xfc088300 && *reg(a)) FAIL("message loaded twice"); *reg(a) = v; messages += a == 0xfc0883c4; }
-	else if (bank >= 0) ;
+	else if (a == 0xfc0a0020 && v == *reg(a)) { *reg(a) = pend10 = 0; cleared = 1; }
+	else if (bank >= 0) {	/* the shared table first, then the bank's own three parts */
+		static unsigned int shared;
+		if (!half || since > 8000) FAIL("settings copied in the wrong place");
+		if (bank == 2) { shared = a == 0xfc09a400 ? 4 : shared + 4; return; }
+		if (bank != (int)expected_bank) FAIL("settings for the wrong bank");
+		if (a == (bank ? 0xfc010f00 : 0xfc010100)) { if (v < 0x537afa00 || v > 0x537b01f8 || (v - 0x537afa00) % 0x88) FAIL("bad picture name %x", v); filled[bank] = shared; shared = 0; }
+		filled[bank] += 4; }
 	else if ((a == 0xf3120038 || a == 0xf3000038) && (v & ~0x10000u) == 0x101) { if (since > 5000 && (half || !(v >> 16))) FAIL("chain started in the wrong half"); *reg(a) = v; }
 	else if (a == 0xf3100038 && (v & ~0x10000u) == 0x100) *reg(a) = v;
 	else if (a == 0xf3120048 || a == 0xf3000048) *reg(a) &= ~v;

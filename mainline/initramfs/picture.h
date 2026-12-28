@@ -3,13 +3,15 @@
  *
  * The sensor link gives a sync every 20 ms, a picture is two of them long. Bit 0 of HALF tells which half it is. Times in ms after the sync, as recorded in Sony's live view (build/live/take6):
  *   half 0:  0.03 link bits, 1.8 arm the start, 2.5 set up the capture chain and start the engine that writes the picture to memory, 16 start the chain and load the sensor message
- *   half 1:  (the start fires by itself) 0.03 link bits, 2.4 disarm, 3.0 ask the front end for the picture
+ *   half 1:  (the start fires by itself) 0.03 link bits, 2.4 disarm, then copy the settings into the front end's bank and ask it for the picture. The front end begins to take it at 8.9 and reports it at 12.3
+ * The settings must be copied for every picture. Without that the front end reports event 10 at 8.5 and takes nothing, and the next start jams (measured in take10).
  * The start only runs if the chain waits for it. A start that fires without a chain jams the start for good: START reads 1 until the camera restarts (measured in take6 and take9).
  * So the start is armed after the chain was started, unless Sony's order is asked for, and a start that somebody else left armed without a chain is disarmed. Every write was traced in Sony's code with tools/live_call.py and tools/live_chain.py.
  */
 #include "chain.h"
 
-#define FE_REQUEST	0xfc0100fc
+#define FE_REQUEST	0xfc0100fc	/* bit 0: asked, bit 4: with the settings of this bank */
+#define FE_FRAME	0xfc0100f0	/* the name of the last picture: the first word of its settings */
 #define FE_STATUS	0xfc0100f8
 #define BANK_BITS	0x01110011	/* the bits that Sony's request replaces */
 #define HALF		0xf3402028
@@ -17,6 +19,9 @@
 #define CAPTURE		0xf3000410	/* first and last unit of the chain. Bit 0: waits for a start, bit 16: takes a picture */
 #define OUTPUT		0xf3020610
 #define SETUP_DONE	0xf3002400	/* bit 0: the chain and the writer are set up for a picture that did not come yet */
+#define FRAME_FIRST	0x537afa00	/* Sony names pictures by the address of their entry in a ring of 16 */
+#define FRAME_LAST	0x537b01f8
+#define FRAME_SIZE	0x88
 #define MESSAGE_WAITS	0xfc088300	/* the sensor message is loaded and not sent yet */
 #define SET(list) for (unsigned int i = 0; i < sizeof(list) / sizeof(list[0]); i++) wr(list[i][0], list[i][1])
 
@@ -34,9 +39,39 @@ static const unsigned char message[] = {
 /* The front end's events (interrupt 136): fc01ff00 names the one that waits. */
 #define EVENTS		14
 static const struct event { unsigned int status, bit, clear; } events[EVENTS] = {
-	[0] = { 0xfc088904, 1, 0xfc088904 }, [8] = { 0xfc01f018, 0x4000000, 0xfc01f01c }, [9] = { 0xfc0a0014, 1, 0xfc0a0014 }, [10] = { 0xfc0a0020, 1, 0xfc0a0020 },
+	[0] = { 0xfc088904, 1, 0xfc088904 }, [8] = { 0xfc01f018, 0x4000000, 0xfc01f01c }, [9] = { 0xfc0a0014, 0xffffffff, 0xfc0a0014 }, [10] = { 0xfc0a0020, 0xffffffff, 0xfc0a0020 },
 	[11] = { 0xfc080104, 0xffffffff, 0xfc080104 }, [12] = { 0xfc080110, 1, 0xfc080110 }, [13] = { 0xfc01f018, 0x80000000, 0xfc01f01c },
 };
+
+/* Sony's copy commands for the settings of bank 0 and 1, four each: size - 1, from, to, .., next | 1. Its DMA controller runs them for every picture (3a1b68), here the processor does. */
+static const unsigned int bank_copy[2] = { 0x9391b100, 0x9391b1e0 };
+static const unsigned int bank_to[2][4] = { { 0xfc09a400, 0xfc010100, 0xfc010140, 0xfc010490 }, { 0xfc09a400, 0xfc010f00, 0xfc010f40, 0xfc011290 } };
+static const unsigned int bank_size[4] = { 0x500, 0x40, 0x350, 0xa70 };
+
+/* True if the commands are in memory and read only from the two places that the loader maps. */
+static int bank_ready(int bank)
+{
+	for (unsigned int i = 0, c = bank_copy[bank]; i < 4; i++, c += 32) {
+		unsigned int from = rd(c + 4);
+
+		if (rd(c) != bank_size[i] - 1 || rd(c + 8) != bank_to[bank][i] || rd(c + 20) != (i < 3 ? (c + 32) | 1 : 0) || from & 3 ||
+		    !((from >= 0x937ae000 && from + bank_size[i] <= 0x937b0000) || (from >= 0x9391b000 && from + bank_size[i] <= 0x9391e000)))
+			return 0;
+	}
+	return 1;
+}
+
+static void bank_load(int bank)
+{
+	unsigned int last = rd(FE_FRAME), name = last >= FRAME_FIRST && last < FRAME_LAST ? last + FRAME_SIZE : FRAME_FIRST;
+
+	for (unsigned int i = 0; i < 4; i++) {
+		unsigned int from = rd(bank_copy[bank] + 32 * i + 4);
+
+		for (unsigned int o = 0; o < bank_size[i]; o += 4)
+			wr(bank_to[bank][i] + o, i == 1 && !o ? name : rd(from + o));
+	}
+}
 
 /* Returns the number of the event that was acknowledged, or -1. */
 static int front_end_event(void)
@@ -47,6 +82,11 @@ static int front_end_event(void)
 		return -1;
 	wr(events[n].clear, v);
 	wr(0xfc01ff00, 1);
+	if (n == 8) {	/* the picture is complete, 5c0804 */
+		wr(0xfc0100f4, 0);
+		if (!(rd(FE_STATUS) & 0x30))	/* no bank is in use */
+			wr(FE_REQUEST, rd(FE_REQUEST) & ~1u);
+	}
 	return n;
 }
 
@@ -65,13 +105,14 @@ static const struct unit { unsigned int status, bit, writes, write[6][2]; } unit
 	[WRITER_DONE] = { 0xf3881000, 0xf0, 2, { { 0xf3881000, 0xf0 }, { 0xf3880034, 1 } } },											/* 40 */
 };
 
-enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, STEPS, NOTHING = -1 };
+enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, STEPS, NOTHING = -1 };
+static const unsigned int plan_steps[3] = { 4, 3, 4 };
 static const struct step { unsigned int us; int what; } plan[3][4] = {
 	{ { 2500, SETUP }, { 15500, GO }, { 15600, ARM }, { 15700, MESSAGE } },
-	{ { 2400, DISARM }, { 3000, REQUEST } },
+	{ { 2400, DISARM }, { 2450, LOAD }, { 3000, REQUEST } },
 	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
 };
-struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer; };
+struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded; };
 
 /* Returns the units whose interrupt was acknowledged, one bit each. */
 static unsigned int unit_interrupts(struct cycle *c)
@@ -107,13 +148,17 @@ static void cycle_begin(struct cycle *c)
 {
 	for (unsigned int i = 0; i < sizeof(*c) / 4; i++)
 		((unsigned int *)c)[i] = 0;
-	c->bank = (rd(FE_REQUEST) >> 4 & 1) ^ !(rd(FE_REQUEST) & 1);	/* a request that still waits is repeated, otherwise it is the other bank's turn */
+	c->bank = ~rd(FE_REQUEST) >> 4 & 1;	/* the other one than the last request, which may still be running */
 	c->armed = rd(0xfc080108) >> 4 & 1;	/* taken over from Sony's software */
 	c->pictures = rd(CAPTURE) & rd(OUTPUT) & 1;
 	c->writing = rd(SETUP_DONE) & 1;
 	if (c->armed && !c->pictures)
 		disarm(c);
 	wr(0xf3c30008, 0x40);	/* an old sync */
+	if (rd(START) >> 16 & 1 && !(rd(FE_REQUEST) & 1)) {	/* a picture began and nobody asked for it yet: go on in this half */
+		c->sync_at = rd(0xf3c30038);
+		c->half = c->synced = c->pictures = 1;
+	}
 }
 
 /* True between two pictures: the last one is complete and no start is armed. Stop only here. */
@@ -139,7 +184,8 @@ static void load(const unsigned int (*list)[2], unsigned int n, unsigned int oth
 static int cycle_step(struct cycle *c, int send)
 {
 	unsigned int us, v;
-	const struct step *s = plan[c->half ? 1 : c->sony_order ? 2 : 0];
+	unsigned int row = c->half ? 1 : c->sony_order ? 2 : 0;
+	const struct step *s = plan[row];
 
 	if (rd(0xf3c30004) & 0x40) {	/* sync 6 */
 		wr(0xf3c30008, 0x40);
@@ -148,7 +194,7 @@ static int cycle_step(struct cycle *c, int send)
 	}
 	us = (ticks() - c->sync_at) / 2;
 	if (c->synced == 2 && us >= 30) {
-		c->late += c->next < (c->half ? 2 : 4) && c->count[SYNC];
+		c->late += c->next < plan_steps[row] && c->count[SYNC];
 		c->synced = 1;
 		c->next = 0;
 		if ((v = rd(0xf3120048)))
@@ -159,7 +205,7 @@ static int cycle_step(struct cycle *c, int send)
 		c->count[SYNC]++;
 		return SYNC;
 	}
-	if (c->synced != 1 || c->next >= (c->half ? 2 : 4) || us < s[c->next].us)
+	if (c->synced != 1 || c->next >= plan_steps[row] || us < s[c->next].us)
 		return NOTHING;
 	s += c->next++;
 	switch (s->what) {
@@ -195,13 +241,22 @@ static int cycle_step(struct cycle *c, int send)
 			return NOTHING;
 		disarm(c);
 		break;
-	case REQUEST:
+	case LOAD:
 		if (!c->pictures)
 			return NOTHING;
 		if (rd(FE_STATUS) & 0x10u << c->bank) {
 			c->busy++;
 			return NOTHING;
 		}
+		if (!bank_ready(c->bank))
+			return NOTHING;
+		bank_load(c->bank);
+		c->loaded = 1;
+		break;
+	case REQUEST:
+		if (!c->loaded)
+			return NOTHING;
+		c->loaded = 0;
 		wr(FE_REQUEST, (rd(FE_REQUEST) & ~BANK_BITS) | c->bank << 4 | 1);
 		c->bank ^= 1;
 		break;

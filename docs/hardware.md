@@ -98,10 +98,13 @@ From Sony's code:
 - When nothing is armed, the last picture completes by itself after the software stops, and the 20 ms sync goes on (measured).
 - The switch is not the reason. The same table and request, done before the switch with Sony's software stopped, brought no picture either (measured with `mainline/nloader/check.h`).
 
-- A request is 0xfc0100fc bit 0, with the settings bank in bit 4 (0x5c0724).
+- A request is 0xfc0100fc bit 0, with the settings bank in bit 4 (0x5c0724). It is not enough by itself, see the next list.
 
-What was missing, from Sony's code run offline on the memory of a camera in live view. Not yet proven on the camera: the one run with the full cycle (28 December 2026, 13:44) began with a jammed start, so it says nothing about the cycle.
+What was missing, from Sony's code run offline on the memory of a camera in live view. Not yet proven on the camera. The run of 13:44 on 28 December 2026 began with a jammed start. In the run of 14:19 the start and the capture chain ran once under this cycle, as under Sony, but the front end took nothing: it reported event 10 at 8.5 ms, and the next start jammed. The first point of the list was missing in that run.
 
+- The front end's settings must be copied into its bank again for every picture, before the request. After event 12 in half 1 Sony's code (0x3a24a0, 0x3a1b68) writes the picture's name and a control word into a block in memory, and a DMA controller copies four blocks: 0x500 bytes to 0xfc09a400 for both banks, then 0x40, 0x350 and 0xa70 bytes to 0xfc010100, 0xfc010140 and 0xfc010490 for bank 0 or 0xfc010f00, 0xfc010f40 and 0xfc011290 for bank 1. The copy commands are at 0x9391b100 and 0x9391b1e0. When the copy is complete, 0x3a1750 sends the request.
+- After event 8 Sony's code (0x5c0804) writes 0 to 0xfc0100f4 and clears bit 0 of the request. The hardware does not clear it.
+- 0xfc0100f0 is the name of the last picture, the first word of its settings. Sony uses the address of an entry in a ring of 16, 0x537afa00 to 0x537b01f8.
 - The capture units must be set up and started again for every picture. The live view task (0x9738) does it: about 550 register writes for the setup and 350 for the start, the last of them being the start bits 0xf3000c10 to 0xf3000410, 0xf3120410 and 0xf3120310. `tools/live_chain.py header` writes them to `mainline/initramfs/chain.h`.
 - A second engine at 0xf3880000 takes the picture from the capture chain and writes it to memory. A job of the live view task (0x2d8fb4) sets it up and starts it for every picture with 183 register writes. 0xf38812a0 is the buffer, 0x14a28800 or 0x14cd9000, counted from 0x80000000. Interrupt 40 says that it is done: write 0xf0 to 0xf3881000, then set bit 0 of 0xf3880034.
 - The buffer holds 1024x570 pixels, 1024 bytes and a gap of 128 per line, compressed in blocks of 64 bytes. The format is not decoded. Sony's engines read it in two more passes for every picture (found in Sony's code and in the DMA lists, not tried under mainline):
@@ -117,8 +120,10 @@ The cycle, in ms after the start fires:
 |---|---|
 | 0 | half 1 begins, the table fires |
 | 2.4 | disarm the table |
-| 3 | request the next picture |
-| 12.3 | event 8, picture done |
+| 2.5 | copy the settings into the front end's bank |
+| 3.1 | request the picture |
+| 8.9 | the front end begins to take the picture |
+| 12.3 | event 8, picture done: clear the request |
 | 20 | half 0 begins |
 | 21.8 | arm the table |
 | 22.5 | set up the capture units, set up and start the engine that writes to memory |
