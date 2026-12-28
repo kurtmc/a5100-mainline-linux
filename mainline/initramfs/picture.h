@@ -4,7 +4,8 @@
  * The sensor link gives a sync every 20 ms, a picture is two of them long. Bit 0 of HALF tells which half it is. Times in ms after the sync, as recorded in Sony's live view (build/live/take6):
  *   half 0:  0.03 link bits, 1.8 arm the start, 2.5 set up the capture chain, 16 start the chain and load the sensor message
  *   half 1:  (the start fires by itself) 0.03 link bits, 2.4 disarm, 3.0 ask the front end for the picture
- * The start only runs if the chain waits for it. Every write was traced in Sony's code with tools/live_call.py and tools/live_chain.py.
+ * The start only runs if the chain waits for it. A start that fires without a chain jams the start for good: START reads 1 until the camera restarts (measured in take6 and take9).
+ * So the start is armed after the chain was started, unless Sony's order is asked for, and a start that somebody else left armed without a chain is disarmed. Every write was traced in Sony's code with tools/live_call.py and tools/live_chain.py.
  */
 #include "chain.h"
 
@@ -12,6 +13,9 @@
 #define FE_STATUS	0xfc0100f8
 #define BANK_BITS	0x01110011	/* the bits that Sony's request replaces */
 #define HALF		0xf3402028
+#define START		0xfc0a2210	/* bit 0: a start waits, bit 16: the picture runs */
+#define CAPTURE		0xf3000410	/* first and last unit of the chain. Bit 0: waits for a start, bit 16: takes a picture */
+#define OUTPUT		0xf3020610
 #define MESSAGE_WAITS	0xfc088300	/* the sensor message is loaded and not sent yet */
 #define SET(list) for (unsigned int i = 0; i < sizeof(list) / sizeof(list[0]); i++) wr(list[i][0], list[i][1])
 
@@ -75,23 +79,16 @@ static unsigned int unit_interrupts(void)
 }
 
 enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, STEPS, NOTHING = -1 };
-static const struct step { unsigned int us; int what; } plan[2][4] = {
-	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16100, MESSAGE } },
+static const struct step { unsigned int us; int what; } plan[3][4] = {
+	{ { 2500, SETUP }, { 15500, GO }, { 15600, ARM }, { 15700, MESSAGE } },
 	{ { 2400, DISARM }, { 3000, REQUEST } },
+	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
 };
-struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late; };
+struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order; };
 
 static unsigned int ticks(void) { return rd(0xf3c300e0); }	/* 2 MHz */
 
 static const unsigned int link_at[3][2] = { { 0xf3120038, 0x101 }, { 0xf3000038, 0x101 }, { 0xf3100038, 0x100 } };
-
-static void cycle_begin(struct cycle *c)
-{
-	for (unsigned int i = 0; i < sizeof(*c) / 4; i++)
-		((unsigned int *)c)[i] = 0;
-	c->bank = (rd(FE_REQUEST) >> 4 & 1) ^ !(rd(FE_REQUEST) & 1);	/* a request that still waits is repeated, otherwise it is the other bank's turn */
-	wr(0xf3c30008, 0x40);	/* an old sync */
-}
 
 static void disarm(struct cycle *c)
 {
@@ -101,11 +98,29 @@ static void disarm(struct cycle *c)
 	c->armed = 0;
 }
 
+static void cycle_begin(struct cycle *c)
+{
+	for (unsigned int i = 0; i < sizeof(*c) / 4; i++)
+		((unsigned int *)c)[i] = 0;
+	c->bank = (rd(FE_REQUEST) >> 4 & 1) ^ !(rd(FE_REQUEST) & 1);	/* a request that still waits is repeated, otherwise it is the other bank's turn */
+	c->armed = rd(0xfc080108) >> 4 & 1;	/* taken over from Sony's software */
+	c->pictures = rd(CAPTURE) & rd(OUTPUT) & 1;
+	if (c->armed && !c->pictures)
+		disarm(c);
+	wr(0xf3c30008, 0x40);	/* an old sync */
+}
+
+/* True between two pictures: the last one is complete and no start is armed. Stop only here. */
+static int cycle_rests(const struct cycle *c)
+{
+	return c->synced == 1 && c->half && !c->armed && (ticks() - c->sync_at) / 2 >= 17000;
+}
+
 /* Call this all the time. Does what is due and returns that step, or NOTHING. */
 static int cycle_step(struct cycle *c, int send)
 {
 	unsigned int us, v;
-	const struct step *s;
+	const struct step *s = plan[c->half ? 1 : c->sony_order ? 2 : 0];
 
 	if (rd(0xf3c30004) & 0x40) {	/* sync 6 */
 		wr(0xf3c30008, 0x40);
@@ -125,11 +140,12 @@ static int cycle_step(struct cycle *c, int send)
 		c->count[SYNC]++;
 		return SYNC;
 	}
-	if (c->synced != 1 || c->next >= (c->half ? 2 : 4) || us < plan[c->half][c->next].us)
+	if (c->synced != 1 || c->next >= (c->half ? 2 : 4) || us < s[c->next].us)
 		return NOTHING;
-	s = &plan[c->half][c->next++];
+	s += c->next++;
 	switch (s->what) {
 	case ARM:
+		c->jammed += rd(START) & 1;
 		SET(start_table);
 		wr(0xfc080104, 0x10);
 		wr(0xfc080108, rd(0xfc080108) | 0x10);
@@ -140,7 +156,7 @@ static int cycle_step(struct cycle *c, int send)
 			unsigned int a = chain_setup[i][0];
 
 			v = chain_setup[i][1];
-			for (unsigned int k = 0; c->pictures & 1 && k < 2; k++)
+			for (unsigned int k = 0; c->bank && k < 2; k++)	/* the bank also alternates, and it is known after a restart of this loop */
 				if (a == chain_swap[k])
 					v ^= 0xc01c6080 ^ 0xc0184200;
 			wr(a, v);

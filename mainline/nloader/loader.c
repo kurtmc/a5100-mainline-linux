@@ -164,8 +164,8 @@ int init_module(void)
 			return -ENOMEM;
 	if (!(check_log = __arm_ioremap(CHECK_LOG, CHECK_SIZE, MT_DEVICE)))
 		return -ENOMEM;
-	check_sony(check_log);
 	printk("a5100-nload: starting the mainline kernel\n");
+	check_sony(check_log);	/* returns at the moment to stop Sony's software, so nothing slow may follow */
 #ifdef REHEARSAL	/* the emulated kernel does not start the watchdog that is on after a normal start (cxd90014_wdt_start in Sony's wdt.c) */
 	*reg(0xf2402000) = 0x80000012;
 	*reg(0xf2402008) = 500500;
