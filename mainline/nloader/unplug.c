@@ -3,6 +3,7 @@
  * Tell Sony's 3.0 software that the USB cable is out while it is still in, so that live view can start and nobody has to pull it.
  * Sony's driver (drivers/usb/f_usb/usb_otg.c, published by Sony) reads the cable's power line when it changes and calls fusb_notify_vbus(). This makes the same call.
  * That function is not exported. It is found by its distance from one that is, and every word of both is compared first, so another kernel is left alone.
+ * Built with -DPLUG it reports the cable as in again, so the laptop can fetch what was recorded.
  * Touches no register and no flash. The module never stays loaded.
  */
 typedef unsigned int u32;
@@ -16,6 +17,15 @@ extern int fusb_otg_get_vbus(void);
 #define ON		0
 #define OFF		1
 #define LITERAL		12		/* the word after fusb_otg_get_vbus() that points to the driver's state */
+#ifdef PLUG
+#define NEW		ON
+#define NAME		"a5100_plug"
+#define SAID		"in"
+#else
+#define NEW		OFF
+#define NAME		"a5100_unplug"
+#define SAID		"out"
+#endif
 #define ECANCELED	125		/* done, and do not stay loaded */
 #define EALREADY	114
 #define ENODEV		19
@@ -38,10 +48,10 @@ int init_module(void)
 	fusb = *(u32 **)get[LITERAL];
 	if (!fusb)
 		return -ENODEV;
-	if (fusb[STATE] != ON)
+	if (fusb[STATE] == NEW)
 		return -EALREADY;
-	((void (*)(u32 *, u32))notify)(fusb, OFF);
-	printk("a5100-unplug: cable reported as out\n");
+	((void (*)(u32 *, u32))notify)(fusb, NEW);
+	printk("a5100-unplug: cable reported as " SAID "\n");
 	return -ECANCELED;
 }
 
@@ -57,4 +67,4 @@ struct module_record {
 };
 _Static_assert(sizeof(struct module_record) == 0x12c, "module record size");
 __attribute__((section(".gnu.linkonce.this_module"), used))
-struct module_record __this_module = { .name = "a5100_unplug", .init = init_module };
+struct module_record __this_module = { .name = NAME, .init = init_module };

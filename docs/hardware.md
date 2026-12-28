@@ -26,7 +26,7 @@ Addresses are physical. "Measured" means seen on a camera, "traced" means read f
 | 1.4 | Wi-Fi chip reset |
 | 6.2 | Wi-Fi power. Without it the chip answers but never becomes ready |
 | 2.5, 10.6 | SD card power: 2.5 on, wait, then 10.6. Off in the other order |
-| 0.6 | power for a Memory Stick in the same slot (from the settings of that driver) |
+| 0.6 | use unknown, do not drive |
 | 3.20 | flash unit. **Do not drive** |
 | 5.4 | lens line. **Do not drive** |
 
@@ -92,7 +92,7 @@ Fujitsu F_USB20HDC at 0xf0210000. The driver here uses plain register transfers,
 
 ## Live view pictures
 
-`mainline/initramfs/photo.c` is a small camera: live view, and a colour picture of 640x360 saved as a JPEG file for each press of the shutter button or on a timer. On the camera the timer has been used, with files saved on the memory card. `liveview_sim.h` is a pretend camera to test it on a PC. Full resolution is not started. `tools/live_takeover.py` switches to mainline while Sony's live view runs, so the sensor and the picture hardware are already set up. Live view only runs with the USB cable out. Nobody has to pull it: `mainline/nloader/unplug.c` calls the function that Sony's USB driver calls when the cable's power goes away (fusb_notify_vbus, 0x401da614 in the normal 3.10 kernel, 0x401781b8 in the update kernel). The driver looks at the power line again only when it changes, when it starts and after sleep. Then `livesnap.c` pulls GPIO 0.1 low for 0.4 s, which is a half press. This works on the camera (run 22, 18:24): live view came up 20 to 30 seconds later with the cable in and nobody near the buttons, and mainline followed. Switching off the USB port of the laptop is not enough: the camera stays on its USB screen (tried).
+`mainline/initramfs/photo.c` is a small camera: live view, and a colour picture of 640x360 saved as a JPEG file for each press of the shutter button or on a timer. Both have been used on the camera, with files saved on the memory card. `liveview_sim.h` is a pretend camera to test it on a PC. Full resolution is not started. `tools/live_takeover.py` switches to mainline while Sony's live view runs, so the sensor and the picture hardware are already set up. Live view only runs with the USB cable out. Nobody has to pull it: `mainline/nloader/unplug.c` calls the function that Sony's USB driver calls when the cable's power goes away (fusb_notify_vbus, 0x401da614 in the normal 3.10 kernel, 0x401781b8 in the update kernel). The driver looks at the power line again only when it changes, when it starts and after sleep. Then `livesnap.c` pulls GPIO 0.1 low for 0.4 s, which is a half press. This works on the camera (run 22, 18:24): live view came up 20 to 30 seconds later with the cable in and nobody near the buttons, and mainline followed. Switching off the USB port of the laptop is not enough: the camera stays on its USB screen (tried).
 
 Measured on the camera, under Sony's software:
 
@@ -196,3 +196,23 @@ The cycle, in ms after the start fires:
 | 40 | next picture |
 
 `mainline/initramfs/picture.h` is this cycle, with one change: it starts the chain first and arms afterwards, so a late program cannot jam the start. The loader (`mainline/nloader/check.h`) stops Sony's software in the 4 ms when a chain and a start are both ready, and takes over that picture in Sony's order. `frames.c` runs it under mainline and `check.h` runs it before the switch. `frames_sim.h` is a pretend camera that stops at any write that was not traced and at any step in the wrong half, and jams like the real one. Code addresses are file offsets in `av-cam.bin`, firmware 3.10.
+
+## How Sony's software takes a photo
+
+Recorded on the camera on 28 December 2026 with `tools/live_still.py`. A kernel module (`mainline/nloader/trace.c`) makes the pages of the picture hardware read only. Each write then stops in the module, which notes the time, address, value and code address, and does the write. One recording holds the 500,000 writes from 0.2 s before a full press of the shutter button to 3 s after it. `tools/still_log.py` prints them. Reads are not recorded.
+
+Times are in ms after the press, for the first photo. All of this is measured, the meaning of the blocks is inferred.
+
+| Time | Step |
+|---|---|
+| 10 to 26 | the sensor gets the settings for a full picture, twice, by the same message link as live view |
+| 27 | port 0xf3002380 is set to write the picture: 3024 bytes per line, 4024 lines, to 0x97800000 (the next photo goes to 0x98400000) |
+| 29 | the port at 0xf3881280 also writes a small picture, 1024x1242, to 0x94fc8200 |
+| 113 | the sensor gets the settings for live view again |
+| 150 | the raw picture is read through 0xf3102200 once, for a measurement |
+| 240, 289, 337 | the picture is developed in three strips. 0xf3102200 reads the raw strip, 0xf3891280 writes the finished one |
+| 420 to 675 | sharpening, scaling and JPEG, in columns of 128 pixels |
+
+- The raw picture has 6048x4024 pixels in 12 MB, 4 bits per pixel. 16 pixels are packed in 8 bytes, read with the high bit first. The packing is not decoded, and need not be:
+- **The developed picture is not packed.** It is 6000x4000, UYVY, 12000 bytes per line, at 0xa9800000. A copy of that memory was the whole photo, before sharpening. The strips are 2104, 2046 and 1850 pixels wide, and the hardware reads some more at each side.
+- The camera has 1 GB of memory, 0x80000000 to 0xbfffffff. Sony's kernel manages about 200 MB of it, the picture hardware uses much of the rest. Port addresses are counted from 0x80000000, and 0x60000000 there means a link inside the chip.

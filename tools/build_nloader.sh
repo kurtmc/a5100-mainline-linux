@@ -19,4 +19,6 @@ for v in nload ncheck; do
   ld.lld -m armelf_linux_eabi -r "$o/loader_$v.o" "$o/stub.o" -o "$o/a5100_$v.ko"
 done
 clang $f -c "$s/unplug.c" -o "$o/a5100_unplug.ko" # one object, nothing to link
+clang $f -DPLUG -c "$s/unplug.c" -o "$o/a5100_plug.ko"
+clang $f -c "$s/trace.c" -o "$o/a5100_trace.ko"
 ls -l "$o"/*.ko "$o/payload.bin"; echo "--- undefined symbols (must all be kernel exports):"; llvm-nm -u "$o/a5100_nload.ko"
