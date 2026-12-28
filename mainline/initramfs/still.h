@@ -84,6 +84,41 @@ static struct list list_load(const char *path)
 	return l;
 }
 
+/* Marks in capture.ops: the value after it is one that the light changes. */
+enum { GAIN_LOW = 100, GAIN_HIGH, CURTAIN_LINE, LATER };
+#define PHOTO_LONG	80000	/* us of light if the front curtain starts at its first line */
+#define PHOTO_LINE	16	/* us */
+#define PHOTO_LEAST	(PHOTO_LONG - 4140 * PHOTO_LINE)	/* a curtain that has not begun when its frame ends does not run at all */
+#define PHOTO_MOST	500000
+
+/* Give the next photo this much light (light.h). The front curtain starts later for less time, and for more the picture is read later. */
+static struct light photo_light(const struct list *capture, unsigned int light)
+{
+	struct light s = light_split(light, PHOTO_LEAST, 2 * STEADY, PHOTO_MOST);
+	unsigned int later = s.time < PHOTO_LONG ? (PHOTO_LONG - s.time) / PHOTO_LINE : 0, wait = s.time > PHOTO_LONG ? s.time - PHOTO_LONG : 0, gain = SENSOR_GAIN(s.gain), found = 0;
+	struct op *op = (struct op *)capture->op;
+
+	for (unsigned int i = 0; i + 1 < capture->count; i++) {
+		if (op[i].kind != MARK || op[i].value < GAIN_LOW)
+			continue;
+		found |= 1u << (op[i].value - GAIN_LOW);
+		if (op[i].value == GAIN_LOW)
+			op[i + 1].value = gain & 255;
+		else if (op[i].value == GAIN_HIGH)
+			op[i + 1].value = gain >> 8;
+		else if (op[i].value == CURTAIN_LINE)
+			op[i + 1].value = (op[i + 1].value & 0xffff0000) | (op[i].at + later);	/* the mark has Sony's line */
+		else if (op[i].value == LATER) {
+			for (unsigned int k = i + 1; k < capture->count; k++)
+				op[k].us += wait - op[i].at;
+			op[i].at = wait;
+		}
+	}
+	if (found != 15)
+		stop("the photo's list is too old", found, capture->count);
+	return s;
+}
+
 static int play_talks;	/* print how long each wait took */
 
 #ifdef SIMULATE

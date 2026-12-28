@@ -14,17 +14,22 @@ LISTS, FILES = 'build/fullphoto', ('capture.ops', 'develop.ops', 'back.ops', 'ta
 FULL = 'full' in sys.argv
 say = lambda *a: print(time.strftime('%T'), *a, flush=True)
 def shell(cam): return lambda c, t=30: cam.run(c, t)[1].decode(errors='replace').strip()
+def disk(run):
+    """The card's name. Its number depends on whether the Wi-Fi chip, on the other controller, was found first."""
+    return next((n for n in run('ls --color=never /sys/class/block').split() if re.fullmatch(r'mmcblk\d+', n)), None)
 def card(cam):
     """Start the card's controller and mount the card read only. Nothing is written."""
     run = shell(cam)
-    if 'mmcblk' not in run('ls /sys/class/block'):
+    if not disk(run):
         # single registers that Sony's card driver reads or writes: card and lock switch, pins, clock source, clock gates, divider
         say('before:', run('for a in 0xf2915010 0xf2912340 0xf2912350 0xf2a30010 0xf2a30070 0xf2a32130 0xf2a32140 0xf2a32150; do mem r $a; done | tr "\\n" " "'))
         run('date -u -s "%s"' % datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S'))
-        cam.push(open(MODULE, 'rb').read(), '/tmp/sd.ko'); say(run('dmesg -c > /dev/null; insmod /tmp/sd.ko; echo "insmod $?"; for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /sys/class/block/mmcblk0 ] && break; sleep .5; done; sleep .5; dmesg | tail -30'))
-    say(run('ls /sys/class/block; cat /sys/block/mmcblk0/size /sys/block/mmcblk0/ro /sys/block/mmcblk0/device/type; cat /proc/mounts | grep mnt'))
+        cam.push(open(MODULE, 'rb').read(), '/tmp/sd.ko'); say(run('dmesg -c > /dev/null; insmod /tmp/sd.ko; echo "insmod $?"; for i in 1 2 3 4 5 6 7 8 9 10; do ls /sys/class/block | grep -q mmcblk && break; sleep .5; done; sleep .5; dmesg | tail -30'))
+    d = disk(run)
+    if not d: return False
+    say(d, run('cat /sys/block/%s/size /sys/block/%s/ro /sys/block/%s/device/type; cat /proc/mounts | grep mnt' % (d, d, d)))
     if '/mnt' in run('cat /proc/mounts'): return True
-    out = run('mkdir -p /mnt; p=/dev/mmcblk0p1; [ -e $p ] || p=/dev/mmcblk0; for t in exfat vfat; do mount -t $t -o ro $p /mnt && echo "mounted $t" && break; done; df -m /mnt | tail -1; ls -la /mnt /mnt/DCIM; dmesg | tail -4', 40)
+    out = run('mkdir -p /mnt; p=/dev/%sp1; [ -e $p ] || p=/dev/%s; for t in exfat vfat; do mount -t $t -o ro $p /mnt && echo "mounted $t" && break; done; df -m /mnt | tail -1; ls -la /mnt /mnt/DCIM; dmesg | tail -4' % (d, d), 40)
     say(out); return 'mounted ' in out
 def writable(cam):
     out = shell(cam)('mount -o remount,rw /mnt && mkdir -p %s && echo writable; ls %s | tail -3' % (FOLDER, FOLDER)); say(out); return 'writable' in out
@@ -35,7 +40,7 @@ def photos(cam, seconds, every='0', folder=FOLDER):
         for f in FILES: cam.push(open('%s/%s' % (LISTS, f), 'rb').read(), '/tmp/lists/' + f)
     out = run('/tmp/photo %s %d %s %s; echo "exit $?"' % (folder, seconds, every, '/tmp/lists' * FULL), seconds + 60); say(out)
     # read them again from the card itself, not from memory
-    if folder == FOLDER: say(run('cd /; sync; umount /mnt && mount -t $(blkid /dev/mmcblk0p1 | grep -q exfat && echo exfat || echo vfat) -o ro /dev/mmcblk0p1 /mnt && echo "mounted again, read only"; dmesg | tail -3'))
+    if folder == FOLDER: say(run('cd /; sync; set -- $(grep " /mnt " /proc/mounts); umount /mnt && mount -t $3 -o ro $1 /mnt && echo "mounted again, read only"; dmesg | tail -3'))
     os.makedirs(OUT, mode=0o700, exist_ok=True); new = [f for f in run('ls --color=never ' + folder).split() if f not in before]
     from PIL import Image
     for f in new:

@@ -136,5 +136,7 @@ int main(int argc, char **argv)
 	t = wait_for(0xf3040004, 2);
 	printf("steps 2 and 3: %u us, output unit %x %x, scaler status %x, in port %x at %x, out port %x at %x, unit's port %x at %x, colour picture written %u%%\n", t, rd(0xf3040004), rd(0xf3040110), rd(base + 0x1000), rd(base + 0x1200), rd(base + 0x1210),
 	       rd(base + 0x1280), rd(base + 0x1290), rd(0xf3041200), rd(0xf3041210), percent_written(colour, COLOUR_SIZE));
-	return convert_end(b) ? 0 : 4;
+	t = CONVERTED();
+	convert_end(b, t);
+	return t ? 0 : 4;
 }

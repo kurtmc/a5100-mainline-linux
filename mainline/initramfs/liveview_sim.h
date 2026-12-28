@@ -3,6 +3,7 @@
  * A pretend camera for testing view.c and photo.c on a PC: frames_sim.h for the sensor and the capture chain, and here the screen, the raw engine's correction, the scaler with the output unit, and the shutter button.
  * Memory is a file (MEM) with Sony's lists in it. A write that Sony's software does not make ends the test, and so does work at a time when the real units would clash.
  * PRESS=MS,MS: the shutter button is pressed at these times, for 300 ms each. HELD: it is pressed from the start. NOFIX, NOCOLOUR: these units never finish.
+ * LIGHT=US: the small colour picture is as bright as the one in the memory when the sensor gets this much light, and changes with its square root. Without it the light changes nothing.
  * A full-size photo is only its order here: the three lists in turn, at a time when live view rests, and live view may touch nothing before the last one. The developed picture is in the memory from the start. NOPHOTO: the capture fails.
  */
 #include <errno.h>
@@ -55,6 +56,21 @@ static int pressed(void)
 	return 0;
 }
 
+static void expose(void)
+{
+	static unsigned char *now, was[640 * 360 * 2];
+	unsigned int percent = 0;
+
+	if (!getenv("LIGHT") || !sensor_light_us)
+		return;
+	if (!now) {
+		now = mmap(0, sizeof(was), PROT_READ | PROT_WRITE, MAP_SHARED, open(MEM, O_RDWR), 0x93022000);
+		memcpy(was, now, sizeof(was));
+	}
+	while (percent * percent / 100 * atoi(getenv("LIGHT")) / 100 < sensor_light_us) percent++;
+	for (unsigned int i = 1; i < sizeof(was); i += 2) now[i] = was[i] * percent > 25500 ? 255 : was[i] * percent / 100;
+}
+
 static unsigned int rd(unsigned int a)
 {
 	static unsigned int seen;
@@ -71,6 +87,7 @@ static unsigned int rd(unsigned int a)
 	if (colour_until && t >= colour_until && !getenv("NOCOLOUR")) {
 		colour_until = 0;
 		*reg(0xf3040004) |= 2;
+		expose();
 	}
 	if (reader_until && t >= reader_until) {
 		reader_until = 0;

@@ -4,6 +4,7 @@
  *
  * The screen has two layers. The lower one, reader 0xf3441200, takes corrected pictures and scales them, as Sony's software set it up. The upper one has Linux's text, so it is made transparent.
  * A reader works through one picture and stops, so it is started again for every frame of the screen.
+ * With l.automatic set, light time and gain follow the brightness of a small copy of every fifth picture (light.h).
  */
 #ifdef SIMULATE
 #include "liveview_sim.h"
@@ -12,6 +13,8 @@
 #endif
 #include "correct.h"
 #include "picture.h"
+#include "convert.h"
+#include "light.h"
 
 #define READER		0xf3441200
 #define READER_ON	3
@@ -22,12 +25,24 @@
 
 static const struct buffer { unsigned int raw, list, fixed; } buffers[2] = { { RAW_A, LIST_B, FIXED_A }, { RAW_B, LIST_A, FIXED_B } };
 
+enum { REST = 0, SCALING, READING };
+struct meter {
+	int doing;
+	unsigned int since, begin, line, sum, failed;
+	unsigned int light;	/* what the sensor gets, 0 if that is not known */
+	unsigned int wanted;	/* what would bring the brightness that light.h aims at. Can be more than live view is able to do */
+};
+
 struct live {
 	struct cycle c;
 	const struct buffer *now;	/* the picture that is being corrected */
 	unsigned int shown;		/* the corrected picture on the screen */
 	unsigned int frame, taken, corrected, frames, busy;
+	int automatic;
+	struct meter meter;
 };
+
+static const volatile unsigned int *small_picture;
 
 /* Checks everything first and starts nothing if it is not as Sony's live view leaves it. */
 static void live_prepare(void)
@@ -49,6 +64,9 @@ static void live_prepare(void)
 	for (unsigned int i = 0; i < TEXT_SIZE / 4; i++)
 		p[i] = 0;
 	munmap((void *)p, TEXT_SIZE);
+	small_picture = mmap(0, COLOUR_SIZE, PROT_READ, MAP_SHARED, open(MEM, O_RDONLY | O_SYNC, 0), COLOUR);
+	if (small_picture == MAP_FAILED)
+		stop("cannot map", COLOUR, COLOUR_SIZE);
 	phase_detect = rd(0x90f08000) == 0x4b434843 && rd(0x90f08020);	/* struct check_log in nloader/check.h: what the loader saw under Sony's software */
 }
 
@@ -65,6 +83,66 @@ static void live_show(struct live *l)
 	wr(READER + 0x20, l->shown);
 	wr(READER, READER_ON);
 	l->frames++;
+}
+
+static void live_light(struct live *l, unsigned int light)
+{
+	struct light s = light_split(light, 14, STEADY, LIVE_MOST);
+
+	l->meter.light = s.time * s.gain / GAIN_1;
+	l->meter.since = l->corrected;
+	l->c.shutter = LIVE_LINES - s.time * 3 / 40;
+	l->c.gain = SENSOR_GAIN(s.gain);
+	l->c.light = 1;
+}
+
+/* Call this after cycle_begin(). The sensor may have other settings now. */
+static void live_begin(struct live *l)
+{
+	cycle_begin(&l->c);
+	l->now = 0;
+	l->frame = rd(FRAMES);
+	l->meter.doing = REST;
+	if (l->automatic)
+		live_light(l, l->meter.light ? l->meter.light : 5 * STEADY);
+}
+
+/* Measure the brightness in small steps, so that nothing else has to wait. ready: a picture that was just corrected, or 0. small: the small copy is complete. */
+static void live_meter(struct live *l, unsigned int ready, int small)
+{
+	enum { STEP = 8, W = 640, H = 360 };
+	struct meter *m = &l->meter;
+	unsigned int mean;
+
+	if (m->doing == REST && ready && l->corrected - m->since >= 5) {
+		convert_start(ready, SCALER_B, 0);
+		m->begin = now_us();
+		m->doing = SCALING;
+	} else if (m->doing == SCALING && (small || now_us() - m->begin > 30000)) {
+		convert_end(SCALER_B, small);
+		m->doing = small ? READING : REST;
+		m->failed += !small;
+		m->since = l->corrected;
+		m->line = m->sum = 0;
+	} else if (m->doing == READING) {
+		for (unsigned int x = 0; x < W / 2; x += STEP / 2) {
+			unsigned int y = small_picture[m->line * W / 2 + x] >> 8 & 255;
+
+			m->sum += y * y;
+		}
+		m->line += STEP;
+		if (m->line < H)
+			return;
+		m->doing = REST;
+		mean = m->sum / (W / STEP * (H / STEP)) + 1;
+		mean = divide(BRIGHTNESS * BRIGHTNESS * 64, mean);	/* 64: as bright as it should be */
+		mean = mean < 8 ? 8 : mean > 512 ? 512 : mean;
+		m->wanted = m->light * mean / 64;
+		if (m->wanted < 14)
+			m->wanted = 14;
+		if (mean < 61 || mean > 67)
+			live_light(l, m->wanted);
+	}
 }
 
 /* One turn of the loop. Returns the address of a corrected picture when one is complete. */
@@ -91,6 +169,8 @@ static unsigned int live_step(struct live *l)
 		l->now = 0;
 		l->corrected++;
 	}
+	if (l->automatic)
+		live_meter(l, ready, done >> SMALL_DONE & 1);
 	live_show(l);
 	return ready;
 }
@@ -100,7 +180,7 @@ static void live_stop(struct live *l)
 {
 	unsigned int begin = now_us();
 
-	while ((!cycle_rests(&l->c) || l->now) && now_us() - begin < 100000)
+	while ((!cycle_rests(&l->c) || l->now || l->meter.doing == SCALING) && now_us() - begin < 100000)
 		live_step(l);
 	cycle_end(&l->c);
 }

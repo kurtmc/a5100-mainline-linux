@@ -4,6 +4,8 @@
  * The tables are the example tables of the JPEG standard (ITU T.81, annex K).
  * jpeg_write makes a whole file. For a big picture jpeg_head, jpeg_lines and jpeg_end make it in parts, so that each core can do one.
  */
+#include "divide.h"
+
 static const unsigned char jpeg_order[64] = { 0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
 	35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63 };
 static const unsigned char jpeg_quant[2][64] = {
@@ -66,18 +68,6 @@ static void jpeg_bits(struct jpeg *j, unsigned int v, unsigned int n)
 		if (b == 255)
 			jpeg_byte(j, 0);
 	}
-}
-
-static unsigned int jpeg_divide(unsigned int a, unsigned int b)
-{
-	unsigned int result = 0;
-
-	for (int bit = 20; bit >= 0; bit--)
-		if (a >> bit >= b) {
-			a -= b << bit;
-			result |= 1u << bit;
-		}
-	return result;
 }
 
 static void jpeg_codes(const unsigned char *table, unsigned short *code, unsigned char *length)
@@ -156,7 +146,7 @@ static void jpeg_block(struct jpeg *j, const int *in, int colour, int *last)
 /* Everything before the picture. interval: how many blocks of 16x8 pixels a part has, 0 if the picture is not in parts. */
 static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, unsigned int quality, unsigned int interval)
 {
-	unsigned int scale = quality < 50 ? jpeg_divide(5000, quality) : 200 - 2 * quality;
+	unsigned int scale = quality < 50 ? divide(5000, quality) : 200 - 2 * quality;
 
 	jpeg_word(j, 0xffd8);
 	jpeg_word(j, 0xffe0);
@@ -168,10 +158,10 @@ static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, u
 		jpeg_word(j, 67);
 		jpeg_byte(j, t);
 		for (int i = 0; i < 64; i++) {
-			unsigned int v = jpeg_divide(jpeg_quant[t][i] * scale + 50, 100);
+			unsigned int v = divide(jpeg_quant[t][i] * scale + 50, 100);
 
 			j->quant[t][i] = v = v < 1 ? 1 : v > 255 ? 255 : v;
-			j->inverse[t][i] = jpeg_divide((1 << 20) + v - 1, v);
+			j->inverse[t][i] = divide((1 << 20) + v - 1, v);
 			j->least[t][i] = v << 15;
 		}
 		for (int i = 0; i < 64; i++)

@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "chain.h"
-static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done, phase_runs, odd, waited;
+static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done, phase_runs, odd, waited, sensor_light_us;
 static const unsigned int phase_regs[5] = { 0xfc0a2710, 0xfc0a2610, 0xfc0a2310, 0xfc098280, 0xfc099110 };
 static unsigned int *reg(unsigned int a) { for (unsigned int n = 0, i = (a >> 2) * 2654435761u >> 19; n < 8192; n++, i = (i + 1) % 8192) { if (reg_a[i] == a) return &reg_v[i]; if (!reg_a[i]) { reg_a[i] = a; return &reg_v[i]; } } abort(); }
 #define getenv(name) ({ static const char *value; static int known; if (!known) { known = 1; value = (getenv)(name); } value; })	/* this is asked at every us */
@@ -148,7 +148,15 @@ static void wr(unsigned int a, unsigned int v)
 	else if (a == 0xfc080108 && (v == 8 || v == 0x18)) { if (v == 0x18) { if (half) FAIL("armed in the wrong half"); armed_at = t; } *reg(a) = v; }
 	else if (a >= 0xfc016fe0 && a <= 0xfc016ff4) { if (v && *reg(0xfc080108) & 0x10) FAIL("table changed while armed"); *reg(a) = v; }
 	else if (a >= 0xfc088300 && a < 0xfc088540 && !v && half) { if (since < 13000) FAIL("message cleared too early"); *reg(a) = v; }
-	else if (a == 0xfc088800 || a == 0xfc088808 || (a >= 0xfc088300 && a <= 0xfc0883c4)) { if (half) FAIL("message loaded in the wrong half"); if (a == 0xfc088300 && *reg(a)) FAIL("message loaded twice"); *reg(a) = v; messages += a == 0xfc0883c4; }
+	else if (a == 0xfc088904 && v == 1) { if (*reg(0xfc088800) != 2) FAIL("answer to a message that waits for the sync"); }
+	else if (a == 0xfc088808 && !v && *reg(0xfc088800) == 2) {	/* a message at once: light time and gain */
+		static const unsigned char head[] = { 0x81, 15, 0x81, 0, 5 };
+		unsigned int m[17];
+		for (int i = 0; i < 17; i++) { m[i] = *reg(0xfc088340 + 4 * i); if (i < 5 && m[i] != head[i] || m[i] > 255 || i > 10 && m[i] != m[i - 2]) FAIL("message byte %d is %x", i, m[i]); }
+		if (half || since < 14500 || since > 15500) FAIL("light changed in the wrong place");
+		if ((m[5] | m[6] << 8) < 1 || (m[5] | m[6] << 8) > 1499 || (m[9] | m[10] << 8) > 0xf00) FAIL("shutter %x%02x, gain %x%02x", m[6], m[5], m[10], m[9]);
+		sensor_light_us = (1500 - (m[5] | m[6] << 8)) * 40 / 3 * 256 / (4096 - (m[9] | m[10] << 8)) * 16; }
+	else if (a == 0xfc088800 || a == 0xfc088808 || (a >= 0xfc088300 && a <= 0xfc0883c4)) { if (half) FAIL("message loaded in the wrong half"); if (a == 0xfc088300 && *reg(a)) FAIL("message loaded twice"); if (a == 0xfc088800 && !v && *reg(a) == 2) *reg(0xfc088300) = 0;	/* that one was sent at once */ *reg(a) = v; messages += a == 0xfc0883c4; }
 	else if (a == 0xfc0a0020 && v == *reg(a)) { *reg(a) = pend10 = 0; cleared = 1; }
 	else if (a == 0xfc0a1110) { if (since < 15000 || !(v & 1) || *reg(a) & 1) FAIL("drive started: %x", v); *reg(a) = v; }
 	else if (a == phase_regs[0] || a == phase_regs[1] || a == phase_regs[2]) { if (!getenv("PHASE") || half || since < 1700 || v != 1) FAIL("phase output %x = %x", a, v); *reg(a) = v; }

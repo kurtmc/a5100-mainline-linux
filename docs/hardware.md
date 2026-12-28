@@ -224,12 +224,31 @@ Times are in ms after the press, for the first photo. All of this is measured, t
 
 - **Developing gives exactly Sony's result.** Sony's raw picture, played through the develop list under mainline, gave the same 48,000,000 bytes as Sony's software.
 - **Mainline takes a full 6000x4000 photo**, without the mechanical shutter. The sensor runs two frames: the electronic front curtain, then the picture.
-- The front curtain is a table at 0xfc0a1b90 with the time from one line to the next, on when 0xfc0a1b80 is 1. Without it the lines stay empty until just before they are read, and the picture is almost black, no matter how long one waits.
+- The front curtain is a table at 0xfc0a1b90 with the time from one line to the next (minus one clock of 54 MHz), on when 0xfc0a1b80 is 1. Without it the lines stay empty until just before they are read, and the picture is almost black, no matter how long one waits.
 - The frame generator at 0xf3120200 has a start mode (Sony's routine at 0x181828): 0xf3120208 = 1 and 0xf3120258 = 0 start at once, 0 and 1 wait for a signal from outside. Sony's curtain uses the second one. Under mainline that signal never comes, and a start that waits blocks all later ones. The source of the signal is not known.
 - 0xf3120048 reports the start of a frame and 0xf312004c its end. Sony's curtain ran for 5.0 ms and the picture for 66.8 ms.
 - The front end takes one picture for each request. With another full readout before the wanted one the chain got nothing, so that one probably used up the request.
 - Sony's analog gain field (the four values from offset 8 in block 0x0001 of the sensor message) works as 4096 / (4096 - value): 0 is ISO 100, 0xe12 is ISO 800.
-- Making the JPEG file takes 19 s on one processor, the picture itself 0.4 s.
+- Making the JPEG file takes 2.0 to 2.7 s on the four cores, the picture itself 0.48 s with its development.
+
+### Light
+
+Measured on the camera on 29 December 2026.
+
+- **Amount of light = time x gain, the same number in live view and in a photo.** Sony's software goes by that too: live view at 1/100 s and gain 5.15, then a photo of 1/160 s at ISO 800. `mainline/initramfs/light.h` has the sums.
+- Live view: the shutter value is in the sensor's registers 5 and 6, low byte first. Light falls on each line for 1500 minus this many lines of 13.3 us. The gain is in registers 9 to 16, the same two bytes four times. Sony sends them in a message of its own just before the one that waits for the sync (0xfc088800 = 2: at once, 0: at the next sync).
+- Photo: the shutter value has no effect. The time is from the front curtain to the readout of a line. Three things make it adjustable:
+  - The curtain must be as slow as the readout, 16 us a line. Then every line gets the same light, 80 ms if the curtain starts at Sony's line.
+  - The lower half of 0xfc0a1b84 is the line of the curtain's frame at which it starts. 1250 lines later is 20 ms less light. This works up to line 4175, which leaves 13.8 ms. After the end of the frame it does not start at all.
+  - Sony switches the curtain off (0xfc0a1b80 = 0) before the picture frame. Without that it goes on into the picture frame, ahead of the readout.
+- **The table at 0xfc0a1b90 holds the clocks per line minus one**, like 0xfc0a1120. With 864 instead of 863 the curtain is one clock a line slower than the readout. Its pulses then move through the readout of a line, and the photo has a thin bright and a thin dark line 229 lines apart, again every 864 lines, about 1% of full brightness at ISO 375.
+
+### Back to live view
+
+- The capture resets the correction half of the raw engine (unit 2 of 0xf3880000, all its registers read 0). `back.ops` switches it on again: 0xf3880004 = 0x202, 0xf3880008 = 0x77f00 and its memory ports.
+- **The first correction after that waits for the next frame pulse**, about 1 ms after the next sync, and is done up to 22 ms after its start. The same happens with Sony's software (start at 199.7 ms, done at 221.5 ms).
+- 0xf3881008 has the interrupt enable bits of both halves of the engine, 0xf0 for the writer and 0xf000 for the correction. 0xf3881000 shows only what is enabled. So the writer's setup must not clear the other half.
+- Sony's software blanks the screen for the 200 ms of a photo. That is not necessary for the picture (measured with the layers on and off, 0xf3440144 bits 0 and 1).
 
 ### Memory
 

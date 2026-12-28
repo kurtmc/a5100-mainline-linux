@@ -3,7 +3,7 @@
 Linux 7.4 running on a Sony a5100 (ILCE-5100) camera, with its own drivers for the screen, buttons, Wi-Fi and USB.
 It loads into the camera's memory over USB from a normal power-on. The camera's flash is not reflashed, and taking the battery out brings Sony's software back.
 
-This is a hardware port in progress, not a replacement for Sony's software. **It shows live view and saves small photos (640x360) on the memory card. It has also taken full-size photos (6000x4000), but live view does not come back after one yet, so the camera must restart.**
+This is a hardware port in progress, not a replacement for Sony's software. **It shows live view, takes full-size photos (6000x4000) with automatic exposure, saves them on the memory card, and goes on with live view.** There is no focus, no white balance and no mechanical shutter yet, and the shortest time is 1/72 s, so photos in daylight come out too bright.
 
 ## What works
 
@@ -16,7 +16,7 @@ This is a hardware port in progress, not a replacement for Sony's software. **It
 | Shutter (half and full), movie, menu, arrows, help, zoom lever | works | each pressed in a fixed order, kernel started from update mode |
 | Wi-Fi (Atheros AR6003) | works | joined a network, 13 Mbit/s each way, kernel started from update mode |
 | Centre button, playback, wheel, flash button | not yet | they sit behind the power chip |
-| Image sensor (Sony IMX210) | live view, small photos, full-size photos one step at a time | 25 pictures a second in colour on the camera's screen, JPEG photos of 640x360, after a switch from Sony's software during live view. Full-size photos use register lists from a recording of Sony's software and no mechanical shutter. No focus and no automatic exposure yet. See `docs/hardware.md` |
+| Image sensor (Sony IMX210) | live view and full-size photos | 25 pictures a second in colour on the camera's screen after a switch from Sony's software during live view. Photos of 6000x4000 take 0.5 s, and 3 s for the JPEG file while live view goes on. Exposure is automatic, 1/72 s or longer with an electronic shutter. They use register lists from a recording of Sony's software. No focus yet. See `docs/hardware.md` |
 | Memory card | works | 128 GB SDXC card with exFAT, photos saved and read back with the same checksums after a power cycle of the card |
 | Battery level, sound, HDMI, sleep | not started | |
 

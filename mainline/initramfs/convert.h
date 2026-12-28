@@ -6,6 +6,7 @@
 #define COLOUR		0x93022000u
 #define COLOUR_SIZE	(640 * 360 * 2)
 #define SCALER(b)	((b) ? 0xf30b0000u : 0xf30a0000u)	/* Sony's live view uses the second one */
+#define SCALER_B	1
 #define SCALER_DONE	0xf0
 #define CONVERT_DONE	2	/* in 0xf3040004 */
 #define CONVERT(list)	convert_set(list, sizeof(list) / sizeof(list[0]), fixed)
@@ -48,15 +49,16 @@ static void convert_start(unsigned int fixed, int b, int keep)
 		CONVERT(colour_scale_a);
 }
 
-/* Returns whether the picture is complete. */
-static int convert_end(int b)
+#define CONVERTED()	(rd(0xf3040004) & CONVERT_DONE)
+
+/* done: whether the picture is complete. An attempt that got stuck keeps its clocks. */
+static void convert_end(int b, int done)
 {
-	unsigned int done = rd(0xf3040004) & CONVERT_DONE, fixed = 0;
+	unsigned int fixed = 0;
 
 	wr(SCALER(b) + 0x1000, SCALER_DONE);
 	wr(SCALER(b) + 0x34, 1);
 	wr(0xf3040004, CONVERT_DONE);
 	if (done)
 		CONVERT(colour_clock_off);
-	return !!done;
 }

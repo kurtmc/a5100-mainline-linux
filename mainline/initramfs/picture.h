@@ -37,6 +37,27 @@ static const unsigned char message[] = {
 	0x40, 0x00,
 };
 
+/* Light time and gain for the sensor's next picture, in its registers 5 to 16. Sony's software sends them in the first message of the setup (190e68), at once and just before the third one, whose register 0xfc088800 is 0. */
+static void sensor_light(unsigned int shutter, unsigned int gain)
+{
+	const unsigned char head[] = { 0x81, 0x0f, 0x81, 0x00, 0x05, shutter, shutter >> 8, 1, 0 };
+
+	wr(0xfc08830c, 0);
+	wr(0xfc088800, 2);
+	wr(0xfc088808, 1);
+	wr(0xfc088304, 0);
+	wr(0xfc088308, 2);
+	wr(MESSAGE_ON, 1);
+	wr(0xfc08830c, 0);
+	for (unsigned int i = 0; i < 9; i++)
+		wr(0xfc088340 + 4 * i, head[i]);
+	for (unsigned int i = 0; i < 8; i++)
+		wr(0xfc088364 + 4 * i, i & 1 ? gain >> 8 : gain & 255);
+	wr(0xfc088904, 1);
+	for (unsigned int i = 0; i < 3; i++)
+		wr(0xfc088808, i != 1);
+}
+
 /* The front end's events (interrupt 136): fc01ff00 names the one that waits. */
 #define EVENTS		14
 static const struct event { unsigned int status, bit, clear; } events[EVENTS] = {
@@ -93,6 +114,7 @@ static int front_end_event(void)
 
 /* The interrupts of the capture chain, with the writes that Sony's handlers make for each bit. */
 #define UNITS		11
+#define SMALL_DONE	9	/* a small colour picture (convert.h) */
 #define WRITER_DONE	10
 static const struct unit { unsigned int status, bit, writes, write[6][2]; } units[UNITS] = {
 	{ 0xf3000048, 0x4000000, 6, { { 0xf3000048, 0x4000000 }, { 0xf3000010, 4 }, { 0xf3000014, 4 }, { 0xf3000010, 8 }, { 0xf3000024, 0x98f }, { 0xf3000014, 8 } } },		/* 36 */
@@ -102,7 +124,7 @@ static const struct unit { unsigned int status, bit, writes, write[6][2]; } unit
 	{ 0xf302042c, 1, 6, { { 0xf302042c, 0x3000301 }, { 0xf3020008, 0x111 }, { 0xf3020000, 0xfff }, { 0xf3020410, 3 }, { 0xf3020414, 3 }, { 0xf302041c, 0 } } },
 	{ 0xf3030104, 1, 1, { { 0xf3030104, 1 } } }, { 0xf3030104, 2, 1, { { 0xf3030104, 2 } } },										/* 67 */
 	{ 0xf3030144, 1, 1, { { 0xf3030144, 1 } } }, { 0xf3030144, 2, 2, { { 0xf3030144, 2 }, { 0xf30313f4, 0 } } },								/* 68 */
-	{ 0xf3040004, 2, 1, { { 0xf3040004, 2 } } },																/* 73 */
+	[SMALL_DONE] = { 0xf3040004, 2, 1, { { 0xf3040004, 2 } } },																/* 73 */
 	[WRITER_DONE] = { 0xf3881000, 0xf0, 2, { { 0xf3881000, 0xf0 }, { 0xf3880034, 1 } } },											/* 40 */
 };
 
@@ -205,14 +227,14 @@ static void clear_message(void)
 	wr(MESSAGE_ON, rd(MESSAGE_ON) & ~1u);
 }
 
-enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, PHASE, DRIVE, REDRIVE, STEPS, NOTHING = -1 };
-static const unsigned int plan_steps[3] = { 5, 5, 5 };
-static const struct step { unsigned int us; int what; } plan[3][5] = {
-	{ { 2500, SETUP }, { 15500, GO }, { 15550, DRIVE }, { 15600, ARM }, { 15700, MESSAGE } },
+enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, PHASE, DRIVE, REDRIVE, LIGHT, STEPS, NOTHING = -1 };
+static const unsigned int plan_steps[3] = { 6, 5, 5 };
+static const struct step { unsigned int us; int what; } plan[3][6] = {
+	{ { 2500, SETUP }, { 15200, LIGHT }, { 15500, GO }, { 15550, DRIVE }, { 15600, ARM }, { 15700, MESSAGE } },
 	{ { PHASE_US, PHASE }, { 2400, DISARM }, { 2450, LOAD }, { 3000, REQUEST }, { 15600, REDRIVE } },
 	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16050, DRIVE }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
 };
-struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded, driven, slip, slipped, slips; };
+struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded, driven, slip, slipped, slips, light, shutter, gain; };
 
 /* Returns the units whose interrupt was acknowledged, one bit each. */
 static unsigned int unit_interrupts(struct cycle *c)
@@ -389,6 +411,12 @@ static int cycle_step(struct cycle *c, int send)
 			wr(link_at[i][0], (rd(link_at[i][0]) & ~0x10000u) | !c->half << 16);
 		SET(chain_go);
 		c->pictures++;
+		break;
+	case LIGHT:
+		if (!c->light)
+			return NOTHING;
+		sensor_light(c->shutter, c->gain);
+		c->light = 0;
 		break;
 	case MESSAGE:
 		if (!send)

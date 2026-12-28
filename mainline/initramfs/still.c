@@ -4,7 +4,7 @@
  * still load ADDRESS FILE               copy a file to memory
  * still dump ADDRESS SIZE               memory to standard output, both numbers in hex
  * still play FILE                       play a list, live view must rest
- * still capture LIST                    ask the front end for a picture and play a list, live view must rest
+ * still capture LIST [LIGHT]            ask the front end for a picture and play a list, live view must rest. LIGHT: us at ISO 100 (light.h)
  * still jpeg FILE [QUALITY]             make a JPEG file of the developed picture
  * still small FILE                      the same at an eighth of the size
  */
@@ -71,6 +71,11 @@ int main(int argc, char **argv)
 	if (!strcmp(what, "capture")) {
 		struct list l = list_load(argv[2]);
 
+		if (argc > 3) {
+			struct light s = photo_light(&l, strtoul(argv[3], 0, 10));
+
+			printf("%u us at ISO %u\n", s.time, s.gain * 100 / GAIN_1);
+		}
 		request();
 		printf("front end %x %x\n", rd(FE_REQUEST), rd(FE_STATUS));
 		return play(&l) ? 5 : 0;

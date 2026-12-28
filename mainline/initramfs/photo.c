@@ -1,17 +1,15 @@
 /*
  * photo DIR SECONDS [EVERY [LISTS]]: a small camera. Shows live view, and when the shutter button is pressed all the way it takes a photo and saves it as DIR/LNX_0001.JPG, or the next free number. It never replaces a file.
  * With LISTS, a directory with the files of tools/still_replay.py, the photo is 6000x4000 (still.h). Without, it is what the screen shows, 640x360 (convert.h).
- * EVERY takes a photo every so many seconds without the button, for tests, 0 does not. Ends after SECONDS.
+ * Exposure is automatic (light.h). EVERY takes a photo every so many seconds without the button, for tests, 0 does not. Ends after SECONDS.
  *
  * A second process makes the file. The screen keeps a small picture as long as that takes, live view goes on after a full-size photo. A press during the 0.4 s that such a photo takes does not count, one while its file is being saved does.
  */
 #include "liveview.h"
-#include "convert.h"
 #include "still.h"
 
 #define BUTTONS		0xf2910010	/* the pins of GPIO bank 0 */
 #define SHUTTER		(1u << 13)	/* 0 while the button is pressed all the way */
-#define SCALER_B	1		/* the one that Sony's live view uses */
 #define QUALITY		95
 #define HOLD_US		700000		/* the picture stays on the screen at least this long */
 
@@ -61,7 +59,6 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 	*busy = 0;
 	if (child > 0)
 		waitpid(child, &status, 0);
-	l->frame = rd(FRAMES);
 	return failed;
 }
 
@@ -125,13 +122,15 @@ static int save_full(const char *dir)
 static int take_small(struct live *l, const char *dir)
 {
 	unsigned int begin = now_us();
-	int status = 1, child;
+	int status, child;
 
 	convert_start(l->shown, SCALER_B, 0);
-	while (!(rd(0xf3040004) & CONVERT_DONE) && now_us() - begin < 100000)
+	while (!CONVERTED() && now_us() - begin < 100000)
 		live_show(l);
 	begin = now_us() - begin;
-	if (!convert_end(SCALER_B)) {
+	status = !!CONVERTED();
+	convert_end(SCALER_B, status);
+	if (!status) {
 		printf("no colour picture after %u us\n", begin);
 		return 1;
 	}
@@ -157,8 +156,8 @@ int main(int argc, char **argv)
 		use_cores(8);
 	}
 	live_prepare();
-	cycle_begin(&l.c);
-	l.frame = rd(FRAMES);
+	l.automatic = 1;
+	live_begin(&l);
 	begin = last = now_us();
 	while (saving || (now_us() - begin) / 1000 < seconds * 1000) {
 		int pressed = !(rd(BUTTONS) & SHUTTER);
@@ -178,8 +177,10 @@ int main(int argc, char **argv)
 		live_stop(&l);
 		last = now_us();
 		if (full) {
+			struct light s = photo_light(&lists.capture, l.meter.wanted ? l.meter.wanted : l.meter.light);
+
 			status = photo_take(&l, &lists);
-			printf("photo taken in %u ms, %d\n", (now_us() - last) / 1000, status);
+			printf("photo taken in %u ms, %d: %u us of light, ISO %u\n", (now_us() - last) / 1000, status, s.time, s.gain * 100 / GAIN_1);
 			if (status & 3)
 				failed++;
 			else if (!(saving = fork()))
@@ -195,8 +196,7 @@ int main(int argc, char **argv)
 			while (now_us() - last < HOLD_US)
 				live_show(&l);
 		}
-		l.now = 0;
-		cycle_begin(&l.c);
+		live_begin(&l);
 	}
 	live_stop(&l);
 	printf("%u photos saved, %u failed. %u pictures taken, %u corrected, %u screen frames\n", photos, failed, l.taken, l.corrected, l.frames);
