@@ -2,11 +2,13 @@
  * livesnap DIR SECONDS PAGES [KB TO LEAVE FREE [SCRIPT]]: record what Sony's camera software does in memory while live view runs. For Sony's 3.0 system, no C library.
  * Goes to the background, so it carries on after the USB cable is out. Watches the memory of the camera program, and once more than PAGES
  * pages change between two frames and the sensor delivers pictures, twice in a row, saves which pages change and a copy of that memory into DIR (a RAM disk).
- * With SCRIPT it runs that shell script afterwards. It reads camera memory and /proc. The only hardware it touches is the line of the shutter button:
- * without the cable the camera shows the last picture until somebody presses the button half way, so this does it, up to PRESSES times.
+ * With SCRIPT it runs that shell script afterwards. It reads camera memory and /proc. The only hardware it touches is the line of the shutter button.
+ * Live view does not run while the cable is in, and without it the camera shows the last picture until somebody presses the button half way.
+ * If live view does not come up by itself this does both: it loads DIR/../unplug.ko, which reports the cable as out, and presses the button up to PRESSES times.
  */
 #define PAGE		4096u
 #define PASSES		24
+#define UNPLUG_ROUND	6	/* about 30 seconds after the start. Service mode, which needs the cable, is over by then */
 #define PRESSES		12
 #define GPIO		0xf2910000u	/* bank 0, see gpio-cxd90014.c */
 #define HALF		(1u << 1)	/* low while the button is half pressed */
@@ -28,14 +30,20 @@ static char text[65536];
 static int out;
 
 /* Calls that Sony's 3.0 kernel has. The newer ones nolibc would use for time are missing there. */
-static long call2(long nr, void *a, void *b)
+static long call3(long nr, void *a, void *b, void *c)
 {
 	register long r7 asm("r7") = nr;
 	register long r0 asm("r0") = (long)a;
 	register long r1 asm("r1") = (long)b;
+	register long r2 asm("r2") = (long)c;
 
-	asm volatile("svc 0" : "+r"(r0) : "r"(r7), "r"(r1) : "memory");
+	asm volatile("svc 0" : "+r"(r0) : "r"(r7), "r"(r1), "r"(r2) : "memory");
 	return r0;
+}
+
+static long call2(long nr, void *a, void *b)
+{
+	return call3(nr, a, b, 0);
 }
 
 static void ms(unsigned int n)
@@ -124,6 +132,21 @@ static unsigned int pictures(void)
 			sum += strtoul(p, &p, 10);
 	}
 	return sum;
+}
+
+/* unplug.ko never stays loaded: 125 says that it reported the cable, 114 that the cable was out already. */
+static void unplug(const char *dir)
+{
+	int in;
+	long got;
+
+	snprintf(text, sizeof(text), "%s/../unplug.ko", dir);
+	in = open(text, O_RDONLY, 0);
+	got = in < 0 ? 0 : read(in, text, sizeof(text));
+	close(in);
+	if (got > 0)
+		got = -call3(128, text, (void *)got, "");
+	say("unplug.ko returned", got, 0);
 }
 
 /* Pull the line low for a moment, as the button does. Pressing the real button meanwhile does no harm, it connects the same line to ground. */
@@ -224,7 +247,11 @@ int main(int argc, char **argv)
 		say("pictures", seen, seen - last);
 		last = seen;
 		keep(dir, "/proc/interrupts", "irq", hits ? 100 + round : round % 4);
-		if (limit > 1 && !hits && round && presses < PRESSES) {
+		if (limit > 1 && !hits && round >= UNPLUG_ROUND && presses < PRESSES) {
+			if (presses % 4 == 0) {
+				unplug(dir);
+				ms(3000);
+			}
 			half_press();
 			presses++;
 		}

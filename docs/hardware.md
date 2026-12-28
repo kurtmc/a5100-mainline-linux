@@ -79,7 +79,7 @@ Fujitsu F_USB20HDC at 0xf0210000. The driver here uses plain register transfers,
 
 ## Live view pictures
 
-Mainline does not take pictures yet. `tools/live_takeover.py` switches to mainline while Sony's live view runs, so the sensor and the picture hardware are already set up. Live view only runs with the USB cable out.
+Mainline does not take pictures yet. `tools/live_takeover.py` switches to mainline while Sony's live view runs, so the sensor and the picture hardware are already set up. Live view only runs with the USB cable out. Nobody has to pull it: `mainline/nloader/unplug.c` calls the function that Sony's USB driver calls when the cable's power goes away (fusb_notify_vbus, 0x401da614 in the normal 3.10 kernel, 0x401781b8 in the update kernel). The driver looks at the power line again only when it changes, when it starts and after sleep. Then `livesnap.c` pulls GPIO 0.1 low for 0.4 s, which is a half press. Tested on a copy of the camera's memory and in the emulator, not yet on the camera. Switching off the USB port of the laptop is not enough: the camera stays on its USB screen (tried).
 
 Measured on the camera, under Sony's software:
 

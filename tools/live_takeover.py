@@ -1,15 +1,14 @@
 """Switch to mainline Linux while the camera's live view is running, so the image sensor is already set up and sending pictures. Memory only, no flash.
 
 live_takeover.py [SECONDS TO WAIT FOR THE CAMERA]
-Camera on with the cable in. After tools/allow_port.sh the rest needs no hands: this cuts the USB port, livesnap presses the shutter button half way, and the port comes back for the results.
-Without it: wait for READY, unplug, half press the shutter button, wait for Linux text, plug in again.
+Camera on with the cable in, the rest needs no hands: livesnap tells Sony's software that the cable is out (mainline/nloader/unplug.c) and presses the shutter button half way.
 On the camera: mainline/initramfs/livesnap.c waits for live view, livejump.sh samples the hardware and starts mainline."""
-import atexit, glob, os, struct, subprocess, sys, time
+import os, struct, subprocess, sys, time
 sys.path.insert(0, 'tools')
 import live_check, live_profile, live_snap as ls
 OUT = 'build/live/take'; WV, SNAP = ls.WV, ls.SNAP; say = ls.say
 FILES = {'livesnap': 'build/livesnap', 'regsnap': 'build/regsnap', 'livejump.sh': 'mainline/initramfs/livejump.sh', 'regs.txt': 'build/live/regs.txt', 'regs2.txt': 'build/live/regs2.txt', 'regs3.txt': 'build/live/regs3.txt',
-         'payload.bin': 'build/nloader/payload.bin', 'mod.ko': 'build/nloader/a5100_nload.ko'}
+         'unplug.ko': 'build/nloader/a5100_unplug.ko', 'payload.bin': 'build/nloader/payload.bin', 'mod.ko': 'build/nloader/a5100_nload.ko'}
 SAMPLES = {'regs': 0x90f10000, 'regs2': 0x90f60000, 'regs3': 0x90fb0000}  # where livejump.sh keeps them
 PICTURES = {'live-a': 0x93022000, 'live-b': 0x930ed800}; FRAME = 640 * 360 * 2  # found in the first recording
 WATCH = [a + 0x28000 for a in PICTURES.values()] + [0x930c4000, 0x9318f800, 0x94a78000, 0x94d28000, 0x9336d000, 0x96578000]
@@ -24,12 +23,6 @@ def png(uyvy, to):
     from PIL import Image
     y = uyvy[1::2]; half = lambda n: bytes(b for u in uyvy[n::4] for b in (u, u))
     Image.merge('YCbCr', [Image.frombytes('L', (640, 360), bytes(p)) for p in (y, half(0), half(2))]).convert('RGB').save(to)
-def camera_port():
-    """The switch of the USB port that the camera is on, if tools/allow_port.sh was run. With it nobody has to pull the cable."""
-    for d in glob.glob('/sys/bus/usb/devices/*/idVendor'):
-        f = os.path.realpath(os.path.dirname(d) + '/port') + '/disable'
-        if open(d).read().strip() == '054c' and os.access(f, os.W_OK): return f
-def switch(port, on): open(port, 'w').write('0' if on else '1'); say('port of the camera switched', 'on' if on else 'off')
 def film():
     """One webcam picture a second of the camera's screen (lower half only), so that a restart during the switch can be seen afterwards."""
     try: return subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-f', 'v4l2', '-video_size', '1920x1080', '-input_format', 'mjpeg', '-i', '/dev/video0', '-t', '300', '-vf', 'fps=1,crop=iw:ih/2:0:ih/2', OUT + '/screen-%03d.jpg'], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -124,11 +117,8 @@ if __name__ == '__main__':
             time.sleep(5)
             if not h.usb() and not any(h.wait_usb(i, 1) for i in ('054c:08e7', '054c:0336', '054c:02a9') * 400): raise
     end = time.time() + 21600; gone = None if h.wait_usb('054c:08e7', 30) else time.time() - 30  # leaving service mode makes the camera drop off for a moment
-    h.wait_usb('054c:08e7', 30); port = off = camera_port()
-    if port: atexit.register(switch, port, True); time.sleep(5); switch(port, False); off = time.time()
-    else: say('READY: unplug the cable, wait for Linux text on the camera, plug it in again')
+    say('READY: the camera now reports the cable as out by itself, brings up live view and starts mainline. If it does not within two minutes: unplug, half press, wait for Linux text, plug in')
     while time.time() < end:
-        if off and time.time() - off > 90: switch(port, True); off = None
         now = ' '.join(h.usb())
         if '0525:a4a7' in now: say('mainline is running'); time.sleep(2); collect(); say('COLLECTED'); tests(); break
         if '054c' in now: seen = gone and time.time() - gone > 8; gone = gone if seen else None
