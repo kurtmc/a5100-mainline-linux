@@ -29,8 +29,11 @@ static void wr(unsigned int addr, unsigned int v) { *at(addr) = v; }
 
 static unsigned int now_us(void)
 {
-	struct timeval t;
+	struct timespec t;
+	struct timeval old;
 
-	gettimeofday(&t, 0);
-	return t.tv_sec * 1000000u + t.tv_usec;
+	if (!clock_gettime(CLOCK_MONOTONIC, &t))	/* nobody sets this clock */
+		return (unsigned int)t.tv_sec * 1000000u + (unsigned int)t.tv_nsec / 1000u;
+	gettimeofday(&old, 0);	/* Sony's Linux does not have the call above */
+	return old.tv_sec * 1000000u + old.tv_usec;
 }

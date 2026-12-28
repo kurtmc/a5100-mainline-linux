@@ -5,62 +5,12 @@
  *
  * A second process makes the file. The screen keeps a small picture as long as that takes, live view goes on after a full-size photo. A press during the 0.4 s that such a photo takes does not count, one while its file is being saved does.
  */
-#include "liveview.h"
-#include "still.h"
+#include "photo.h"
 
 #define BUTTONS		0xf2910010	/* the pins of GPIO bank 0 */
 #define SHUTTER		(1u << 13)	/* 0 while the button is pressed all the way */
 #define QUALITY		95
 #define HOLD_US		700000		/* the picture stays on the screen at least this long */
-
-struct photo_lists { struct list capture, develop, back; };
-
-static struct list list_from(const char *dir, const char *name)
-{
-	char path[200];
-
-	snprintf(path, sizeof(path), "%s/%s", dir, name);
-	return list_load(path);
-}
-
-/* DIR has the files that tools/still_replay.py makes. */
-static void photo_prepare(struct photo_lists *p, const char *dir)
-{
-	char path[200];
-
-	p->capture = list_from(dir, "capture.ops");
-	p->develop = list_from(dir, "develop.ops");
-	p->back = list_from(dir, "back.ops");
-	snprintf(path, sizeof(path), "%s/table.bin", dir);
-	if (load_file(TABLE, path) != 3 * 0x2760)
-		stop("the table for the development is not complete", 0, 0);
-}
-
-/* Take a photo and develop it, while live view rests. A second process keeps the last picture on the screen. Then live view can begin again, also after an error. Returns 0, or which step failed: 1 capture, 2 develop, 4 back. */
-static int photo_take(struct live *l, const struct photo_lists *p)
-{
-	static volatile int *busy;
-	int child, status, failed;
-
-	if (!busy)
-		busy = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	*busy = 1;
-	child = fork();
-	if (!child) {
-		use_cores(7);
-		while (*busy)
-			live_show(l);
-		_exit(0);
-	}
-	request();
-	failed = play(&p->capture) ? 1 : play(&p->develop) ? 2 : 0;
-	if (play(&p->back))
-		failed |= 4;
-	*busy = 0;
-	if (child > 0)
-		waitpid(child, &status, 0);
-	return failed;
-}
 
 /* Save a file under the next free name. Returns 0 if all of it is on the card. */
 static int save(const char *dir, const unsigned char *file, unsigned int size, unsigned int made_in)
@@ -157,7 +107,7 @@ int main(int argc, char **argv)
 		photo_prepare(&lists, argv[4]);
 		use_cores(8);
 	}
-	live_prepare();
+	live_prepare(1);
 	l.automatic = 1;
 	live_begin(&l);
 	begin = last = now_us();
@@ -178,14 +128,8 @@ int main(int argc, char **argv)
 		wanted = 0;
 		live_stop(&l);
 		last = now_us();
-		light = full ? photo_light(&lists.capture, l.meter.wanted ? l.meter.wanted : l.meter.light) : light_split(l.meter.light, 14, STEADY, LIVE_MOST);
-		exif_make(&details, time(0), light.time, light.gain * 100 / GAIN_1);
 		if (full) {
-			photo_white(&lists.capture, l.meter.white);
-			photo_white(&lists.develop, l.meter.white);
-			photo_white(&lists.back, l.meter.white);
-			status = photo_take(&l, &lists);
-			printf("photo taken in %u ms, %d: %u us of light, ISO %u, white balance %u %u\n", (now_us() - last) / 1000, status, light.time, light.gain * 100 / GAIN_1, l.meter.white.red, l.meter.white.blue);
+			status = photo_take_automatic(&l, &lists, &details);
 			if (status & 3)
 				failed++;
 			else if (!(saving = fork()))
@@ -195,6 +139,8 @@ int main(int argc, char **argv)
 				saving = 0;
 			}
 		} else {
+			light = light_split(l.meter.light, 14, STEADY, LIVE_MOST);
+			exif_make(&details, time(0), light.time, light.gain * 100 / GAIN_1);
 			status = take_small(&l, argv[1], &details);
 			photos += !status;
 			failed += !!status;

@@ -222,10 +222,11 @@ static CameraMetadata defaults(RequestTemplate type) {
 // The camera program's side
 
 class Hardware {
-    live* shared = nullptr;
+    live_shared* shared = nullptr;
     size_t size = 0;
 
   public:
+    const live_shared& about() { return *shared; }
     bool open() {
         if (shared) return true;
         int fd = ::open(FOLDER "live", O_RDWR | O_CLOEXEC);
@@ -238,7 +239,7 @@ class Hardware {
         void* p = mmap(nullptr, s.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         close(fd);
         if (p == MAP_FAILED) return false;
-        live* l = static_cast<live*>(p);
+        live_shared* l = static_cast<live_shared*>(p);
         if (l->magic != LIVE_MAGIC || LIVE_START + int64_t(l->width) * l->height * 2 * LIVE_PICTURES > s.st_size) {
             munmap(p, s.st_size);
             return false;
@@ -248,16 +249,14 @@ class Hardware {
         return true;
     }
     // Waits for a picture that is newer than "last". Gives up after a while and returns the one there is.
-    const uint8_t* picture(unsigned& last, int& width, int& height, unsigned& exposure_us, unsigned& iso) {
+    const uint8_t* picture(unsigned& last, unsigned& exposure_us, unsigned& iso) {
         shared->wanted++;
         for (int ms = 0; shared->newest == last && ms < 500; ms += 5) usleep(5000);
         last = shared->newest;
         std::atomic_thread_fence(std::memory_order_acquire);
-        width = shared->width;
-        height = shared->height;
         exposure_us = shared->exposure_us;
         iso = shared->iso;
-        return last ? reinterpret_cast<uint8_t*>(shared) + LIVE_START + size_t(width) * height * 2 * (last % LIVE_PICTURES) : nullptr;
+        return last ? reinterpret_cast<uint8_t*>(shared) + LIVE_START + size_t(shared->width) * shared->height * 2 * (last % LIVE_PICTURES) : nullptr;
     }
     // Takes a photo. Returns the size of the JPEG, or a negative number.
     int photo(uint8_t* to, int room, const std::atomic<bool>& stop) {
@@ -284,11 +283,12 @@ static uint8_t clamp(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 // The middle of the picture with the shape of the target, in the target's size.
 struct Cut {
     int x[640], y[480], width, height;
-    Cut(int from_width, int from_height, int to_width, int to_height) : width(std::min(to_width, 640)), height(std::min(to_height, 480)) {
-        int w = from_width, h = from_height;
-        if (w * height > h * width) w = h * width / height; else h = w * height / width;
-        for (int i = 0; i < width; i++) x[i] = (from_width - w) / 2 + i * w / width;
-        for (int i = 0; i < height; i++) y[i] = (from_height - h) / 2 + i * h / height;
+    Cut(const live_shared& from, int to_width, int to_height) : width(std::min(to_width, 640)), height(std::min(to_height, 480)) {
+        int w = from.width, h = from.height;
+        int64_t across = int64_t(to_width) * from.shape_height, down = int64_t(to_height) * from.shape_width;
+        if (across < down) w = w * across / down; else h = h * down / across;
+        for (int i = 0; i < width; i++) x[i] = (int(from.width) - w) / 2 + i * w / width;
+        for (int i = 0; i < height; i++) y[i] = (int(from.height) - h) / 2 + i * h / height;
     }
 };
 
@@ -346,12 +346,12 @@ class Session : public BnCameraDeviceSession {
     std::shared_ptr<ICameraDeviceCallback> android;
     std::mutex lock;
     std::condition_variable news;
-    std::deque<Work> queue;
-    bool busy = false;
+    std::deque<Work> queue, photos;
+    bool busy = false, saving = false;
     std::atomic<bool> ended{false}, flushing{false};
     std::map<std::pair<int, int64_t>, std::shared_ptr<Mapped>> buffers;
     std::vector<uint8_t> settings;
-    std::thread worker;
+    std::thread worker, saver;
     unsigned last = 0;
 
     void error(int frame, int stream, ErrorCode code) {
@@ -379,14 +379,16 @@ class Session : public BnCameraDeviceSession {
         error(w.number, -1, ErrorCode::ERROR_REQUEST);
         CaptureResult r = result(w.number);
         for (auto& o : w.outs) r.outputBuffers.push_back(answer(o, false));
+        send(r);
+    }
+    void send(CaptureResult& r) {
         std::vector<CaptureResult> all;
         all.push_back(std::move(r));
         android->processCaptureResult(all);
     }
     void serve(Work& w) {
-        int width = 0, height = 0;
         unsigned exposure = 0, iso = 0;
-        const uint8_t* picture = hardware.picture(last, width, height, exposure, iso);
+        const uint8_t* picture = hardware.picture(last, exposure, iso);
         int64_t time = now();
         NotifyMsg shutter;
         shutter.set<NotifyMsg::shutter>(ShutterMsg{w.number, time, time});
@@ -418,24 +420,51 @@ class Session : public BnCameraDeviceSession {
                 poll(&p, 1, 3000);
             }
             if (good && o.to->format == HAL_PIXEL_FORMAT_BLOB) {
-                int64_t start = now();
-                CameraBlob end{CameraBlobId::JPEG, hardware.photo(o.to->at, o.to->size - int(sizeof(CameraBlob)), flushing)};
-                good = end.blobSizeBytes > 0;
-                if (good) memcpy(o.to->at + o.to->width - sizeof end, &end, sizeof end);  // Android looks for it at the end of the width it asked for
-                SAY("photo: %d bytes after %lld ms", end.blobSizeBytes, (long long)(now() - start) / 1000000);
-            } else if (good && picture) {
-                Cut c(width, height, o.to->width, o.to->height);
-                if (o.to->format == HAL_PIXEL_FORMAT_YCbCr_420_888) to_yuv(picture, width, c, o.to->at, o.to->stride, o.to->height);
-                else to_rgba(picture, width, c, o.to->at, o.to->stride);
-            } else {
-                good = false;
+                std::lock_guard<std::mutex> l(lock);
+                Work photo{w.number, {}, {}};
+                photo.outs.push_back(std::move(o));
+                photos.push_back(std::move(photo));
+                news.notify_all();
+                continue;  // its buffer follows later, the preview goes on
             }
-            if (!good) error(w.number, o.stream, ErrorCode::ERROR_BUFFER);
+            good = good && picture;
+            if (good) {
+                Cut c(hardware.about(), o.to->width, o.to->height);
+                if (o.to->format == HAL_PIXEL_FORMAT_YCbCr_420_888) to_yuv(picture, hardware.about().width, c, o.to->at, o.to->stride, o.to->height);
+                else to_rgba(picture, hardware.about().width, c, o.to->at, o.to->stride);
+            } else {
+                error(w.number, o.stream, ErrorCode::ERROR_BUFFER);
+            }
             r.outputBuffers.push_back(answer(o, good));
         }
-        std::vector<CaptureResult> all;
-        all.push_back(std::move(r));
-        android->processCaptureResult(all);
+        send(r);
+    }
+    void save(Work& w) {
+        const Work::Out& o = w.outs[0];
+        int64_t start = now();
+        CameraBlob end{CameraBlobId::JPEG, flushing ? -1 : hardware.photo(o.to->at, o.to->size - int(sizeof(CameraBlob)), flushing)};
+        bool good = end.blobSizeBytes > 0;
+        if (good) memcpy(o.to->at + o.to->width - sizeof end, &end, sizeof end);  // Android looks for it at the end of the width it asked for
+        else error(w.number, o.stream, ErrorCode::ERROR_BUFFER);
+        SAY("photo: %d bytes after %lld ms", end.blobSizeBytes, (long long)(now() - start) / 1000000);
+        CaptureResult r = result(w.number);
+        r.outputBuffers.push_back(answer(o, good));
+        send(r);
+    }
+    void run_photos() {
+        std::unique_lock<std::mutex> l(lock);
+        for (;;) {
+            saving = false;
+            news.notify_all();
+            news.wait(l, [&] { return !photos.empty() || (ended && queue.empty() && !busy); });
+            if (photos.empty()) return;
+            Work w = std::move(photos.front());
+            photos.pop_front();
+            saving = true;
+            l.unlock();
+            save(w);
+            l.lock();
+        }
     }
     void run() {
         std::unique_lock<std::mutex> l(lock);
@@ -455,7 +484,7 @@ class Session : public BnCameraDeviceSession {
     }
 
   public:
-    explicit Session(std::shared_ptr<ICameraDeviceCallback> callback) : android(std::move(callback)), worker([this] { run(); }) {}
+    explicit Session(std::shared_ptr<ICameraDeviceCallback> callback) : android(std::move(callback)), worker([this] { run(); }), saver([this] { run_photos(); }) {}
     ~Session() { end(); }
     void end() {
         {
@@ -464,6 +493,7 @@ class Session : public BnCameraDeviceSession {
             news.notify_all();
         }
         if (worker.joinable()) worker.join();
+        if (saver.joinable()) saver.join();
     }
     bool open() { return !ended; }
 
@@ -507,7 +537,7 @@ class Session : public BnCameraDeviceSession {
     ScopedAStatus flush() override {
         std::unique_lock<std::mutex> l(lock);
         flushing = true;
-        news.wait(l, [&] { return queue.empty() && !busy; });
+        news.wait(l, [&] { return queue.empty() && !busy && photos.empty() && !saving; });
         flushing = ended.load();
         return ok();
     }

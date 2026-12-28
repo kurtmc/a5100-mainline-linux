@@ -8,7 +8,7 @@ int main(int argc, char **argv)
 
 	if (!seconds || seconds > 600)
 		return 2;
-	live_prepare();
+	live_prepare(1);
 	l.automatic = argc < 4;
 	live_begin(&l);
 	if (!l.automatic) {

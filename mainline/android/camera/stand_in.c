@@ -31,7 +31,7 @@ int main(int n, char **a)
 {
 	unsigned w = 640, h = 360, x, y, count = 0, seen = 0, size = LIVE_START + w * h * 2 * LIVE_PICTURES;
 	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2;
-	struct live *l;
+	struct live_shared *l;
 
 	if (n < 4)
 		return 2;
@@ -39,7 +39,7 @@ int main(int n, char **a)
 	fd = open("/dev/a5100/live", O_RDWR | O_CREAT | O_TRUNC, 0666);
 	if (fd < 0 || fchmod(fd, 0666) || ftruncate(fd, size) || (l = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED)
 		return printf("cannot make the shared file: %s\n", strerror(errno)), 1;
-	l->width = w; l->height = h; l->exposure_us = 20000; l->iso = 400; l->photo_width = atoi(a[2]); l->photo_height = atoi(a[3]);
+	l->width = w; l->height = h; l->exposure_us = 20000; l->iso = 400; l->shape_width = l->photo_width = atoi(a[2]); l->shape_height = l->photo_height = atoi(a[3]);
 	l->magic = LIVE_MAGIC;
 	for (;; usleep(1000000 / rate)) {
 		uint8_t *p = (uint8_t *)l + LIVE_START + w * h * 2 * ((count + 1) % LIVE_PICTURES);

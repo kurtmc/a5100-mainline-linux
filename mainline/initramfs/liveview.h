@@ -4,6 +4,7 @@
  *
  * The screen has two layers. The lower one, reader 0xf3441200, takes corrected pictures and scales them, as Sony's software set it up. The upper one has Linux's text, so it is made transparent.
  * A reader works through one picture and stops, so it is started again for every frame of the screen.
+ * With l.copy set, somebody else gets a small copy of every picture (serve.c).
  * With l.automatic set, light time and gain follow the brightness of a small copy of every fifth picture (light.h), and the white balance makes its nearly grey parts grey (white.h).
  */
 #ifdef SIMULATE
@@ -25,9 +26,9 @@
 
 static const struct buffer { unsigned int raw, list, fixed; } buffers[2] = { { RAW_A, LIST_B, FIXED_A }, { RAW_B, LIST_A, FIXED_B } };
 
-enum { REST = 0, SCALING, READING };
+enum { REST = 0, SCALING, COPYING, READING };
 struct meter {
-	int doing;
+	int doing, measure;
 	unsigned int since, begin, line, sum, failed;
 	unsigned int light;	/* what the sensor gets, 0 if that is not known */
 	unsigned int wanted;	/* what would bring the brightness that light.h aims at. Can be more than live view is able to do */
@@ -41,31 +42,34 @@ struct live {
 	unsigned int shown;		/* the corrected picture on the screen */
 	unsigned int frame, taken, corrected, frames, busy;
 	int automatic;
+	volatile int *copy;		/* 1: the small copy is complete, please take it. The other process sets it to 0 when it has it */
 	struct meter meter;
 };
 
 static const volatile unsigned int *small_picture;
 
-/* Checks everything first and starts nothing if it is not as Sony's live view leaves it. */
-static void live_prepare(void)
+/* Checks everything first and starts nothing if it is not as Sony's live view leaves it. screen: whether live view gets the screen. If not, l.shown must stay 0. */
+static void live_prepare(int screen)
 {
 	unsigned int addr = rd(TEXT_LAYER);
 	volatile unsigned int *p;
 
-	if (rd(READER) & 1 || rd(READER + 0x24) != 1024 || rd(READER + 0x28) != LINE - 1024 || rd(READER + 0x2c) != 683)
+	if (screen && (rd(READER) & 1 || rd(READER + 0x24) != 1024 || rd(READER + 0x28) != LINE - 1024 || rd(READER + 0x2c) != 683))
 		stop("the screen's camera layer is not set up", rd(READER), rd(READER + 0x2c));
 	if (!bank_ready(0) || !bank_ready(1))
 		stop("Sony's copy commands are not in memory", 0, 0);
-	if (addr < 0x90000000 || addr >= 0x9c000000 || addr & 4095)
+	if (screen && (addr < 0x90000000 || addr >= 0x9c000000 || addr & 4095))
 		stop("text layer at", addr, 0);
 	for (int i = 0; i < 2; i++)
 		correct_prepare(buffers[i].list, buffers[i].raw, buffers[i].fixed);
-	p = mmap(0, TEXT_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, open(MEM, O_RDWR | O_SYNC, 0), addr);
-	if (p == MAP_FAILED)
-		stop("cannot map", addr, TEXT_SIZE);
-	for (unsigned int i = 0; i < TEXT_SIZE / 4; i++)
-		p[i] = 0;
-	munmap((void *)p, TEXT_SIZE);
+	if (screen) {
+		p = mmap(0, TEXT_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, open(MEM, O_RDWR | O_SYNC, 0), addr);
+		if (p == MAP_FAILED)
+			stop("cannot map", addr, TEXT_SIZE);
+		for (unsigned int i = 0; i < TEXT_SIZE / 4; i++)
+			p[i] = 0;
+		munmap((void *)p, TEXT_SIZE);
+	}
 	small_picture = mmap(0, COLOUR_SIZE, PROT_READ, MAP_SHARED, open(MEM, O_RDONLY | O_SYNC, 0), COLOUR);
 	if (small_picture == MAP_FAILED)
 		stop("cannot map", COLOUR, COLOUR_SIZE);
@@ -138,15 +142,23 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 	struct meter *m = &l->meter;
 	unsigned int mean;
 
-	if (m->doing == REST && ready && l->corrected - m->since >= 5) {
+	if (m->doing == REST && ready && (l->copy || l->corrected - m->since >= 5)) {
 		convert_start(ready, SCALER_B, 0);
 		m->begin = now_us();
+		m->measure = l->corrected - m->since >= 5;
 		m->doing = SCALING;
 	} else if (m->doing == SCALING && (small || now_us() - m->begin > 30000)) {
 		convert_end(SCALER_B, small);
-		m->doing = small ? READING : REST;
 		m->failed += !small;
-		m->since = l->corrected;
+		if (m->measure)
+			m->since = l->corrected;
+		if (small && l->copy) {
+			__sync_synchronize();
+			*l->copy = 1;
+		}
+		m->doing = small ? COPYING : REST;
+	} else if (m->doing == COPYING && !(l->copy && *l->copy)) {
+		m->doing = m->measure ? READING : REST;
 		m->line = m->sum = 0;
 		memset(m->tint, 0, sizeof(m->tint));
 	} else if (m->doing == READING) {
@@ -213,7 +225,7 @@ static void live_stop(struct live *l)
 {
 	unsigned int begin = now_us();
 
-	while ((!cycle_rests(&l->c) || l->now || l->meter.doing == SCALING) && now_us() - begin < 100000)
+	while ((!cycle_rests(&l->c) || l->now || l->meter.doing == SCALING || l->meter.doing == COPYING) && now_us() - begin < 100000)
 		live_step(l);
 	cycle_end(&l->c);
 }

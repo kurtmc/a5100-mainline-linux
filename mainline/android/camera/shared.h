@@ -8,8 +8,9 @@
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 
-struct live {
-	unsigned int magic, width, height;	/* pictures are UYVY, full range, without gaps */
+struct live_shared {
+	unsigned int magic, width, height;	/* pictures are U Y V Y, full range, without gaps */
+	unsigned int shape_width, shape_height;	/* what they look like: the hardware squeezes 3:2 into 640x360 */
 	volatile unsigned int newest;		/* counts pictures. The last complete one is number newest % LIVE_PICTURES. 0: none yet */
 	volatile unsigned int exposure_us, iso;	/* of the last picture */
 	/* The service writes these. */
