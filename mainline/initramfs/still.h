@@ -227,7 +227,7 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 }
 
 /* The developed picture as a JPEG file. Each core makes a quarter of it. Returns the size, or 0. */
-static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality)
+static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e)
 {
 	enum { BAND = 8 * WIDTH * 2, LINES = HEIGHT / CORES, PART = JPEG_ROOM / CORES };
 	const volatile unsigned int *p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
@@ -240,7 +240,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 	if (sizes == MAP_FAILED || parts == MAP_FAILED)
 		return 0;
 	j = (struct jpeg){ .out = out, .room = size };
-	jpeg_head(&j, WIDTH, HEIGHT, quality, WIDTH / 16 * (LINES / 8));
+	jpeg_head(&j, WIDTH, HEIGHT, quality, e, WIDTH / 16 * (LINES / 8));
 	total = j.size;
 	for (int n = 0; n < CORES; n++) {
 		child[n] = fork();

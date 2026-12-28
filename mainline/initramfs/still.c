@@ -36,7 +36,7 @@ static void save_small(const char *path)
 
 			copy[y * W / 2 + x] = (a & 0x00ffffff) | (b & 0xff00) << 16;
 		}
-	size = jpeg_write(file, W * H * 2, (unsigned char *)copy, W, H, 90);
+	size = jpeg_write(file, W * H * 2, (unsigned char *)copy, W, H, 90, 0);
 	write_all(path, file, size);
 }
 
@@ -82,7 +82,7 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(what, "jpeg")) {
 		unsigned char *file = room(JPEG_ROOM);
-		unsigned int begin = now_us(), size = picture_jpeg(file, JPEG_ROOM, argc > 3 ? strtoul(argv[3], 0, 10) : 90);
+		unsigned int begin = now_us(), size = picture_jpeg(file, JPEG_ROOM, argc > 3 ? strtoul(argv[3], 0, 10) : 90, 0);
 
 		printf("JPEG made in %u ms, %u bytes\n", (now_us() - begin) / 1000, size);
 		write_all(argv[2], file, size);

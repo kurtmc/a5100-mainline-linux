@@ -5,6 +5,7 @@
  * jpeg_write makes a whole file. For a big picture jpeg_head, jpeg_lines and jpeg_end make it in parts, so that each core can do one.
  */
 #include "divide.h"
+#include "exif.h"
 
 static const unsigned char jpeg_order[64] = { 0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
 	35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63 };
@@ -143,16 +144,18 @@ static void jpeg_block(struct jpeg *j, const int *in, int colour, int *last)
 		jpeg_bits(j, j->ac[colour].code[0], j->ac[colour].length[0]);
 }
 
-/* Everything before the picture. interval: how many blocks of 16x8 pixels a part has, 0 if the picture is not in parts. */
-static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, unsigned int quality, unsigned int interval)
+/* Everything before the picture. e: what the file says about the photo, or 0. interval: how many blocks of 16x8 pixels a part has, 0 if the picture is not in parts. */
+static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, unsigned int quality, const struct exif *e, unsigned int interval)
 {
 	unsigned int scale = quality < 50 ? divide(5000, quality) : 200 - 2 * quality;
 
 	jpeg_word(j, 0xffd8);
-	jpeg_word(j, 0xffe0);
-	jpeg_word(j, 16);
-	for (int i = 0; i < 14; i++)
-		jpeg_byte(j, "JFIF\0\1\1\0\0\1\0\1\0\0"[i]);
+	jpeg_word(j, e ? 0xffe1 : 0xffe0);
+	jpeg_word(j, e ? e->size + 8 : 16);
+	for (int i = 0; e ? i < 6 : i < 14; i++)
+		jpeg_byte(j, (e ? "Exif\0" : "JFIF\0\1\1\0\0\1\0\1\0\0")[i]);
+	for (unsigned int i = 0; e && i < e->size; i++)
+		jpeg_byte(j, e->byte[i]);
 	for (int t = 0; t < 2; t++) {
 		jpeg_word(j, 0xffdb);
 		jpeg_word(j, 67);
@@ -237,13 +240,13 @@ static void jpeg_end(struct jpeg *j, unsigned int mark)
 }
 
 /* Returns the size of the file, or 0 if it does not fit in the room. The width must be a multiple of 16 and the height one of 8. Quality is 1 to 100. */
-static unsigned int jpeg_write(unsigned char *out, unsigned int room, const unsigned char *uyvy, unsigned int width, unsigned int height, unsigned int quality)
+static unsigned int jpeg_write(unsigned char *out, unsigned int room, const unsigned char *uyvy, unsigned int width, unsigned int height, unsigned int quality, const struct exif *e)
 {
 	static struct jpeg j;
 	int last[3] = { 0 };
 
 	j = (struct jpeg){ .out = out, .room = room };
-	jpeg_head(&j, width, height, quality, 0);
+	jpeg_head(&j, width, height, quality, e, 0);
 	jpeg_lines(&j, uyvy, width, height, last);
 	jpeg_end(&j, 0xffd9);
 	return j.size <= room ? j.size : 0;
