@@ -3,20 +3,20 @@
 #ifndef MEM
 #define MEM "/dev/mem"
 #endif
-static char *pages[128];
-static unsigned int page_at[128];
+static char *pages[256];
+static unsigned int page_at[256];
 
 static volatile unsigned int *at(unsigned int addr)
 {
 	static int fd = -1;
 	int i;
 
-	for (i = 0; i < 128 && pages[i]; i++)
+	for (i = 0; i < 256 && pages[i]; i++)
 		if (page_at[i] == (addr & ~4095u))
 			return (volatile unsigned int *)(pages[i] + (addr & 4092));
 	if (fd < 0)
 		fd = open(MEM, O_RDWR | O_SYNC, 0);
-	if (i == 128 || (pages[i] = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, addr & ~4095u)) == MAP_FAILED) {
+	if (i == 256 || (pages[i] = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, addr & ~4095u)) == MAP_FAILED) {
 		printf("cannot map %08x\n", addr);
 		exit(1);
 	}
@@ -34,3 +34,5 @@ static unsigned int now_us(void)
 	gettimeofday(&t, 0);
 	return t.tv_sec * 1000000u + t.tv_usec;
 }
+
+#define SHUTTER_CLOCKS	0x50000000	/* of 0xf2a300b0: Sony switches these two on around a photo and off after it, live view runs without them */

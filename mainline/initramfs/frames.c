@@ -14,9 +14,9 @@ static const unsigned int watched[] = { 0xfc0a2210, 0xfc080104, 0xfc088300, 0xfc
 #include "registers.h"
 #endif
 
-static void need(unsigned int addr, unsigned int value)
+static void need(unsigned int addr, unsigned int any, unsigned int value)
 {
-	if (rd(addr) != value) {
+	if ((rd(addr) | any) != value) {
 		printf("STOP: %08x reads %08x, not %08x\n", addr, rd(addr), value);
 		exit(1);
 	}
@@ -32,8 +32,8 @@ int main(int argc, char **argv)
 
 	if (argc < 2 || (ms = strtoul(argv[1], 0, 10)) > 20000)
 		return 1;
-	need(0xf2a300b0, 0xf7ffffee);
-	need(0xf2a30020, 0x0107030e);
+	need(0xf2a300b0, SHUTTER_CLOCKS, 0xf7ffffee);
+	need(0xf2a30020, 0, 0x0107030e);
 	if (!bank_ready(0) || !bank_ready(1)) {
 		printf("STOP: Sony's copy commands are not in memory\n");
 		return 1;

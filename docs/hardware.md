@@ -215,4 +215,22 @@ Times are in ms after the press, for the first photo. All of this is measured, t
 
 - The raw picture has 6048x4024 pixels in 12 MB, 4 bits per pixel. 16 pixels are packed in 8 bytes, read with the high bit first. The packing is not decoded, and need not be:
 - **The developed picture is not packed.** It is 6000x4000, UYVY, 12000 bytes per line, at 0xa9800000. A copy of that memory was the whole photo, before sharpening. The strips are 2104, 2046 and 1850 pixels wide, and the hardware reads some more at each side.
+- With two photos in a row the raw picture and the developed one go to a second place: 0x98400000 and 0xac800000.
+- After each photo Sony switches bits 28 and 30 of the clock register 0xf2a300b0 off (0xf2a300b8 = 0x50000000). Live view runs without them.
+
+### The same under mainline
+
+`tools/still_replay.py` makes lists of register writes from a recording, and `mainline/initramfs/still.c` plays them. Measured on the camera on 28 December 2026:
+
+- **Developing gives exactly Sony's result.** Sony's raw picture, played through the develop list under mainline, gave the same 48,000,000 bytes as Sony's software.
+- **Mainline takes a full 6000x4000 photo**, without the mechanical shutter. The sensor runs two frames: the electronic front curtain, then the picture.
+- The front curtain is a table at 0xfc0a1b90 with the time from one line to the next, on when 0xfc0a1b80 is 1. Without it the lines stay empty until just before they are read, and the picture is almost black, no matter how long one waits.
+- The frame generator at 0xf3120200 has a start mode (Sony's routine at 0x181828): 0xf3120208 = 1 and 0xf3120258 = 0 start at once, 0 and 1 wait for a signal from outside. Sony's curtain uses the second one. Under mainline that signal never comes, and a start that waits blocks all later ones. The source of the signal is not known.
+- 0xf3120048 reports the start of a frame and 0xf312004c its end. Sony's curtain ran for 5.0 ms and the picture for 66.8 ms.
+- The front end takes one picture for each request. With another full readout before the wanted one the chain got nothing, so that one probably used up the request.
+- Sony's analog gain field (the four values from offset 8 in block 0x0001 of the sensor message) works as 4096 / (4096 - value): 0 is ISO 100, 0xe12 is ISO 800.
+- Making the JPEG file takes 19 s on one processor, the picture itself 0.4 s.
+
+### Memory
+
 - The camera has 1 GB of memory, 0x80000000 to 0xbfffffff. Sony's kernel manages about 200 MB of it, the picture hardware uses much of the rest. Port addresses are counted from 0x80000000, and 0x60000000 there means a link inside the chip.

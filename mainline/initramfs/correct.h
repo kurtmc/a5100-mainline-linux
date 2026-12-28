@@ -37,7 +37,7 @@ static void correct_prepare(unsigned int list, unsigned int raw, unsigned int fi
 {
 	unsigned int entry = list, strip = 0;
 
-	if (rd(0xf2a300b0) != 0xf7ffffee || rd(0xf2a30020) != 0x0107030e)
+	if ((rd(0xf2a300b0) | SHUTTER_CLOCKS) != 0xf7ffffee || rd(0xf2a30020) != 0x0107030e)
 		stop("the clocks of live view are not on", rd(0xf2a300b0), rd(0xf2a30020));
 	if (!(rd(0xf0103030) & 1))
 		stop("the DMA controller is off", rd(0xf0103030), 0);
