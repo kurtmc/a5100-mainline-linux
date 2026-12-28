@@ -8,7 +8,10 @@ android_shell.py NAME wait REGEX SECONDS     wait until the log has a line that 
 import os, re, socket, subprocess, sys, time
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "android")
-INIT = "$(for p in /proc/[0-9]*; do [ \"$(cat $p/comm 2>/dev/null)\" = init ] && echo ${p#/proc/}; done | sort -n | head -1)"
+INIT = "$(awk '$1 == \"NSpid:\" && $3 == 1 { split(FILENAME, f, \"/\"); print f[3] }' /proc/[0-9]*/status 2>/dev/null | head -1)"  # the first process of Android's own namespace
+
+# Java programs end without a word if these are not set
+ENVIRONMENT = r"""export PATH=/system/bin:/vendor/bin $(tr "\\0" "\\n" < /proc/$(pidof zygote | cut -d" " -f1)/environ | grep -E "^(ANDROID|BOOT|DEX|SYSTEM|STAND)[A-Z0-9_]*=");"""
 
 
 def talk(path, data, end, seconds):
@@ -57,7 +60,7 @@ if __name__ == "__main__":
     else:
         if what == "in":
             quoted = arg.replace("'", "'\\''")
-            arg = f"nsenter -t {INIT} -m -p -i -u /system/bin/sh -c 'export PATH=/system/bin:/vendor/bin; {quoted}'"
+            arg = f"nsenter -t {INIT} -r -m -p -i -u /system/bin/sh -c '{ENVIRONMENT} {quoted}'"
         code, text = shell(name, arg, seconds)
         print(text, end="")
         sys.exit("no answer" if code is None else code)

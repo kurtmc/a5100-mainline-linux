@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Make the files that go into a folder of the memory card, and try them in the emulator the way the camera starts them.
+# android_card.sh build             build/android/card: host.erofs, system.erofs, vendor.erofs, data.img (empty), card.sh
+# android_card.sh try NAME MB [words]  a machine with the camera's start system (android_shell.py NAME-start sh ...) and this folder on a disk; it starts Android, and then android_shell.py NAME works
+set -euo pipefail
+p=$(cd "$(dirname "$0")/.." && pwd); o=$p/build/android; c=$o/card; h=$p/vendor/android/host; mkdir -p "$c"
+case $1 in
+build)
+	cp "$p"/mainline/android/{boot,watch}.sh "$h/"; cp "$p/mainline/android/android.prop" "$h/etc/"; chmod 755 "$h"/*.sh; mkdir -p "$h"/{data,proc,sys,dev,run,tmp,card}
+	while read -r l; do [ -e "$h/$l" ] || [ -L "$h/$l" ] || ln -s /bin/busybox "$h/$l"; done < "$h/etc/busybox-paths.d/busybox"  # Alpine makes these at its first start
+	mkfs.erofs --quiet --all-root -zlz4hc,12 -C 16384 -Eztailpacking -T0 --exclude-path=usr/lib/libLLVM.so.23.1 "$c/host.erofs" "$h"  # only for OpenGL, which nothing uses here
+	for i in system vendor; do [ "$c/$i.erofs" -nt "$o/img/$i.img" ] || "$p/.venv/bin/python" "$p/tools/android_erofs.py" "$o/img/$i.img" "$c/$i.erofs"; done
+	cp "$p/mainline/android/card.sh" "$c/"; [ -f "$c/data.img" ] || mke2fs -q -t ext4 -E packed_meta_blocks=1,lazy_itable_init=0 -L data "$c/data.img" "${DATA:-1G}"
+	ls -ls "$c";;
+try)
+	n=$2 mb=$3; shift 3; t=$p/vendor/hosttools/root; rm -f "$o/$n".{log,img}
+	truncate -s 3G "$o/$n.img"; mke2fs -q -t ext4 -d "$c" "$o/$n.img"
+	(sleep 20; "$p/tools/android_shell.py" "$n-start" sh "mkdir -p /mnt; mount -t ext4 /dev/vda /mnt; (sh /mnt/card.sh /mnt $* > /dev/ttyAMA0 2>&1 &)") &
+	LD_LIBRARY_PATH=$t/usr/lib exec "$t/usr/bin/qemu-system-arm" -L "$t/usr/share/qemu" -M virt,highmem=off -cpu cortex-a15,neon=off,vfp-d32=off -smp 4 -m "$mb" -accel tcg,thread=multi -global virtio-mmio.force-legacy=false -device virtio-rng-device \
+		-display none -serial "file:$o/$n.log" -monitor "unix:$o/$n.mon,server,nowait" -no-reboot -kernel "$p/build/k-virt/arch/arm/boot/zImage" -initrd "$p/build/initramfs.cpio" -drive "if=none,id=d,file=$o/$n.img,format=raw" -device virtio-blk-device,drive=d \
+		-device virtio-serial-device -chardev "socket,id=con,path=$o/$n-start.sh,server=on,wait=off" -device virtconsole,chardev=con -chardev "socket,id=sh,path=$o/$n.sh,server=on,wait=off" -device virtconsole,chardev=sh -device virtio-gpu-device,xres=640,yres=480 -device virtio-tablet-device -device virtio-keyboard-device \
+		-netdev user,id=n -device virtio-net-device,netdev=n -append "console=ttyAMA0 console=hvc0 $*";;
+esac

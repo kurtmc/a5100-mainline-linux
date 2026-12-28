@@ -9,18 +9,25 @@
 // The buffers. SurfaceFlinger knows them as GraphicBuffer, which is the same object.
 extern "C" int graphic_buffer_lock(AHardwareBuffer*, uint32_t usage, void** pixels, int*, int*) __asm__("_ZN7android13GraphicBuffer4lockEjPPvPiS3_");
 extern "C" int graphic_buffer_unlock(AHardwareBuffer*) __asm__("_ZN7android13GraphicBuffer6unlockEv");
+extern "C" void keep(AHardwareBuffer*, const void* who) __asm__("_ZNK7android7RefBase9incStrongEPKv");
+extern "C" void let_go(AHardwareBuffer*, const void* who) __asm__("_ZNK7android7RefBase9decStrongEPKv");
 
 void* lock_buffer(AHardwareBuffer* buffer, bool write) {
     void* pixels = nullptr;
     int error = graphic_buffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | (write ? AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN : 0), &pixels, nullptr, nullptr);
-    return error ? nullptr : pixels;
+    if (error) return nullptr;
+    keep(buffer, nullptr);  // the picture can outlive RenderEngine's own reference
+    return pixels;
 }
 
-void unlock_buffer(AHardwareBuffer* buffer) { graphic_buffer_unlock(buffer); }
+void unlock_buffer(AHardwareBuffer* buffer) {
+    graphic_buffer_unlock(buffer);
+    let_go(buffer, nullptr);
+}
 
 struct Texture {  // AutoBackendTexture
     char other[176];
-    AHardwareBuffer* buffer;  // where OpenGL would keep its name for the texture. RenderEngine keeps the buffer as long as the texture.
+    AHardwareBuffer* buffer;  // where OpenGL would keep its name for the texture
     void* cleaner;
     int users;
     bool is_output;

@@ -1,11 +1,11 @@
 #!/bin/busybox sh
 # Runs beside Android: prints how the start gets on, how much memory is left, and Android's log if a.log=1 is on the kernel command line. a.watch=SECONDS: power off after that time.
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
-arg() { sed -n "s/.*\ba\.$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
+arg() { echo " $(cat /proc/cmdline) $WORDS " | sed -n "s/.* a\.$1=\([^ ]*\) .*/\1/p"; }
 end=$(arg watch); log=$(arg log); r=/run/android; last=
 pid=; while [ -z "$pid" ]; do sleep 1; pid=$(for p in /proc/[0-9]*; do [ "$(sed -n 's/^NSpid:[^0-9]*[0-9]*[^0-9]*//p' $p/status 2>/dev/null)" = 1 ] && [ "$(cat $p/comm)" = init ] && echo ${p#/proc/}; done | head -1); [ "$(cut -d. -f1 /proc/uptime)" -gt 60 ] && break; done
 echo "WATCH Android's init is process $pid"
-in_android() { nsenter -t "$pid" -m -p -i -u /system/bin/sh -c "PATH=/system/bin:/vendor/bin $*" 2>/dev/null; }
+in_android() { nsenter -t "$pid" -r -m -p -i -u /system/bin/sh -c "PATH=/system/bin:/vendor/bin $*" 2>/dev/null; }
 [ "$log" = 1 ] && (while :; do in_android "logcat -b all -v uptime -T 1" ; sleep 2; done > /dev/ttyAMA0) &
 while :; do
 	t=$(cut -d. -f1 /proc/uptime)

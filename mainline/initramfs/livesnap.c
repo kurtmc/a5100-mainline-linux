@@ -242,7 +242,8 @@ int main(int argc, char **argv)
 		look(sums[1]);
 		count = compare(pages);
 		seen = pictures();
-		hits = count >= limit && (limit == 1 || seen - last >= 50) ? hits + 1 : 0;	/* a round takes about 4.5 seconds. The emulator has no sensor, it uses a limit of 1 */
+		/* A round takes about 4.5 seconds. The emulator has no sensor, it uses a limit of 1. With the lens cap on live view is slow and black, so after a few presses any pictures from the sensor will do. */
+		hits = (count >= limit && (limit == 1 || seen - last >= 50)) || (limit > 1 && presses >= 4 && seen - last >= 4) ? hits + 1 : 0;
 		say("round, pages changed", round, count);
 		say("pictures", seen, seen - last);
 		last = seen;

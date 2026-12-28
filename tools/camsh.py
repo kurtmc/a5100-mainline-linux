@@ -1,25 +1,55 @@
 """Run commands on the camera's mainline kernel over USB serial.
 
-camsh.py [-p PORT] run COMMAND | push LOCAL REMOTE | pull REMOTE LOCAL | test [KB]
+camsh.py [-p PORT] run COMMAND | push LOCAL REMOTE | pull REMOTE LOCAL | send LOCAL REMOTE | test [KB]
+send is the fast way for large files. It needs a kernel with a second serial port (tools/build_android_kernel.sh camera).
 """
+import array
 import base64
 import glob
 import hashlib
+import itertools
 import os
 import select
+import struct
 import sys
 import termios
 import time
 import tty
 
+TAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'take')
+
+
+def ports():
+    """The camera's serial ports in the order of their USB interfaces. The first one is the console."""
+    device = lambda p: '/sys/class/tty/%s/device/' % os.path.basename(p)
+    ours = [p for p in glob.glob('/dev/ttyACM*') if 'PRODUCT=525/a4a7' in open(device(p) + 'uevent').read()]
+    return sorted(ours, key=lambda p: int(open(device(p) + 'bInterfaceNumber').read(), 16))
+
+
+def records(path, block=1 << 20):
+    """What mainline/initramfs/take.c reads: pieces of the file, with zeros only counted. Ends with the length and checksum it will print."""
+    zeros = total = 0; s1, s2 = 1, 0; nothing = bytes(block)
+    with open(path, 'rb') as f:
+        while d := f.read(block):
+            total += len(d); k = len(d) // 4
+            if d == nothing[:len(d)]:
+                zeros += len(d); s2 = (s2 + k * s1) & 0xffffffff
+                if zeros < 1 << 30: continue
+                d = b''
+            else:
+                w = array.array('I', d[:4 * k])
+                for x in itertools.accumulate(w, initial=s1): last = x; s2 += x
+                s2 = (s2 - s1) & 0xffffffff; s1 = last & 0xffffffff
+            if zeros: yield struct.pack('<I', zeros | 1 << 31); zeros = 0
+            if d: yield struct.pack('<I', len(d)) + d
+    if zeros: yield struct.pack('<I', zeros | 1 << 31)
+    yield struct.pack('<I', 0); yield '%d %08x%08x' % (total, s1, s2)
+
 
 class Camera:
     def __init__(self, port=None):
         if port is None:
-            ports = [p for p in glob.glob('/dev/ttyACM*') if 'PRODUCT=525/a4a7' in open('/sys/class/tty/%s/device/uevent' % os.path.basename(p)).read()]
-            if not ports:
-                sys.exit('the camera is not running the mainline kernel')
-            port = ports[0]
+            port = (ports() or sys.exit('the camera is not running the mainline kernel'))[0]
         self.fd, self.buffer, self.count = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), b'', 0
         tty.setraw(self.fd, termios.TCSANOW)
         for _ in range(10):  # drop old output, then wait for our own answer
@@ -61,6 +91,25 @@ class Camera:
             self.run(b"base64 -d >> %s <<'E'\n%sE\n" % (remote.encode(), text))
         return hashlib.md5(data).hexdigest() == self.run('md5sum ' + remote)[1][:32].decode()
 
+    def fast(self, local, remote, say=lambda text: None):
+        """Send a large file through the second serial port. True if the camera's checksum is right."""
+        if self.run('[ -x /tmp/take ]')[0]:
+            self.push(open(TAKE, 'rb').read(), '/tmp/take'); self.run('chmod 755 /tmp/take')
+        two = ports()[1]; fd = os.open(two, os.O_RDWR | os.O_NOCTTY); tty.setraw(fd, termios.TCSANOW)
+        self.run('stty raw -echo < /dev/ttyGS1; (/tmp/take "%s" < /dev/ttyGS1 > /tmp/took 2>&1; echo "ended $?" >> /tmp/took) > /dev/null 2>&1 & sleep .3' % remote)
+        sent, start, told = 0, time.time(), time.time()
+        for r in records(local):
+            if isinstance(r, str): expected = r; break
+            view = memoryview(r)
+            while view:
+                if not select.select([], [fd], [], 60)[1]: raise TimeoutError('the camera takes nothing any more: ' + self.run('cat /tmp/took')[1].decode())
+                n = os.write(fd, view[:65536]); view = view[n:]; sent += n
+            if time.time() - told > 15: told = time.time(); say('%d MB sent, %.1f MB/s' % (sent >> 20, sent / 1e6 / (told - start)))
+        took = ''
+        while 'ended' not in took: time.sleep(.5); took = self.run('cat /tmp/took')[1].decode()
+        os.close(fd); say('%d MB in %.0f s, %s' % (sent >> 20, time.time() - start, took.strip().replace('\n', ', ')))
+        return took.split('\n')[0] == expected
+
     def pull(self, remote):
         text = self.run('md5sum %s; base64 %s' % (remote, remote), 120)[1]
         head, _, body = text.partition(b'\n')
@@ -81,6 +130,8 @@ def main(args):
         return 1 if status is None else status
     if args[0] == 'push':
         return 0 if cam.push(open(args[1], 'rb').read(), args[2]) else 'the copy on the camera differs'
+    if args[0] == 'send':
+        return 0 if cam.fast(args[1], args[2], lambda text: print(text, flush=True)) else 'the copy on the camera differs'
     if args[0] == 'pull':
         open(args[2], 'wb').write(cam.pull(args[1]))
         return 0

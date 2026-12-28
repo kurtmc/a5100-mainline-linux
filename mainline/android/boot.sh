@@ -1,18 +1,18 @@
 #!/bin/busybox sh
 # First program of the small Alpine system that LineageOS runs in. It starts a Wayland display server, puts Android's file systems together and starts Android's init as the first process of its own namespace, as Waydroid does it, but without LXC and Python.
-# Kernel command line: a.system=DEVICE a.vendor=DEVICE a.display=drm|headless a.zram=MB a.log=1 (Android's log on the console) a.hold=1 (prepare everything, but do not start Android)
-PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
+# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.display=drm|headless a.zram=MB a.log=1 (Android's log on the console) a.hold=1 (prepare everything, but do not start Android)
+PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH; export WORDS="$*"
 bb=/bin/busybox; [ -e /bin/ls ] || { $bb mount -o remount,rw /; $bb --install -s; }
-mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t devtmpfs dev /dev 2>/dev/null
-arg() { sed -n "s/.*\ba\.$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
+[ -e /proc/self ] || mount -t proc proc /proc; mount -t sysfs sysfs /sys; [ -c /dev/null ] || mount -t devtmpfs dev /dev
+arg() { echo " $(cat /proc/cmdline) $WORDS " | sed -n "s/.* a\.$1=\([^ ]*\) .*/\1/p"; }
 say() { echo "BOOT $(cut -d' ' -f1 /proc/uptime) $*"; }
 mkdir -p /dev/pts /dev/shm /dev/binderfs; mount -t devpts devpts /dev/pts; mount -t tmpfs shm /dev/shm; mount -t tmpfs run /run
 hostname a5100; ip link set lo up
 zram=$(arg zram); if [ -n "$zram" ]; then echo "${zram}M" > /sys/block/zram0/disksize && mkswap /dev/zram0 > /dev/null && swapon /dev/zram0; fi
 mount -t binder binder /dev/binderfs || say "no binder"
 
-# a root shell on the second console, if there is one
-[ -c /dev/hvc0 ] && (while :; do (stty raw -echo; cat | sh) < /dev/hvc0 > /dev/hvc0 2>&1; sleep 1; done) &
+# a root shell on a console that nobody else uses, if there is one
+for c in /dev/hvc1 $([ -z "$WORDS" ] && echo /dev/hvc0); do [ -c $c ] && { (while :; do (stty raw -echo; cat | sh) < $c > $c 2>&1; sleep 1; done) & break; }; done
 
 # the display server
 export XDG_RUNTIME_DIR=/run/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
