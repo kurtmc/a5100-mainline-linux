@@ -2,6 +2,7 @@
 
 still_replay.py DIR OUT
 OUT/capture.ops   a full-size raw picture at 0x97800000, without the mechanical shutter. The electronic front curtain begins the light for each line, reading the line ends it.
+OUT/shutter.ops   the same with the mechanical shutter, which ends the light. Marks 200 to 203 are the places where mainline/initramfs/shutter.h talks to the power chip
 OUT/develop.ops   the raw picture at 0x97800000 to a 6000x4000 UYVY picture at 0xa9800000, in three strips
 OUT/back.ops      from the end of a photo to live view, up to where liveview.h can go on
 OUT/table.bin     a table that the development reads from 0x952d3f00
@@ -60,20 +61,28 @@ GAIN, FRONT, LATER = 100, 102, 103  # marks for photo_light() in mainline/initra
 CURTAIN, READOUT = (0xfc0a1b90, 0xfc0a1c10), 863  # the time from one line to the next of the electronic front curtain, in clocks of 54 MHz, minus one. With 864 it is a clock slower than the readout, and where its pulses meet the readout a photo has a thin bright and a thin dark line, again after 864 lines
 AT_ONCE = {0xf3120208: 1, 0xf3120258: 0}  # start modes of the frame generator (181a5a): 1, 0 at once, 0, 1 with a signal from outside
 FRONT_ON, FRONT_LINE = 0xfc0a1b80, 0xfc0a1b84  # the front curtain: on, and in the lower half the line of its frame at which it starts
-def capture(w, names):
+BEGIN, LIGHT, READ, END = range(200, 204)  # marks: shutter_begin() and so on
+def capture(w, names, mechanical=False):
     """Two frames of the sensor: the electronic front curtain, which lets the lines collect light one after the other, and the picture.
     Sony's curtain is as fast as the mechanical one that ends the light, 5 ms. Without that one the light ends when a line is read, so here the curtain is as slow as the readout.
     Each line collects light for 80 ms if the curtain starts at Sony's line. It can start as late as the end of its frame, if it is not switched off before the picture, as Sony does.
-    Sony starts the curtain with a signal from outside, here it starts at once. The front end takes one picture for each request, so nothing else may be read out before the picture."""
+    Sony starts the curtain with a signal from outside, here it starts at once. The front end takes one picture for each request, so nothing else may be read out before the picture.
+    mechanical: everything as Sony has it. The talk with the power chip takes its own time, the list waits for it. The setup of the picture comes when it is dark again, Sony does it while the light still falls."""
     own = lambda r: r['irq'] and int(r['at']) >> 16 in (0xf303, 0xf304); curtain = lambda x: x[2] >> 4 == FRONT_ON >> 4
     def part(a, b): return [x for x in ops(w, names, a, b, CAPTURE, {'liro-kliro_107'}, own) if not (x[2] >> 12 == 0xf3015 and 0x300 <= x[2] & 0xfff < 0x4c0) and x[2] not in (0xf3020b84, 0xf3020b88)]  # without the work of live view's sync
     stop, first, second, setup, picture, end = part(3.4, 5), part(9.6, 10.57), part(25.4, 26.15), part(26.15, 34.0), part(34.0, 101.0), part(101.0, 101.8)
-    first = [(k, t, a, READOUT << 16 | READOUT if CURTAIN[0] <= a < CURTAIN[1] else v & 0xffff0000 | LINES - 1 if a in (0xfc0a1120, 0xf3120220) else AT_ONCE.get(a, v)) for k, t, a, v in first]
+    if not mechanical: first = [(k, t, a, READOUT << 16 | READOUT if CURTAIN[0] <= a < CURTAIN[1] else v & 0xffff0000 | LINES - 1 if a in (0xfc0a1120, 0xf3120220) else AT_ONCE.get(a, v)) for k, t, a, v in first]
     off = [x for x in setup if curtain(x)]; setup = [x for x in setup if not curtain(x)]; assert off[0][2:] == (FRONT_ON, 0), off[0]
     out = [(MARK, 3400., 0, 1)] + stop; now = out[-1][1]
     def add(l, gap, mark=None):
         nonlocal out, now
         l = shift(l, now + gap - l[0][1]); out += [(MARK, l[0][1], 0, mark)] * bool(mark) + l; now = l[-1][1]
+    call = lambda what: out.append((MARK, now, 0, what))
+    if mechanical:
+        assert any(x[2:] == (0xf3120210, 1) for x in setup[-4:])  # the picture's frame begins
+        call(BEGIN); add(first, 20); call(LIGHT); add(off, 20); add(second, 20, 2); add(setup, 20); call(READ); add(picture, picture[0][1] - setup[-1][1], 3); call(END); add(end, 380, 4); add(off, 20); out.append((MARK, now, 0, 5))
+        changes = {i: (0, GAIN + k) for i, k in gains(out)}; assert len(changes) == 16, changes
+        return [y for i, x in enumerate(out) for y in ([(MARK, x[1], *changes[i]), x] if i in changes else [x])]
     add(first, 1000); now += 100 + LINES * 16; out += [(CLEAR, now, DRIVE, RUNNING), (MARK, now, 0, LATER)]
     add(second, 100, 2); add(setup, 20); add(picture, picture[0][1] - setup[-1][1], 3); add(off, 20); add(end, 380, 4)
     out += [(MARK, now, 0, 5)]
@@ -105,6 +114,7 @@ def save(path, l):
 if __name__ == '__main__':
     d, out = sys.argv[1:3]; os.makedirs(out, exist_ok=True); w, names, _ = still_log.load(d)
     c = capture(w, names); e = develop(w, names); b = back(w, names); print('capture: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(c), sum(x[0] in (8, 9) for x in c), check('capture', c), (c[-1][1] - c[0][1]) / 1000)); save(out + '/capture.ops', c)
+    m = capture(w, names, True); print('shutter: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(m), sum(x[0] in (8, 9) for x in m), check('shutter', m), (m[-1][1] - m[0][1]) / 1000)); save(out + '/shutter.ops', m)
     print('develop: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(e), sum(x[0] in (8, 9) for x in e), check('develop', e), (e[-1][1] - e[0][1]) / 1000)); save(out + '/develop.ops', e)
     print('back: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(b), sum(x[0] in (8, 9) for x in b), check('back', b), (b[-1][1] - b[0][1]) / 1000)); save(out + '/back.ops', b)
     m = np.memmap(d + '/picture.mem', np.uint8, 'r'); o = TABLE[0] - 0x90000000; open(out + '/table.bin', 'wb').write(bytes(m[o:o + TABLE[1]]))

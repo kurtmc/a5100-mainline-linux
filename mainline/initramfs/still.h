@@ -110,22 +110,24 @@ static struct list list_load(const char *path)
 	return l;
 }
 
-/* Marks in capture.ops: the value after it is one that the light changes. */
+/* Marks in capture.ops and shutter.ops: the value after it is one that the light changes. */
 enum { GAIN_LOW = 100, GAIN_HIGH, CURTAIN_LINE, LATER };
+/* Marks in shutter.ops: play() waits there for a function, play_call. The list's own times go on after it. */
+enum { CALLS = 200 };
+static int (*play_call)(unsigned int what);	/* returns 0 if all is well */
 #define PHOTO_LONG	80000	/* us of light if the front curtain starts at its first line */
 #define PHOTO_LINE	16	/* us */
 #define PHOTO_LEAST	(PHOTO_LONG - 4140 * PHOTO_LINE)	/* a curtain that has not begun when its frame ends does not run at all */
-#define PHOTO_MOST	500000
+#define PHOTO_MOST	30000000
 
-/* Give the next photo this much light (light.h). The front curtain starts later for less time, and for more the picture is read later. */
-static struct light photo_light(const struct list *capture, unsigned int light)
+/* Give the next photo this much light (light.h). capture.ops, from PHOTO_LEAST us on: the front curtain starts later for less time, and for more the picture is read later. shutter.ops: only the gain, the power chip has the time. */
+static void photo_light(const struct list *capture, struct light s)
 {
-	struct light s = light_split(light, PHOTO_LEAST, 2 * STEADY, PHOTO_MOST);
 	unsigned int later = s.time < PHOTO_LONG ? (PHOTO_LONG - s.time) / PHOTO_LINE : 0, wait = s.time > PHOTO_LONG ? s.time - PHOTO_LONG : 0, gain = SENSOR_GAIN(s.gain), found = 0;
 	struct op *op = (struct op *)capture->op;
 
 	for (unsigned int i = 0; i + 1 < capture->count; i++) {
-		if (op[i].kind != MARK || op[i].value < GAIN_LOW)
+		if (op[i].kind != MARK || op[i].value < GAIN_LOW || op[i].value > LATER)
 			continue;
 		found |= 1u << (op[i].value - GAIN_LOW);
 		if (op[i].value == GAIN_LOW)
@@ -140,9 +142,8 @@ static struct light photo_light(const struct list *capture, unsigned int light)
 			op[i].at = wait;
 		}
 	}
-	if (found != 15)
+	if (found != 15 && found != 3)
 		stop("the photo's list is too old", found, capture->count);
-	return s;
 }
 
 /* Give the colours of the next photo these gains, in all three lists. */
@@ -179,8 +180,18 @@ static int play(const struct list *l)
 				drive[changes++].value = v;
 			}
 		} while (o->us > from && (ticks() - base) / 2 < o->us - from);
-		if (o->kind == MARK)
+		if (o->kind == MARK) {
+			if (o->value < CALLS || failed)
+				continue;
+			if (!play_call || play_call(o->value)) {
+				failed = i;
+				i = l->last_wait;
+				o = &l->op[i];
+			}
+			base = ticks();
+			from = o->us;
 			continue;
+		}
 		reg = at(o->at);
 		if (o->kind == 4) {
 			*reg = o->value;

@@ -72,9 +72,13 @@ int main(int argc, char **argv)
 		struct list l = list_load(argv[2]);
 
 		if (argc > 3) {
-			struct light s = photo_light(&l, strtoul(argv[3], 0, 10));
+			static const struct exposure any = { FREE, FREE, 0 };
+			const struct limits most = { stops(PHOTO_LEAST), stops(2 * STEADY), stops(500000), GAIN_STOPS * STOP, 0, 0 };
+			struct exposure e = expose(stops(strtoul(argv[3], 0, 10)), any, &most);
+			struct light s = { amount(e.time), amount(e.gain + 8 * STOP) };
 
-			printf("%u us at ISO %u\n", s.time, s.gain * 100 / GAIN_1);
+			photo_light(&l, s);
+			printf("%u us at gain %u/256\n", s.time, s.gain);
 		}
 		request();
 		printf("front end %x %x\n", rd(FE_REQUEST), rd(FE_STATUS));
