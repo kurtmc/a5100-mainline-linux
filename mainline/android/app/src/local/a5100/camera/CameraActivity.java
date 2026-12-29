@@ -86,6 +86,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private int countdown;
     private final ArrayDeque<Integer> waiting = new ArrayDeque<>(); // photos to come, each with its change of the exposure in thirds of a stop
     private Setting lastDial;
+    private Meter meter;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -126,7 +127,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         menu = new Views.Menu(this, settings, this::changed, new String[] {"Playback", "Android"}, this::playback, this::goHome);
         marks.setOnTouchListener(this::touchPicture);
         lastDial = settings.iso;
-        FrameLayout all = new FrameLayout(this);
+        FrameLayout all = Meter.ON ? meter = new Meter(this) : new FrameLayout(this);
         all.setBackgroundColor(Color.BLACK);
         put(all, live, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, marks, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
@@ -589,6 +590,15 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     // Buttons
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (meter == null) return super.dispatchKeyEvent(event);
+        meter.press(event);
+        boolean used = super.dispatchKeyEvent(event);
+        meter.handled(main);
+        return used;
+    }
 
     /** The shutter button is half pressed, or not any more. */
     private void half(boolean down) {
