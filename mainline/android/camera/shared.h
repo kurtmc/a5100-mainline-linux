@@ -28,6 +28,7 @@ struct live_wish {
 	unsigned int white_red, white_blue;	/* gains (initramfs/white.h), instead of kelvin. 0: none */
 	int white_amber, white_green;		/* fine tuning, in steps, on top of any white balance. Below 0: to blue and to magenta */
 	unsigned int white_measure;		/* another number: measure the middle of the picture. The answer is in the state, and nothing else changes */
+	unsigned int bend_follows;		/* 1: the hardware's tables against bent lines follow the zoom (initramfs/bend.h). Not proved, so Android never asks for it */
 	unsigned int focus, distance;		/* FOCUS_BY_HAND: distance in thousandths of a dioptre, 0 is far away */
 	unsigned int focus_x, focus_y, focus_size;	/* what to look at, in thousandths. Size 0: the camera decides */
 	unsigned int focus_start, focus_stop;	/* one more each time */

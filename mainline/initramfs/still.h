@@ -156,6 +156,24 @@ static void photo_white(const struct list *l, struct white w)
 			op[i].value = white_value(op[i].at, w);
 }
 
+/* The develop list has the table for the shift across three times, once for each strip. */
+static void photo_bend(const struct list *l)
+{
+	static int kept[3 * BEND_VALUES], was = BEND_ALL;
+	struct op *op = (struct op *)l->op;
+	int n = 0;
+
+	if (was == bend_tables)
+		return;
+	for (unsigned int i = 0; i < l->count && n < 3 * BEND_VALUES; i++)
+		if (op[i].kind == 4 && op[i].at - 0xf3894010 < 4 * BEND_VALUES) {
+			if (was == BEND_ALL)
+				kept[n] = op[i].value;
+			op[i].value = bend_value(op[i].at, kept[n++], 0xf3894010);
+		}
+	was = bend_tables;
+}
+
 static int play_talks;	/* print how long each wait took */
 
 #ifdef SIMULATE
@@ -273,6 +291,8 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 #endif
 }
 
+#include "unbend.h"
+
 enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
 
 /* 16 lines of the picture as 8 with half of the points, each the mean of four. Points beyond the last one are the same as it, up to a whole number of blocks. */
@@ -329,7 +349,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		j.room = PART;
 		j.size = 0;
 		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8) {
-			copy_lines(band, p + (y << !!half) * (WIDTH / 2), BAND << !!half);
+			unbend_lines(band, p, y << !!half, 8 << !!half, lines);
 			if (half)
 				half_lines(halves, band);
 			jpeg_lines(&j, (unsigned char *)(half ? halves : band), row, 8, last);

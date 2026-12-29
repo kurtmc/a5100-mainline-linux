@@ -130,6 +130,34 @@ static struct exposure live_decide(struct live *l, const struct live_wish *w, in
 	return decide(w, l->meter.need, l->lens ? l->lens : &fixed, off);
 }
 
+/* How much the lens bends lines now, compared with 16 mm (bend.h). 0: not the kit lens */
+static int live_bends(const struct live *l)
+{
+	return l->lens && l->lens->focal_least == 160 && l->lens->focal_most == 500 ? bend_at(l->lens->state.focal) : 0;
+}
+
+/* The tables of live view follow the zoom, if somebody wants that. */
+static void live_bend(struct live *l)
+{
+	static int kept[2][BEND_VALUES];
+	int much = l->wish.bend_follows ? live_bends(l) : BEND_ALL, before = bend_tables;
+
+	if (much == before)
+		return;
+	bend_tables = much;
+	for (int i = 0; i < 2; i++) {
+		unsigned int entry = correct_list[i] + 16, from = rd(entry);	/* the second entry */
+
+		if (rd(entry + 4) != 0xf3887010 || (rd(entry + 12) & 0xfff) != BEND_VALUES)
+			continue;
+		for (int k = 0; k < BEND_VALUES; k++) {
+			if (before == BEND_ALL)
+				kept[i][k] = rd(from + 4 * k);
+			wr(from + 4 * k, bend_value(0, kept[i][k], 0));
+		}
+	}
+}
+
 /* What the picture gets */
 static struct white live_gains(const struct live *l)
 {
@@ -282,6 +310,7 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 			return;
 		m->doing = REST;
 		live_white(l);
+		live_bend(l);
 		memcpy(m->bars, m->counting, sizeof(m->bars));
 		if (!(l->wish.hold & HOLD_EXPOSURE || l->hold_light) || !m->need)
 			live_need(l, brighter_than_wanted(divide(m->sum, m->weights + !m->weights)));

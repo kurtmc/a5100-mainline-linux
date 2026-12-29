@@ -9,6 +9,7 @@
  * The start only runs if the chain waits for it. A start that fires without a chain jams the start for good: START reads 1 until the camera restarts (measured in take6 and take9).
  * So the start is armed after the chain was started, unless Sony's order is asked for, and a start that somebody else left armed without a chain is disarmed. Every write was traced in Sony's code with tools/live_call.py and tools/live_chain.py.
  */
+#include "bend.h"
 #include "chain.h"
 #include "white.h"
 
@@ -333,6 +334,7 @@ static void load(const unsigned int (*list)[2], unsigned int n, unsigned int oth
 		for (unsigned int k = 0; other && k < sizeof(chain_swap) / 8; k++)
 			if (list[i][0] == chain_swap[k][0])
 				v ^= chain_swap[k][1];
+		v = bend_value(list[i][0], v, 0xf3884010);
 		if (list[i][0] == 0xf3881008)	/* interrupts on. The upper half is the correction's, which may still be running (correct.h) */
 			v |= rd(0xf3881008);
 		wr(list[i][0], v);

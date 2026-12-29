@@ -120,6 +120,8 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 	photo_white(capture, white);
 	photo_white(&p->develop, white);
 	photo_white(&p->back, live_gains(l));
+	photo_bend(&p->develop);
+	unbend = live_bends(l);
 	status = photo_take(l, p, capture);
 	printf("photo taken in %u ms, %d: %u us of light, ISO %u, %d thirds off, white balance %u %u\n", (now_us() - begin) / 1000, status, light.time, ISO(x.gain), thirds(off), white.red, white.blue);
 	return status;
