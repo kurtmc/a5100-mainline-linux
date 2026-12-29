@@ -59,6 +59,7 @@ static void tell(void)
 
 	printf("able %x; live %u us ISO %u f/%u; photo %u us ISO %u f/%u, %d thirds off, settled %d; focus %u (%u) at %u; %u mm/10; pictures %u\n", s->able, t->exposure_us, t->iso, t->aperture, t->photo_us, t->photo_iso, t->photo_aperture, t->off, t->settled,
 	       t->focus, t->focus_number, t->distance, t->focal, s->newest);
+	printf("%u thousandths of the picture move, the middle is %d thirds of a stop darker\n", t->moving, t->backlit);
 }
 
 int main(int argc, char **argv)
