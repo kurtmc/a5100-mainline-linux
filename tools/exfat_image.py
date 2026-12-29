@@ -157,6 +157,8 @@ class Card:
         folder, name = os.path.split(path.strip("/"))
         with open(source, "rb") as f:
             size = os.path.getsize(source)
+            if any(e["name"].upper() == name.upper() for e in self.list(self.folder(folder))):
+                raise FileExistsError(path)
             new = self.add(self.folder(folder), name, size, 0x20)
             at = 0
             while at < size:  # a hole stays a hole, so the image needs no more room than the file
