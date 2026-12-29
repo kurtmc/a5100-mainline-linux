@@ -49,4 +49,4 @@ for x in $(cd "$m/vendor-files" && find . -type f); do put "$m/vendor-files/$x" 
 for x in $(cd "$m/system-files" && find . -type f); do put "$m/system-files/$x" "$o/system-files/$x"; done
 [ ! -d "$o/compiled" ] || for x in $(cd "$o/compiled" && find . -type f); do put "$o/compiled/$x" "$o/system-files/$x"; done  # android_compiled.py
 "$n/clang" $f -static -Wl,-s -o "$o/new/stand_in" "$m/camera/stand_in.c"; put "$o/new/stand_in" "$o/host-files/usr/share/camera/stand_in"
-[ -e "$o/host-files/usr/share/camera/test.jpg" ] || ffmpeg -loglevel error -f lavfi -i testsrc2=size=6000x4000 -frames:v 1 -q:v 3 -pix_fmt yuvj420p "$o/host-files/usr/share/camera/test.jpg"
+[ "$o/host-files/usr/share/camera/test.jpg" -nt "$p/tools/test_photo.c" ] || { gcc -O2 -o "$o/new/test_photo" "$p/tools/test_photo.c"; ffmpeg -loglevel error -f lavfi -i testsrc2=size=6000x4000 -frames:v 1 -pix_fmt uyvy422 -f rawvideo - | "$o/new/test_photo" "$o/host-files/usr/share/camera/test.jpg"; }

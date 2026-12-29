@@ -201,11 +201,13 @@ static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, u
 
 	jpeg_word(j, 0xffd8);
 	jpeg_word(j, e ? 0xffe1 : 0xffe0);
-	jpeg_word(j, e ? e->size + 8 : 16);
+	jpeg_word(j, e ? e->size + e->small_size + 8 : 16);
 	for (int i = 0; e ? i < 6 : i < 14; i++)
 		jpeg_byte(j, (e ? "Exif\0" : "JFIF\0\1\1\0\0\1\0\1\0\0")[i]);
 	for (unsigned int i = 0; e && i < e->size; i++)
 		jpeg_byte(j, e->byte[i]);
+	for (unsigned int i = 0; e && i < e->small_size; i++)
+		jpeg_byte(j, e->small[i]);
 	for (int t = 0; t < 2; t++) {
 		jpeg_word(j, 0xffdb);
 		jpeg_word(j, 67);

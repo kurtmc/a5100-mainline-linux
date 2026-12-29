@@ -20,6 +20,7 @@ import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
+import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.Uri;
@@ -37,6 +38,7 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.widget.FrameLayout;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -286,15 +288,22 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             done.put(MediaStore.Images.Media.IS_PENDING, 0);
             getContentResolver().update(uri, done, null, null);
             Log.i(TAG, "saved " + bytes.length + " bytes as " + uri);
-            BitmapFactory.Options small = new BitmapFactory.Options();
-            small.inSampleSize = 64;
-            column.saved(BitmapFactory.decodeByteArray(bytes, 0, bytes.length, small), uri);
+            column.saved(small(bytes), uri);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "not saved", e);
             if (uri != null) getContentResolver().delete(uri, null, null);
             column.say("not saved");
         }
         column.busy(false);
+    }
+
+    /** The photo's own small picture. Without one, all of the photo has to be read, which takes seconds. */
+    private static Bitmap small(byte[] jpeg) throws IOException {
+        Bitmap b = new ExifInterface(new ByteArrayInputStream(jpeg)).getThumbnailBitmap();
+        if (b != null) return Bitmap.createScaledBitmap(b, 90, 90 * b.getHeight() / b.getWidth(), true);
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inSampleSize = 64;
+        return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
     }
 
     @Override

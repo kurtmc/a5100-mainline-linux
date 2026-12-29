@@ -1,0 +1,28 @@
+#pragma once
+/* A small copy of a photo, for its file. The includer has WIDTH and HEIGHT. */
+#include "jpeg.h"
+
+/* The picture with a 25th of its width and height, as a JPEG file. A pixel is the mean of 32 out of 625. Returns the size, or 0. */
+static unsigned int picture_small(const volatile unsigned int *p, unsigned char *out, unsigned int size)
+{
+	enum { STEP = 25, W = WIDTH / STEP, H = HEIGHT / STEP };
+	static unsigned char small[W * H * 2];
+	unsigned char *to = small;
+
+	for (unsigned int y = 0; y < H; y++)
+		for (unsigned int x = 0; x < W; x += 2, to += 4) {
+			unsigned int colour = 0, light[2] = { 0 };
+
+			for (unsigned int i = 0; i < 32; i++) {
+				unsigned int w = p[(y * STEP + 3 + 6 * (i >> 2 & 3)) * (WIDTH / 2) + ((x + (i >> 4)) * STEP >> 1) + 1 + 3 * (i & 3)];
+
+				colour += bytes02(w);
+				light[i >> 4] += bytes13(w);
+			}
+			to[0] = (colour & 0xffff) >> 5;
+			to[1] = ((light[0] & 0xffff) + (light[0] >> 16)) >> 5;
+			to[2] = colour >> 21;
+			to[3] = ((light[1] & 0xffff) + (light[1] >> 16)) >> 5;
+		}
+	return jpeg_write(out, size, small, W, H, 88, 0);
+}

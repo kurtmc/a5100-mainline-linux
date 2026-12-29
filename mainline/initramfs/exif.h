@@ -1,9 +1,12 @@
 #pragma once
-/* What a photo's file says about it: camera, time, light. The time is UTC and says so. It is left out if the clock was never set. */
+/* What a photo's file says about it: camera, time, light, and the photo itself in small (exif_small). The time is UTC and says so. It is left out if the clock was never set. */
 struct exif {
 	unsigned char byte[512];
 	unsigned int size;		/* 0: no details */
 	unsigned int entry, data;	/* where the next ones go */
+	unsigned int next;		/* where the place of the second list goes, the one about the small picture */
+	const unsigned char *small;	/* a JPEG file, or 0 */
+	unsigned int small_size;
 };
 
 static void exif_put(unsigned char *to, unsigned int value, int bytes)
@@ -66,6 +69,7 @@ static void exif_make(struct exif *e, unsigned int seconds, unsigned int us, uns
 	exif_put(e->byte + 8, first, 2);
 	exif_put(e->byte + at, second, 2);
 	e->entry = 10;
+	e->next = 10 + 12 * first;
 	e->data = at + 2 + 12 * second + 4;
 	exif_date(date, seconds);
 	exif_text(e, 0x10f, "SONY");
@@ -89,4 +93,22 @@ static void exif_make(struct exif *e, unsigned int seconds, unsigned int us, uns
 		exif_text(e, 0x9011, "+00:00");
 	}
 	e->size = e->data;
+}
+
+/* Add the photo in small, a JPEG file of its own. Programs that show many photos take it instead of the whole one. The file has room for about 64000 bytes in total. */
+static void exif_small(struct exif *e, const unsigned char *jpeg, unsigned int size)
+{
+	unsigned int at = e->size;
+
+	if (!e->size || !size || size > 60000 || e->size + 42 > sizeof(e->byte))
+		return;
+	exif_put(e->byte + e->next, at, 4);
+	exif_put(e->byte + at, 3, 2);
+	e->entry = at + 2;
+	exif_add(e, 0x103, 3, 1, 6);
+	exif_add(e, 0x201, 4, 1, at + 42);
+	exif_add(e, 0x202, 4, 1, size);
+	e->size = at + 42;
+	e->small = jpeg;
+	e->small_size = size;
 }

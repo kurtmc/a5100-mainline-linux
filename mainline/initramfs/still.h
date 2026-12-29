@@ -14,6 +14,7 @@
 #define WIDTH		6000
 #define HEIGHT		4000
 #define PICTURE_SIZE	(WIDTH * HEIGHT * 2)
+#include "small.h"
 #define JPEG_ROOM	(24 << 20)
 #define LINUX_FROM	0x80000000u
 #define LINUX_TO	0x90000000u	/* memory that this kernel uses */
@@ -270,14 +271,20 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 	unsigned char *parts = mmap(0, JPEG_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	static unsigned int band[BAND / 4];
 	static struct jpeg j;
+	static unsigned char small[60000];
+	static struct exif with;
 	int child[CORES], status;
 
 	if (sizes == MAP_FAILED || parts == MAP_FAILED)
 		return 0;
 	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	if (e) {
+		with = *e;
+		exif_small(&with, small, picture_small(p, small, sizeof(small)));
+	}
 	j = (struct jpeg){ .out = out, .room = size };
-	jpeg_head(&j, WIDTH, HEIGHT, quality, e, WIDTH / 16 * (LINES / 8));
+	jpeg_head(&j, WIDTH, HEIGHT, quality, e ? &with : 0, WIDTH / 16 * (LINES / 8));
 	total = j.size;
 	for (int n = 0; n < CORES; n++) {
 		child[n] = fork();
