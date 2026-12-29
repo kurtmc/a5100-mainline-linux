@@ -26,6 +26,7 @@
 #include <set>
 #include <thread>
 #include "../picture_memory.h"
+#include "colour.h"
 #include "shared.h"
 
 #define SAY(...) __android_log_print(ANDROID_LOG_INFO, "a5100-camera", __VA_ARGS__)
@@ -283,12 +284,14 @@ static uint8_t clamp(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 // The middle of the picture with the shape of the target, in the target's size.
 struct Cut {
     int x[640], y[480], width, height;
+    bool whole;  // the lines have the size of the target, with pairs of pixels that stay together
     Cut(const live_shared& from, int to_width, int to_height) : width(std::min(to_width, 640)), height(std::min(to_height, 480)) {
         int w = from.width, h = from.height;
         int64_t across = int64_t(to_width) * from.shape_height, down = int64_t(to_height) * from.shape_width;
         if (across < down) w = w * across / down; else h = h * down / across;
         for (int i = 0; i < width; i++) x[i] = (int(from.width) - w) / 2 + i * w / width;
         for (int i = 0; i < height; i++) y[i] = (int(from.height) - h) / 2 + i * h / height;
+        whole = w == width && !(x[0] & 1) && !(width & 1);
     }
 };
 
@@ -298,6 +301,10 @@ static void to_rgba(const uint8_t* from, int from_width, const Cut& c, uint8_t* 
         uint32_t* out = reinterpret_cast<uint32_t*>(to) + j * stride;
         if (j && c.y[j] == c.y[j - 1]) {
             memcpy(out, out - stride, c.width * 4);
+            continue;
+        }
+        if (c.whole) {
+            colour_line(out, reinterpret_cast<const uint32_t*>(row) + c.x[0] / 2, c.width);
             continue;
         }
         for (int i = 0; i < c.width; i++) {

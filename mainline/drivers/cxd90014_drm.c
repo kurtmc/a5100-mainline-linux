@@ -32,6 +32,7 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/prefetch.h>
 
 #define WIDTH		640
 #define HEIGHT		480
@@ -235,7 +236,9 @@ static __always_inline void copy_line(struct cxd90014_display *d, unsigned int y
 	for (int x = x1; x < x2; x += 4, to += 2) {
 		u32 p = a[x], q = a[x + 1], r = a[x + 2], s = a[x + 3];
 
+		prefetch(a + x + 32);
 		if (b) {
+			prefetch(b + x + 32);
 			p = mean(p, b[x]);
 			q = mean(q, b[x + 1]);
 			r = mean(r, b[x + 2]);

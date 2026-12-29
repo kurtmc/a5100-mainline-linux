@@ -33,6 +33,8 @@ static void folder_prepare(void)
 
 static void copier(volatile int *copy)
 {
+	const volatile unsigned int *cached = picture_cached(COLOUR, COLOUR_SIZE);
+
 	use_cores(7);
 	for (;; usleep(*copy ? 0 : 1000)) {
 		unsigned int next = shared->newest + 1;
@@ -40,7 +42,7 @@ static void copier(volatile int *copy)
 		if (!*copy)
 			continue;
 		__sync_synchronize();
-		copy_lines((unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE), small_picture, COLOUR_SIZE);
+		copy_lines((unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE), cached && !picture_fresh(COLOUR, COLOUR_SIZE) ? cached : small_picture, COLOUR_SIZE);
 		__sync_synchronize();
 		shared->newest = next;
 		*copy = 0;

@@ -6,6 +6,10 @@
 #include "jpeg.h"
 #include "white.h"
 
+#ifdef SIMULATE
+#include <sys/ioctl.h>
+#endif
+
 #define PICTURE		0xa9800000	/* UYVY, where develop.ops puts it */
 #define WIDTH		6000
 #define HEIGHT		4000
@@ -48,6 +52,26 @@ static volatile unsigned int *picture_memory(unsigned int addr, unsigned int siz
 	if (p == MAP_FAILED)
 		stop("cannot map", addr, size);
 	return p;
+}
+
+/* The same memory through the processor's cache, for reading, if the kernel has a driver for it (mach/pictures.c). "fresh" has to follow every new picture. */
+static int pictures = -1;
+
+static const volatile unsigned int *picture_cached(unsigned int addr, unsigned int size)
+{
+	void *p;
+
+	if (pictures < 0)
+		pictures = open("/dev/pictures", O_RDONLY | O_CLOEXEC, 0);
+	p = pictures < 0 ? MAP_FAILED : mmap(0, (size + 4095) & ~4095u, PROT_READ, MAP_SHARED, pictures, addr);
+	return p == MAP_FAILED ? 0 : p;
+}
+
+static int picture_fresh(unsigned int addr, unsigned int size)
+{
+	unsigned int range[2] = { addr, size };
+
+	return pictures < 0 ? -1 : ioctl(pictures, 0x40085051, range);
 }
 
 static unsigned int read_all(const char *path, void *to, unsigned int size)
@@ -231,7 +255,7 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 {
 #ifdef __arm__
 	for (; bytes; bytes -= 32)
-		asm volatile("ldmia %0!, {r3-r6, r8-r10, r12}\n\tstmia %1!, {r3-r6, r8-r10, r12}" : "+r"(from), "+r"(to) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "memory");
+		asm volatile("pld [%0, #128]\n\tldmia %0!, {r3-r6, r8-r10, r12}\n\tstmia %1!, {r3-r6, r8-r10, r12}" : "+r"(from), "+r"(to) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "memory");
 #else
 	memcpy(to, (const void *)from, bytes);
 #endif
@@ -241,7 +265,7 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e)
 {
 	enum { BAND = 8 * WIDTH * 2, LINES = HEIGHT / CORES, PART = JPEG_ROOM / CORES };
-	const volatile unsigned int *p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
 	unsigned int *sizes = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0), total;
 	unsigned char *parts = mmap(0, JPEG_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	static unsigned int band[BAND / 4];
@@ -250,6 +274,8 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 
 	if (sizes == MAP_FAILED || parts == MAP_FAILED)
 		return 0;
+	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
+		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
 	j = (struct jpeg){ .out = out, .room = size };
 	jpeg_head(&j, WIDTH, HEIGHT, quality, e, WIDTH / 16 * (LINES / 8));
 	total = j.size;

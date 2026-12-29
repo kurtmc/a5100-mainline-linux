@@ -213,6 +213,14 @@
 	status = "okay";
 };
 
+&{/soc} {
+	/* Where the units leave the small picture of live view (640x360) and a developed photo (6000x4000), 2 bytes a pixel */
+	pictures@93022000 {
+		compatible = "sony,cxd90014-pictures";
+		reg = <0x93022000 0x71000>, <0xa9800000 0x2dc7000>;
+	};
+};
+
 /* The panel reports 0 to 1023 in both directions, for a screen of 640x480. */
 &i2c1 {
 	status = "okay";
