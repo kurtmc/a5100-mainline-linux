@@ -29,12 +29,12 @@ DEBUG_GET_ONCE_FLAGS_OPTION(sug_debug, "SUG_DEBUG", debug_options, 0)
 const struct sug_format *
 sug_format(enum pipe_format format)
 {
-   static const struct sug_format rgba = { 0x19, 4, true, SWIZZLE(X, Y, Z, W) }, rgbx = { 0x19, 4, true, SWIZZLE(X, Y, Z, 1) },
-      bgra = { 0x19, 4, true, SWIZZLE(Z, Y, X, W) }, bgrx = { 0x19, 4, true, SWIZZLE(Z, Y, X, 1) },
-      rgb565 = { 3, 2, false, SWIZZLE(X, Y, Z, 1) }, rgb5a1 = { 2, 2, false, SWIZZLE(X, Y, Z, W) }, rgba4 = { 4, 2, false, SWIZZLE(X, Y, Z, W) },
-      la = { 5, 2, false, SWIZZLE(X, X, X, W) }, rg = { 5, 2, false, SWIZZLE(X, W, 0, 1) }, l = { 7, 1, false, SWIZZLE(X, X, X, 1) },
-      r = { 7, 1, false, SWIZZLE(X, 0, 0, 1) }, i = { 7, 1, false, SWIZZLE(X, X, X, X) }, a = { 8, 1, false, SWIZZLE(0, 0, 0, W) },
-      depth = { 0, 4, true, SWIZZLE(X, X, X, 1) };
+   static const struct sug_format rgba = { 0x19, 4, 5, SWIZZLE(X, Y, Z, W) }, rgbx = { 0x19, 4, 5, SWIZZLE(X, Y, Z, 1) },
+      bgra = { 0x19, 4, 5, SWIZZLE(Z, Y, X, W) }, bgrx = { 0x19, 4, 5, SWIZZLE(Z, Y, X, 1) },
+      rgb565 = { 3, 2, 0, SWIZZLE(X, Y, Z, 1) }, rgb5a1 = { 2, 2, 0, SWIZZLE(X, Y, Z, W) }, rgba4 = { 4, 2, 4, SWIZZLE(X, Y, Z, W) },
+      la = { 5, 2, 0, SWIZZLE(X, X, X, W) }, rg = { 5, 2, 0, SWIZZLE(X, W, 0, 1) }, l = { 7, 1, 0, SWIZZLE(X, X, X, 1) },
+      r = { 7, 1, 0, SWIZZLE(X, 0, 0, 1) }, i = { 7, 1, 0, SWIZZLE(X, X, X, X) }, a = { 8, 1, 0, SWIZZLE(0, 0, 0, W) },
+      depth = { 0, 4, 5, SWIZZLE(X, X, X, 1) };
 
    switch (format) {
    case PIPE_FORMAT_R8G8B8A8_UNORM: return &rgba;

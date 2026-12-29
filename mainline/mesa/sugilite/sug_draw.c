@@ -288,8 +288,7 @@ write_state(struct sug_context *ctx, const struct sug_linked *linked)
       const struct sug_resource *r = sug_resource(any->texture);
       sug_reg(l, 0x10a, 0xb);
       sug_reg(l, 0x10f, 3);
-      sug_reg(l, 0x110, 0x50000);
-      sug_reg(l, 0x115, 1);
+      sug_reg(l, 0x110, sug_format(any->format)->target << 16);
       sug_reg(l, 0x440, 0xf0004);
       sug_reg(l, 0x441, 0);
       sug_reg(l, 0x111, place_of(depth ? depth : any) >> 4);
@@ -310,6 +309,7 @@ write_state(struct sug_context *ctx, const struct sug_linked *linked)
       sug_reg(l, 0x04a, 0);
       sug_reg(l, 0x041, ctx->rast->cull_face == PIPE_FACE_NONE ? 0 : (ctx->rast->cull_face == PIPE_FACE_FRONT) != ctx->rast->front_ccw ? 1 : 2);
    }
+   if (dirty & (SUG_DIRTY_FB | SUG_DIRTY_BLEND)) sug_reg(l, 0x115, !color || sug_format(color->format)->bytes == 4 || ctx->blend->dither);
    if (dirty & (SUG_DIRTY_BLEND | SUG_DIRTY_DSA)) {
       unsigned mask = color ? b->colormask : 0;
       const float *c = ctx->blend_color.color;
@@ -556,6 +556,7 @@ clear(struct pipe_context *pctx, unsigned buffers, uint32_t color_mask, uint8_t 
       util_pack_color(color->f, c->format, &v);
       if (!util_format_has_alpha(c->format)) { v.ui[0] |= 0xff000000; bytes |= 8; }
       if (sug_format(c->format)->swizzle[0] == PIPE_SWIZZLE_Z) bytes = (bytes & 10) | (bytes & 1) << 2 | (bytes >> 2 & 1);
+      if (sug_format(c->format)->bytes == 2) v.ui[0] = v.us | (uint32_t)v.us << 16;    /* always all four colours, see clear_masked */
       if (bytes == 15) r->tiles_old = false;
       if (!sug_resource_tiles(ctx, r)) return;
       fill(ctx, c, v.ui[0], bytes);

@@ -81,7 +81,7 @@ void sug_resource_screen_init(struct sug_screen *screen);
 struct sug_format {
    uint8_t texture;             /* for register 0x58f, 0 is none */
    uint8_t bytes;
-   bool target;                 /* can be drawn to */
+   uint8_t target;              /* for register 0x110, 0 cannot be drawn to */
    uint8_t swizzle[4];          /* what a program sees */
 };
 const struct sug_format *sug_format(enum pipe_format format);

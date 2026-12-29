@@ -166,6 +166,19 @@ static void to_texture(void)
 	glGenFramebuffers(1, &f); glBindFramebuffer(GL_FRAMEBUFFER, f); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0); glViewport(0, 0, 40, 24); glClearColor(0, 0, .5f, 1); glClear(GL_COLOR_BUFFER_BIT); triangle();
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, W, H); TEXTURED("1.0"); quad();
 }
+/* 16 bits for a point. Only colours that 4 bits can hold, as others are rounded in different ways. */
+static void to_16_bits(void)
+{
+	GLuint t, f;
+
+	glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 48, 24, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, NULL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glGenFramebuffers(1, &f); glBindFramebuffer(GL_FRAMEBUFFER, f); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0); glViewport(0, 0, 48, 24); glDisable(GL_DITHER);
+	glClearColor(.2f, .4f, .6f, 1); glClear(GL_COLOR_BUFFER_BIT); glEnable(GL_SCISSOR_TEST); glScissor(5, 3, 20, 11); formula("c = vec4(.8, .2, .4, 1.);");
+	glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE); glScissor(17, 9, 27, 13); formula("c = vec4(.2, .2, 0., 0.);"); glDisable(GL_BLEND);
+	glColorMask(0, 1, 0, 0); glScissor(1, 18, 9, 5); formula("c = vec4(1.);"); glColorMask(1, 1, 1, 1); glDisable(GL_SCISSOR_TEST);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, W, H); TEXTURED("1.0"); quad();
+}
 static void copied(void) { triangle(); GLuint t; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t); glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 20, 8, 32, 32, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); TEXTURED("1.0"); quad(); }
 static void arithmetic(void) { formula("c.rgb = vec3(t.x * t.y, t.x + t.y * u.x, max(t.x, t.y) - min(t.x, u.y));"); }
 static void divided(void) { formula("c.rgb = vec3(t.x / (t.y + .5), sqrt(t.x), inversesqrt(t.y + 1.));"); }
@@ -203,7 +216,7 @@ static void many_draws(void) { GLuint p = program("attribute vec4 p; uniform vec
 static const struct { const char *name; void (*draw)(void); } scenes[] = {
 	SCENE(clear), SCENE(clear_part), SCENE(clear_mask), SCENE(triangle), SCENE(view), SCENE(view_outside), SCENE(scissor), SCENE(cull), SCENE(cull_front), SCENE(same_value), SCENE(perspective), SCENE(clipped), SCENE(vertex_types), SCENE(odd_types), SCENE(far_apart),
 	SCENE(indexed), SCENE(indexed_8), SCENE(indexed_32), SCENE(indexed_buffer), SCENE(fan), SCENE(blend), SCENE(blend_other), SCENE(masked), SCENE(depths), SCENE(stencils), SCENE(nearest), SCENE(smooth), SCENE(mirror), SCENE(odd_size), SCENE(format_rgb), SCENE(format_565), SCENE(format_4444),
-	SCENE(format_5551), SCENE(format_a), SCENE(format_l), SCENE(format_la), SCENE(smaller), SCENE(part_of_texture), SCENE(two_textures), SCENE(place_from_texture), SCENE(projected), SCENE(to_texture), SCENE(copied), SCENE(arithmetic), SCENE(divided), SCENE(powers), SCENE(stepped), SCENE(waves),
+	SCENE(format_5551), SCENE(format_a), SCENE(format_l), SCENE(format_la), SCENE(smaller), SCENE(part_of_texture), SCENE(two_textures), SCENE(place_from_texture), SCENE(projected), SCENE(to_texture), SCENE(to_16_bits), SCENE(copied), SCENE(arithmetic), SCENE(divided), SCENE(powers), SCENE(stepped), SCENE(waves),
 	SCENE(signs), SCENE(chosen), SCENE(compared), SCENE(repeated), SCENE(lengths), SCENE(mixes), SCENE(thrown_away), SCENE(on_screen), SCENE(many_values), SCENE(array), SCENE(matrix), SCENE(many_varyings), SCENE(swapped), SCENE(many_draws), SCENE(symbols), SCENE(own),
 };
 

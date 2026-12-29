@@ -343,8 +343,11 @@ static float factor(uint32_t f, int k, const float *s, const float *d, const flo
 	}
 }
 
+static const uint8_t dither[4][4] = { { 12, 0, 12, 0 }, { 4, 8, 4, 8 }, { 12, 0, 12, 0 }, { 4, 8, 4, 8 } };	/* measured */
+
 static void pixel(struct chip *c, int x, int y, struct vec *out)
 {
+	bool two = c->reg[0x110] == 0x40000;	/* RGBA4, two bytes */
 	const uint32_t *r = c->reg; uint32_t i = tiled(x, y, c->width), rgba = 0, old, test = r[0x104], st = r[0x105], ds = 0, dt = r[0x107], enable = r[0x107] >> 8 & 15; float s[4], d[4], constant[4]; uint8_t p[4];
 	F(k, 4) { s[k] = out[1].x[k]; if (isnan(s[k])) { bad(c, "a colour that is no number at %d, %d", x, y); return; } s[k] = fminf(1, fmaxf(0, s[k])); rgba |= (uint32_t)(s[k] * 255 + .5f) << 8 * k; }
 	if ((test & 1) && !compare(BITS(test, 4, 6), rgba >> 24, BITS(test, 8, 15))) return;
@@ -364,7 +367,8 @@ static void pixel(struct chip *c, int x, int y, struct vec *out)
 	}
 	if (!enable) return;
 	if (!r[0x10c]) { bad(c, "colours are written without the buffer"); return; }
-	memcpy(&old, c->colour + 4 * i, 4);
+	if (two) { uint16_t v; memcpy(&v, c->colour + 2 * i, 2); old = (v >> 12) * 0x11 | (v >> 8 & 15) * 0x1100 | (v >> 4 & 15) * 0x110000 | (v & 15) * 0x11000000u; }
+	else memcpy(&old, c->colour + 4 * i, 4);
 	F(k, 4) { d[k] = (old >> 8 * k & 255) / 255.f; constant[k] = BITS(r[0x103], 8 * k, 8 * k + 7) / 255.f; }
 	if (r[0x100] == 0x100) {
 		uint32_t b = r[0x101];
@@ -376,7 +380,12 @@ static void pixel(struct chip *c, int x, int y, struct vec *out)
 			p[k] = fminf(1, fmaxf(0, o)) * 255 + .5f;
 		}
 	} else { if (r[0x102] != 3) bad(c, "logic operation %u", r[0x102]); F(k, 4) p[k] = rgba >> 8 * k; }
-	F(k, 4) if (enable >> k & 1) c->colour[4 * i + k] = p[k];
+	if (two) {
+		/* the lower half of a colour is cut off. Before that, dithering adds a number that depends on the place. */
+		uint16_t v = 0; int add = r[0x115] ? dither[y & 3][x & 3] : 0;
+		F(k, 4) { uint32_t q = enable >> k & 1 ? p[k] + (k < 3 ? add : 0) : old >> 8 * k & 255; v |= (q > 255 ? 15 : q >> 4) << (12 - 4 * k); }
+		memcpy(c->colour + 2 * i, &v, 2);
+	} else F(k, 4) if (enable >> k & 1) c->colour[4 * i + k] = p[k];
 }
 
 /* --- Triangles --- */
@@ -456,7 +465,7 @@ static void draw(struct chip *c)
 	const uint32_t *r = c->reg; uint32_t count = r[0x202] & 0xfffffff, wide = r[0x202] >> 28 & 1, numbered = r[0x202] >> 31, streams = BITS(r[0x20d], 0, 3) + 1, inputs = BITS(r[0x405], 0, 3) + 1, outputs = BITS(r[0x405], 4, 7) + 1, vkept = BITS(r[0x406], 0, 7) + 1, kept = (r[0x406] >> 24) + 1, groups, elements = 0; const uint8_t *index = NULL; struct vertex *v; struct setup u = { 0 };
 	static const uint16_t needed[] = { 0x41, 0x42, 0x43, 0x47, 0x48, 0x49, 0x4a, 0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x10a, 0x10b, 0x10c, 0x10d, 0x10e, 0x10f, 0x110, 0x111, 0x112, 0x113, 0x115, 0x203, 0x204, 0x205, 0x206, 0x207, 0x208, 0x209, 0x20a, 0x20b, 0x20c, 0x20d, 0x20e, 0x20f, 0x210, 0x211, 0x212, 0x213, 0x214, 0x215, 0x400, 0x401, 0x402, 0x403, 0x404, 0x405, 0x406, 0x407, 0x408, 0x409, 0x40a, 0x40b, 0x40c, 0x40d, 0x40e, 0x40f, 0x410, 0x440, 0x441, 0x442, 0x443, 0x470, 0x471, 0x472, 0x473, 0x580 };
 	F(i, sizeof needed / sizeof *needed) if (!c->written[needed[i]]) bad(c, "register %03x was never set", needed[i]);
-	WANT(0x4a, 0); WANT(0x10a, 0xb); WANT(0x10f, 3); WANT(0x110, 0x50000); WANT(0x115, 1); WANT(0x400, 0x1000000); WANT(0x401, r[0x404] == 0x20 ? 0x3020 : 0x20); WANT(0x402, 0); WANT(0x403, 0xa0304); WANT(0x407, 0); WANT(0x440, 0xf0004); WANT(0x441, 0);
+	WANT(0x4a, 0); WANT(0x10a, 0xb); WANT(0x10f, 3); if (r[0x110] != 0x40000) { WANT(0x110, 0x50000); WANT(0x115, 1); } WANT(0x400, 0x1000000); WANT(0x401, r[0x404] == 0x20 ? 0x3020 : 0x20); WANT(0x402, 0); WANT(0x403, 0xa0304); WANT(0x407, 0); WANT(0x440, 0xf0004); WANT(0x441, 0);
 	WANT(0x405, 0x10000 | (outputs - 1) << 4 | (inputs - 1)); WANT(0x406, (kept - 1) << 24 | (vkept - 1)); F(i, 4) WANT(0x470 + i, 0);
 	groups = 256 / (inputs + outputs + vkept + 4 * kept);
 	WANT(0x408, groups << 16); WANT(0x409, groups << 16 | groups * inputs); WANT(0x40a, 0); WANT(0x40b, 0); WANT(0x40c, 0); WANT(0x40d, groups << 16 | groups * (inputs + outputs)); WANT(0x40e, 0); WANT(0x40f, 0); WANT(0x410, groups * 4 << 16 | groups * (inputs + outputs + vkept));
@@ -467,7 +476,7 @@ static void draw(struct chip *c)
 	if (c->errors) return;
 	c->width = r[0x113] & 0xffff; c->height = r[0x113] >> 16;
 	if (c->width % 8 || c->height % 8 || !c->width || !c->height) { bad(c, "buffers of %dx%d", c->width, c->height); return; }
-	if (!(c->colour = memory(c, r[0x112] << 4, 4 * c->width * c->height, "the colours"))) return;
+	if (!(c->colour = memory(c, r[0x112] << 4, (r[0x110] == 0x40000 ? 2 : 4) * c->width * c->height, "the colours"))) return;
 	if ((r[0x10d] | r[0x10e]) && !(c->depth = memory(c, r[0x111] << 4, 4 * c->width * c->height, "the depth"))) return;
 	{	/* the drawn part, from half points around the middle of the view */
 		int mx = r[0x49] & 0xffff, my = r[0x49] >> 16;

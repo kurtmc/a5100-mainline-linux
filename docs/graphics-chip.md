@@ -46,10 +46,10 @@ For 6 and 7, bits 4 to 11 are the number of entries of two more values that foll
 | 0x10a, 0x10f | 11 and 3 with a depth buffer of 24 bits and 8 bits of stencil |
 | 0x10b, 0x10c | 15 to read (for blending) and to write the colour buffer |
 | 0x10d, 0x10e | read and write the depth buffer: 1 stencil, 2 depth |
-| 0x110 | 0x50000 for RGBA8 |
+| 0x110 | format of the colour buffer << 16: 5 RGBA8, 4 RGBA4 (R<<12, G<<8, B<<4, A), 3 RGB565, 2 RGB5A1 |
 | 0x111, 0x112 | addresses of the depth and the colour buffer >> 4 |
 | 0x113 | their size, height << 16 \| width |
-| 0x115 | 1 |
+| 0x115 | 1 dithering for colour buffers with 16 bits: before the lower 4 bits of a colour are cut off, 12, 0 (even lines) or 4, 8 (odd lines) is added at even and odd points. 0 only cuts them off |
 | 0x202 | number of vertices; bit 28: numbers of 16 bits; bit 31: use the vertex numbers at 0x203. Starts the draw |
 | 0x203 | address of the vertex numbers, 0 without |
 | 0x204, 0x205 | for each vertex element, 4 bits: the register it goes to |

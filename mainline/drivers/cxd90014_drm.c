@@ -5,6 +5,9 @@
  * Sony's software has set the display up by the time Linux starts, and this driver keeps that setup: 640x480 at 50 Hz,
  * 16 bits a pixel. It wakes the panel over its serial port and then feeds it. The picture reader works through one
  * picture and stops, so it has to be started again for every frame.
+ *
+ * Pictures with 32 bits a pixel are copied and converted by the processor. A picture that already has the format of the
+ * screen and lies in one piece, as the graphics chip makes them, is read from where it is.
  */
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
@@ -62,6 +65,7 @@ struct cxd90014_display {
 	void __iomem *sio;
 	u16 *picture;
 	u32 picture_addr;
+	u32 shown_addr;		/* what the reader gets for the next frame */
 	int irq;
 };
 
@@ -196,7 +200,7 @@ static irqreturn_t cxd90014_display_irq(int irq, void *data)
 {
 	struct cxd90014_display *d = data;
 
-	writel(d->picture_addr, d->reader + READER_ADDR);
+	writel(READ_ONCE(d->shown_addr), d->reader + READER_ADDR);
 	writel(READER_ON, d->reader + READER_CTRL);
 	drm_crtc_handle_vblank(&d->crtc);
 	return IRQ_HANDLED;
@@ -285,10 +289,25 @@ static void copy_rect(struct cxd90014_display *d, const struct iosys_map *src, c
 		copy_lines(d, src->vaddr, fb->pitches[0], square, r, false);
 }
 
+/* Where a picture in the format of the screen lies, or 0 if the reader cannot get it there */
+static u32 direct_addr(const struct drm_framebuffer *fb)
+{
+	const struct drm_gem_object *obj = fb->obj[0];
+	const struct sg_table *sgt = to_drm_gem_shmem_obj(obj)->sgt;
+
+	if (!drm_gem_is_imported(obj) || !sgt || sgt->nents != 1 || fb->height != HEIGHT || fb->pitches[0] != PITCH ||
+	    !IS_ALIGNED(fb->offsets[0], 64) || sg_dma_len(sgt->sgl) < fb->offsets[0] + PITCH * HEIGHT)
+		return 0;
+	return sg_dma_address(sgt->sgl) + fb->offsets[0];
+}
+
 static int plane_check(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
 	struct cxd90014_display *d = to_display(plane->dev);
+	const struct drm_plane_state *new = drm_atomic_get_new_plane_state(state, plane);
 
+	if (new->fb && new->fb->format->format == DRM_FORMAT_RGBA4444 && !direct_addr(new->fb))
+		return -EINVAL;
 	return drm_atomic_helper_check_plane_state(drm_atomic_get_new_plane_state(state, plane),
 						   drm_atomic_get_new_crtc_state(state, &d->crtc),
 						   DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING, false, false);
@@ -302,12 +321,19 @@ static void plane_update(struct drm_plane *plane, struct drm_atomic_commit *stat
 	struct drm_atomic_helper_damage_iter iter;
 	struct drm_rect damage;
 
-	if (!new->fb || drm_gem_fb_begin_cpu_access(new->fb, DMA_FROM_DEVICE))
+	if (!new->fb)
+		return;
+	if (new->fb->format->format == DRM_FORMAT_RGBA4444) {
+		WRITE_ONCE(d->shown_addr, direct_addr(new->fb));
+		return;
+	}
+	if (drm_gem_fb_begin_cpu_access(new->fb, DMA_FROM_DEVICE))
 		return;
 	drm_atomic_helper_damage_iter_init(&iter, old, new);
 	drm_atomic_for_each_plane_damage(&iter, &damage)
 		copy_rect(d, to_drm_shadow_plane_state(new)->data, new->fb, &damage);
 	drm_gem_fb_end_cpu_access(new->fb, DMA_FROM_DEVICE);
+	WRITE_ONCE(d->shown_addr, d->picture_addr);
 }
 
 static const struct drm_plane_helper_funcs plane_helper_funcs = {
@@ -338,6 +364,7 @@ static void crtc_disable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 	struct cxd90014_display *d = to_display(crtc->dev);
 
 	memset(d->picture, 0, PITCH * HEIGHT);
+	WRITE_ONCE(d->shown_addr, d->picture_addr);
 	msleep(40);
 	disable_irq(d->irq);
 	drm_crtc_vblank_off(crtc);
@@ -423,7 +450,8 @@ static const struct drm_mode_config_funcs mode_config_funcs = {
 DEFINE_DRM_GEM_FOPS(cxd90014_display_fops);
 
 static const struct drm_driver cxd90014_drm_driver = {
-	DRM_GEM_SHMEM_DRIVER_OPS,
+	.dumb_create = drm_gem_shmem_dumb_create,
+	.gem_prime_import_sg_table = drm_gem_shmem_prime_import_sg_table,	/* with addresses, for direct_addr() */
 	DRM_FBDEV_SHMEM_DRIVER_OPS,
 	.name = "cxd90014",
 	.desc = "Sony CXD90014 camera screen",
@@ -434,7 +462,7 @@ static const struct drm_driver cxd90014_drm_driver = {
 
 static int cxd90014_display_probe(struct platform_device *pdev)
 {
-	static const u32 formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888 };
+	static const u32 formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_RGBA4444 };
 	struct device *dev = &pdev->dev;
 	struct cxd90014_display *d;
 	struct clk_bulk_data *clks;
@@ -460,7 +488,7 @@ static int cxd90014_display_probe(struct platform_device *pdev)
 	d->picture = devm_memremap(dev, res->start, resource_size(res), MEMREMAP_WC);
 	if (IS_ERR(d->picture))
 		return PTR_ERR(d->picture);
-	d->picture_addr = res->start;
+	d->picture_addr = d->shown_addr = res->start;
 
 	ret = devm_clk_bulk_get_all_enabled(dev, &clks);
 	if (ret < 0)

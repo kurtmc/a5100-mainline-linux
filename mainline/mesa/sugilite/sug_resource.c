@@ -80,16 +80,23 @@ new_resource(struct pipe_screen *screen, const struct pipe_resource *template)
 #define LINE_POINTS 16
 
 static bool
+can_be_shared(enum pipe_format format)
+{
+   const struct sug_format *f = sug_format(format);
+   return f && f->texture && f->target;
+}
+
+static bool
 make_lines(struct sug_resource *res)
 {
    struct pipe_resource *p = &res->base;
    if (res->lines)
       return true;
-   if (p->last_level || p->array_size > 1 || p->target == PIPE_BUFFER || util_format_get_blocksize(p->format) != 4)
+   if (p->last_level || p->array_size > 1 || p->target == PIPE_BUFFER || !can_be_shared(p->format))
       return false;
    res->lines_stride = align(p->width0, LINE_POINTS);
    res->lines_offset = 0;
-   res->lines = sug_bo_new(sug_screen(p->screen), res->lines_stride * align(p->height0, 8) * 4, false);
+   res->lines = sug_bo_new(sug_screen(p->screen), res->lines_stride * align(p->height0, 8) * util_format_get_blocksize(p->format), false);
    res->lines_old = true;
    return res->lines != NULL;
 }
@@ -131,7 +138,7 @@ from_handle(struct pipe_screen *screen, const struct pipe_resource *template, st
    struct sug_resource *res;
    unsigned bytes = util_format_get_blocksize(template->format);
 
-   if (handle->type != WINSYS_HANDLE_TYPE_FD || template->last_level || template->array_size > 1 || bytes != 4 || (handle->modifier != DRM_FORMAT_MOD_LINEAR && handle->modifier != DRM_FORMAT_MOD_INVALID))
+   if (handle->type != WINSYS_HANDLE_TYPE_FD || template->last_level || template->array_size > 1 || !can_be_shared(template->format) || (handle->modifier != DRM_FORMAT_MOD_LINEAR && handle->modifier != DRM_FORMAT_MOD_INVALID))
       return NULL;
    res = new_resource(screen, template);
    res->lines = sug_bo_import(sug_screen(screen), handle->handle);
@@ -154,7 +161,7 @@ get_handle(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_res
 
    if (!make_lines(res))
       return false;
-   handle->stride = res->lines_stride * 4;
+   handle->stride = res->lines_stride * util_format_get_blocksize(p->format);
    handle->offset = res->lines_offset;
    handle->modifier = DRM_FORMAT_MOD_LINEAR;
    sug_bo_share(res->lines);
@@ -175,7 +182,7 @@ get_param(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_reso
    struct sug_resource *res = sug_resource(p);
    switch (param) {
    case PIPE_RESOURCE_PARAM_NPLANES: *value = 1; return true;
-   case PIPE_RESOURCE_PARAM_STRIDE: if (!make_lines(res)) return false; *value = res->lines_stride * 4; return true;
+   case PIPE_RESOURCE_PARAM_STRIDE: if (!make_lines(res)) return false; *value = res->lines_stride * util_format_get_blocksize(p->format); return true;
    case PIPE_RESOURCE_PARAM_OFFSET: *value = res->lines_offset; return true;
    case PIPE_RESOURCE_PARAM_MODIFIER: *value = DRM_FORMAT_MOD_LINEAR; return true;
    default: return false;
@@ -199,9 +206,10 @@ static void
 convert(struct sug_context *ctx, struct sug_resource *res, bool to_tiles)
 {
    uint32_t size = align(res->base.height0, 8) << 16 | res->lines_stride, tiles = res->bo->address + res->level[0].offset, lines = res->lines->address + res->lines_offset;
+   uint32_t format = util_format_get_blocksize(res->base.format) == 2 ? SUGILITE_RGBA4 : SUGILITE_RGBA8;
    struct drm_sugilite_submit job = { .kind = SUGILITE_COPY, .copy = {
       .from = to_tiles ? lines : tiles, .to = to_tiles ? tiles : lines, .size_from = size, .size_to = size,
-      .config = SUGILITE_COPY_FROM(SUGILITE_RGBA8) | SUGILITE_COPY_TO(SUGILITE_RGBA8) | (to_tiles ? SUGILITE_COPY_TO_TILES : 0) } };
+      .config = SUGILITE_COPY_FROM(format) | SUGILITE_COPY_TO(format) | (to_tiles ? SUGILITE_COPY_TO_TILES : 0) } };
    struct sug_bo *bos[2] = { res->bo, res->lines };
 
    sug_submit(ctx, &job, bos, 2);
