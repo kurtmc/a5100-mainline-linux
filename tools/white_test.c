@@ -58,21 +58,25 @@ static void look(int point, struct white w, double light, int *y, int *u, int *v
 	*v = lround((c[0] - bright) / 1.402);
 }
 
-/* As long as the average is too bright or too dark, light changes, like the automatic exposure does it. */
-static double exposed(struct white w)
+/* As long as the average is too bright or too dark, light changes, like the automatic exposure does it. card: only the middle counts */
+static double exposed(struct white w, int card)
 {
 	double light = 1;
 
 	for (int i = 0; i < 12; i++) {
 		double sum = 0;
+		int n = 0;
 
-		for (int p = 0; p < POINTS; p += 7) {
+		for (int p = 0; p < POINTS; p += card ? 1 : 7) {
 			int y, u, v;
 
 			look(p, w, light, &y, &u, &v);
+			if (card && (abs(p / W - H / 2) > 2 || abs(p % W - W / 2) > 2))
+				continue;
 			sum += y * y;
+			n++;
 		}
-		light *= pow(BRIGHTNESS / sqrt(sum / ((POINTS + 6) / 7) + 1), 2);
+		light *= pow(BRIGHTNESS / sqrt(sum / n + 1), 2);
 	}
 	return light;
 }
@@ -90,7 +94,7 @@ static unsigned int step_before(unsigned int gain, int colour, const struct tint
 
 static struct white follow(struct white w, int need, int now, int times, int *swing)
 {
-	double light = exposed(w);
+	double light = exposed(w, 0);
 
 	*swing = 0;
 	for (int n = 0; n < times; n++) {
@@ -100,7 +104,7 @@ static struct white follow(struct white w, int need, int now, int times, int *sw
 		struct white last = w;
 
 		if (n % 5 == 0)
-			light = exposed(w);
+			light = exposed(w, 0);
 		for (int p = 0; p < POINTS; p++) {
 			int y, u, v;
 
@@ -212,6 +216,43 @@ int main(void)
 		CHECK(scenes[n].most > 9 || apart <= 6, "%s: from another white balance on it ends %d%% apart\n", scenes[n].name, apart);
 		CHECK(swings <= 24, "%s: it still changes by %.1f%%\n", scenes[n].name, 100 * (pow(2, swings / (double)STOP) - 1));
 	}
+	/* White paper in the middle, as live_white() in liveview.h measures it: again and again with the gains of the last time, 12 times at most */
+	int most = 0;
+	double worst = 0;
+
+	for (int kelvin = 2600; kelvin <= 9000; kelvin += 200)
+		for (int start = 0; start < 3; start++) {
+			struct white right = kelvin == 9000 ? tube : white_kelvin(kelvin), w = start == 0 ? sun : start == 1 ? lamp : shade;
+			double light, wrong;
+			int n = 0;
+
+			paint(0, 0, W, H, BRICK, right, 0);
+			paint(W / 2 - 8, H / 2 - 8, W / 2 + 8, H / 2 + 8, 0xf0f0f0, right, 0);
+			for (; n < 12; n++) {
+				struct tint card = { 0 };
+				struct hue hue = white_hue(w), to;
+
+				light = exposed(w, 1);
+				for (int p = 0; p < POINTS; p++) {
+					int y, u, v;
+
+					look(p, w, light, &y, &u, &v);
+					if (y >= 32 && y <= 220 && abs(p / W - H / 2) <= 6 && abs(p % W - W / 2) <= 6)
+						tint_add(&card, y, u, v);
+				}
+				if (card.count < 50)
+					continue;
+				to = white_of(&card, hue);
+				w = white_gains(to);
+				if (white_near(to, hue))
+					break;
+			}
+			wrong = 100 * fmax(fabs(w.red / (double)right.red - 1), fabs(w.blue / (double)right.blue - 1));
+			worst = fmax(worst, wrong);
+			most = n + 1 > most ? n + 1 : most;
+			CHECK(n < 12 && wrong < 3, "white paper at %d K from %d on: %u %u after %d measurements, not %u %u\n", kelvin, start, w.red, w.blue, n + 1, right.red, right.blue);
+		}
+	printf("white paper: at most %d measurements, then up to %.1f%% wrong\n", most, worst);
 	puts(bad ? "BAD" : "ALL GOOD");
 	return !!bad;
 }

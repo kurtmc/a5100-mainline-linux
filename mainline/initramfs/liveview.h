@@ -174,13 +174,26 @@ static void live_follow(struct live *l)
 		live_light(l, light);
 }
 
-/* What the last measurement says about the light. brighter: how much brighter than wanted the picture is, by the weights. */
-static void live_need(struct live *l, int brighter)
+/* What counts how much. While a grey card is measured, only that: white paper would be too bright to tell its colour. */
+static void live_weights(struct live *l)
+{
+	struct live_wish w = l->wish;
+
+	if (l->meter.tries) {
+		w.metering = METER_SPOT;
+		w.spot_x = w.spot_y = 500;
+	}
+	weights_make(l->meter.weight, &w);
+	zones_place(&l->meter.zones, &w);
+}
+
+/* What the last measurement says about the light. brighter: how much brighter than wanted the picture is, by the weights. zones: METER_ALL */
+static void live_need(struct live *l, int brighter, int zones)
 {
 	struct meter *m = &l->meter;
 	int light = m->light - l->aperture;
 
-	if (l->wish.metering)
+	if (!zones)
 		m->need = light - brighter;
 	else if (!m->need)
 		m->need = light - zones_brighter(&m->zones, brighter, light);
@@ -203,14 +216,13 @@ static void live_wishes(struct live *l, const struct live_wish *w)
 	struct white before = live_gains(l), after;
 
 	l->wish = *w;
-	weights_make(l->meter.weight, w);
-	zones_place(&l->meter.zones, w);
 	if (w->white_measure != l->meter.number) {
 		l->meter.tries = 0;
 		l->meter.found = live_gains(l);
 		l->meter.tries = w->white_measure ? 12 : 0;
 		l->meter.number = w->white_measure;
 	}
+	live_weights(l);
 	after = live_gains(l);
 	if (after.red != before.red || after.blue != before.blue) {
 		l->c.white = after;
@@ -246,10 +258,8 @@ static void live_begin(struct live *l)
 	l->meter.doing = REST;
 	if (l->automatic)
 		live_light(l, l->meter.light ? l->meter.light : stops(5 * STEADY));
-	if (!l->meter.weight[0] && !l->wish.metering) {
-		weights_make(l->meter.weight, &l->wish);
-		zones_place(&l->meter.zones, &l->wish);
-	}
+	if (!l->meter.weight[0] && !l->wish.metering)
+		live_weights(l);
 	if (l->automatic && !l->meter.white.red) {
 		l->meter.white = (struct white){ rd(0xf3014200) & 0xffff, rd(0xf3014204) >> 16 };	/* Sony's last choice */
 		if (!white_sane(l->meter.white))
@@ -294,6 +304,7 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 		memset(m->zones.sum, 0, sizeof(m->zones.sum));
 	} else if (m->doing == READING) {
 		const unsigned char *weight = m->weight + m->line / STEP * WEIGHT_W;
+		int card;
 
 		for (unsigned int x = 0; x < W / 2; x += STEP / 2) {
 			unsigned int uyvy = small_picture[m->line * W / 2 + x], y = uyvy >> 8 & 255;
@@ -314,11 +325,14 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 		if (m->line < H)
 			return;
 		m->doing = REST;
+		card = m->tries;
 		live_white(l);
 		live_bend(l);
 		memcpy(m->bars, m->counting, sizeof(m->bars));
 		if (!(l->wish.hold & HOLD_EXPOSURE || l->hold_light) || !m->need)
-			live_need(l, brighter_than_wanted(divide(m->sum, m->weights + !m->weights)));
+			live_need(l, brighter_than_wanted(divide(m->sum, m->weights + !m->weights)), !l->wish.metering && !card);
+		if (card && !m->tries)
+			live_weights(l);
 		live_follow(l);
 	}
 }
