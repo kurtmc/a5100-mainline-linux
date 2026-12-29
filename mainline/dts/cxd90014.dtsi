@@ -213,12 +213,12 @@
 			status = "disabled";
 		};
 
-		/* DMP SUGILITE. The ports are its ways to memory. */
+		/* DMP SUGILITE. The ports are its ways to memory. The companion is memory it goes over without writing while it draws, the place of a developed photo. */
 		gpu: gpu@f1000000 {
 			compatible = "sony,cxd90014-sugilite";
 			reg = <0xf1000000 0x4000>, <0xf28040c4 0x4>, <0xf28041a8 0x4>, <0xf28050b8 0x4>, <0xf280518c 0x4>,
-			      <0xf3400080 0x8>, <0xf3400280 0x8>;
-			reg-names = "core", "port0", "port1", "port2", "port3", "clock", "reset";
+			      <0xf3400080 0x8>, <0xf3400280 0x8>, <0xa9800000 0x1000000>;
+			reg-names = "core", "port0", "port1", "port2", "port3", "clock", "reset", "companion";
 			interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
 			status = "disabled";
 		};

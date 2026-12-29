@@ -29,6 +29,8 @@
 #define FILL_VALUE	0x0018
 #define FILL_CONTROL	0x001c
 #define FILL_RUN	0x00100001
+#define FILL_SLOW	0x00080001
+#define FILL_FAST	0x000f0001
 #define FILL_ALLOWED	0x0f000300
 
 #define STATUS		0x0034	/* a bit for each part that has finished */
@@ -53,6 +55,12 @@
 #define DRAW_COUNT	0x1800	/* starts the list */
 #define DRAW_LIST	0x1804
 
+/*
+ * Sony's software keeps a slow fill going while the draw part works, and calls it the "async fix". The fill has no bytes
+ * selected, so it writes nothing. The device tree names memory that Linux does not use for it.
+ */
+#define COMPANION_END	16	/* bytes, to end it */
+
 #define TIMEOUT_MS	2000
 #define IDLE_MS		100
 
@@ -62,12 +70,13 @@ struct sugilite {
 	void __iomem *ports[4];
 	void __iomem *clock;
 	void __iomem *reset;
+	struct resource *companion;	/* memory, see above */
 	int irq;
 	struct drm_gpu_scheduler sched;
 	spinlock_t fence_lock;
 	u64 fence_context;
 	u32 fence_seqno;
-	struct sugilite_job *running;	/* taken with xchg() by the one who ends it */
+	struct sugilite_job *running;	/* taken with cmpxchg() by the one who ends it */
 };
 
 struct sugilite_file {
@@ -80,6 +89,8 @@ struct sugilite_job {
 	struct drm_sched_job base;
 	struct drm_sugilite_submit args;
 	struct dma_fence *done;		/* the chip has finished */
+	bool companion;			/* a fill runs next to this drawing */
+	bool drawn;			/* only the companion has to end */
 };
 
 #define to_sugilite(d) container_of(d, struct sugilite, drm)
@@ -173,16 +184,22 @@ static const struct dma_fence_ops done_ops = {
 	.get_timeline_name = done_driver_name,
 };
 
-static void job_start(struct sugilite *s, const struct drm_sugilite_submit *a)
+static void fill_start(struct sugilite *s, u32 start, u32 end, u32 value, u32 control)
 {
+	writel(start >> 3, s->core + FILL_START);
+	writel(end >> 3, s->core + FILL_END);
+	writel(value, s->core + FILL_VALUE);
+	writel(control, s->core + FILL_CONTROL);
+}
+
+static void job_start(struct sugilite *s, struct sugilite_job *job)
+{
+	const struct drm_sugilite_submit *a = &job->args;
 	void __iomem *core = s->core;
 
 	switch (a->kind) {
 	case SUGILITE_FILL:
-		writel(a->fill.start >> 3, core + FILL_START);
-		writel(a->fill.end >> 3, core + FILL_END);
-		writel(a->fill.value, core + FILL_VALUE);
-		writel(a->fill.control | FILL_RUN, core + FILL_CONTROL);
+		fill_start(s, a->fill.start, a->fill.end, a->fill.value, a->fill.control | FILL_RUN);
 		break;
 	case SUGILITE_COPY:
 		writel(a->copy.from >> 2, core + COPY_FROM);
@@ -200,6 +217,9 @@ static void job_start(struct sugilite *s, const struct drm_sugilite_submit *a)
 		writel(1, core + COPY_RUN);
 		break;
 	case SUGILITE_DRAW:
+		job->companion = a->draw.count > 4;
+		if (job->companion)
+			fill_start(s, s->companion->start, s->companion->end + 1, 0, FILL_SLOW);
 		writel(a->draw.address, core + DRAW_LIST);
 		writel(a->draw.count, core + DRAW_COUNT);
 		break;
@@ -218,7 +238,7 @@ static irqreturn_t sugilite_irq(int irq, void *data)
 {
 	static const u32 bit[] = { [SUGILITE_FILL] = STATUS_FILL, [SUGILITE_COPY] = STATUS_COPY, [SUGILITE_DRAW] = STATUS_DRAW };
 	struct sugilite *s = data;
-	u32 status = readl(s->core + STATUS);
+	u32 status = readl(s->core + STATUS), expected;
 	struct sugilite_job *job;
 
 	if (!status)
@@ -234,7 +254,19 @@ static irqreturn_t sugilite_irq(int irq, void *data)
 		writel(1, s->core + 0x44);
 	}
 	job = READ_ONCE(s->running);
-	if (job && status & bit[job->args.kind] && cmpxchg(&s->running, job, NULL) == job)
+	if (!job)
+		return IRQ_HANDLED;
+	expected = bit[job->args.kind];
+	if (job->args.kind == SUGILITE_DRAW && READ_ONCE(job->drawn))
+		expected = STATUS_FILL;
+	if (!(status & expected))
+		return IRQ_HANDLED;	/* the companion has reached its end before the drawing */
+	if (expected == STATUS_DRAW && job->companion) {
+		WRITE_ONCE(job->drawn, true);
+		fill_start(s, s->companion->start, s->companion->start + COMPANION_END, 0, FILL_FAST);	/* instead of the slow one */
+		return IRQ_HANDLED;
+	}
+	if (cmpxchg(&s->running, job, NULL) == job)
 		job_end(s, job, 0);
 	return IRQ_HANDLED;
 }
@@ -259,7 +291,7 @@ static struct dma_fence *sched_run(struct drm_sched_job *base)
 	dma_fence_init(done, &done_ops, &s->fence_lock, s->fence_context, ++s->fence_seqno);
 	job->done = dma_fence_get(done);
 	WRITE_ONCE(s->running, job);
-	job_start(s, &job->args);
+	job_start(s, job);
 	return done;
 }
 
@@ -594,6 +626,9 @@ static int sugilite_probe(struct platform_device *pdev)
 	s->reset = devm_platform_ioremap_resource_byname(pdev, "reset");
 	if (IS_ERR(s->reset))
 		return PTR_ERR(s->reset);
+	s->companion = platform_get_resource_byname(pdev, IORESOURCE_MEM, "companion");
+	if (!s->companion)
+		return -EINVAL;
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
 		return ret;

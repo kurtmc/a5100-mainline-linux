@@ -87,6 +87,8 @@ static void fills(void)
 	fill(0x30000, 0x1000, 0x11111111, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15), "fill before the mask");
 	fill(0x30000, 0x1000, 0x89abcdef, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(5), "fill mask");
 	check("fill of bytes 0 and 2 only", 0x30000, 0x400, masked);
+	fill(0x30000, 0x1000, 0xffffffff, SUGILITE_FILL_32, "fill nothing");	/* the driver relies on this */
+	check("fill of no bytes changes nothing", 0x30000, 0x400, masked);
 }
 
 /* Copies between lines and tiles: 8x8 pixels, in it Z order */
@@ -222,7 +224,9 @@ static void hang(void)
 	may_fail = 0;
 	result("the driver ends a job that hangs", t < 1500000 || t > 4500000, 0, t, 2000000);
 	at[0] = 0;
-	run(&job, "empty list");
+	job.draw.count = 8;
+	for (int i = 0; i < 100; i++)
+		run(&job, "empty list");
 	fill(0x1000, 0x1000, 0x89abcdef, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15), "fill afterwards");
 	check("and the next jobs work", 0, 0x1000, filled);
 }

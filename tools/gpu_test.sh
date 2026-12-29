@@ -28,8 +28,8 @@ cat >> "$o/virt.dts" <<'D'
 	};
 	gpu@7ff00000 {
 		compatible = "sony,cxd90014-sugilite";
-		reg = <0 0x7ff00000 0 0x4000>, <0 0x7ff04000 0 4>, <0 0x7ff04010 0 4>, <0 0x7ff04020 0 4>, <0 0x7ff04030 0 4>, <0 0x7ff04040 0 8>, <0 0x7ff04050 0 8>;
-		reg-names = "core", "port0", "port1", "port2", "port3", "clock", "reset";
+		reg = <0 0x7ff00000 0 0x4000>, <0 0x7ff04000 0 4>, <0 0x7ff04010 0 4>, <0 0x7ff04020 0 4>, <0 0x7ff04030 0 4>, <0 0x7ff04040 0 8>, <0 0x7ff04050 0 8>, <0 0x50000000 0 0x1000000>;
+		reg-names = "core", "port0", "port1", "port2", "port3", "clock", "reset", "companion";
 		interrupts = <0 100 1>;
 	};
 };

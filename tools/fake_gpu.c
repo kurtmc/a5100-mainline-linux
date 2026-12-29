@@ -27,8 +27,11 @@ static void unmap(void *p, uint32_t size) { uintptr_t a = (uintptr_t)p & ~4095ul
 static void fill(void)
 {
 	uint32_t start = R(0x10) << 3, end = R(0x14) << 3, value = R(0x18), control = R(0x1c), size = (control >> 8 & 3) + 2, mask = control >> 24;
-	uint8_t *p = map(start, end - start);
+	uint8_t *p;
 
+	if (!mask)
+		return;
+	p = map(start, end - start);
 	for (uint32_t i = 0; i < end - start; i++)
 		if (size == 3 || size == 2 || mask >> (i & 3) & 1)
 			p[i] = value >> 8 * (i % size);
