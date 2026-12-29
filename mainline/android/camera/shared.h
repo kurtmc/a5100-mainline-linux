@@ -4,7 +4,8 @@
  *   photo.jpg  the last photo. The camera program writes another file and renames it.
  */
 #pragma once
-#define LIVE_MAGIC 0x4676694c
+#define LINES_16_9 3376	/* as Sony's software does it */
+#define LIVE_MAGIC 0x4776694c
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 #define LIVE_BARS 64
@@ -29,6 +30,7 @@ struct live_wish {
 	unsigned int flash;
 	int zoom;				/* the speed of the lens motor. Above 0: closer */
 	unsigned int quality;			/* of the photo's JPEG file */
+	unsigned int lines;			/* of the photo, from its middle: LINES_16_9. Anything else: all */
 };
 
 /* What the camera does. */
@@ -43,7 +45,7 @@ struct live_state {
 
 struct live_shared {
 	unsigned int magic, width, height;	/* pictures are U Y V Y, full range, without gaps */
-	unsigned int shape_width, shape_height;	/* what they look like: the hardware squeezes 3:2 into 640x360 */
+	unsigned int shape_width, shape_height;	/* what they look like, any two numbers. They show the middle of the photo, all of its width */
 	unsigned int photo_width, photo_height;
 	unsigned int able, time_least, time_most;	/* us */
 	unsigned int widest, narrowest;			/* the lens, as above */

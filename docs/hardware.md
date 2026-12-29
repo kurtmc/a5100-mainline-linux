@@ -29,12 +29,13 @@ Addresses are physical. "Measured" means seen on a camera, "traced" means read f
 | 2.5, 10.6 | SD card power: 2.5 on, wait, then 10.6. Off in the other order |
 | 0.6 | use unknown, do not drive |
 | 3.20 | flash unit. **Do not drive** |
-| 5.4 | lens line. **Do not drive** |
+| 5.4, 0.5 | lens link: high while the camera (5.4) or the lens (0.5) talks. Only `lens.h` drives 5.4 |
+| 5.14, 0.12, 3.17, 0.16 | power chip: select, its request line, and two lines of the shutter (`shutter.h`) |
 
 ## Buttons
 
 Most buttons are resistor ladders on converter 1 (0xf2407000), channels 0, 1 and 3. The values are in the device tree.
-Centre, playback, wheel and flash buttons go through the power chip (traced, not working yet).
+Centre, playback, flash button and battery level come from the power chip, `front-cxd90014.c`. The wheel is a counter of the main chip at 0xf2404000 +0x14, 4 counts for each click.
 
 ## Touch panel
 
@@ -79,6 +80,13 @@ SUGILITE by Digital Media Professionals (DMP), an OpenGL ES 2.0 chip. Its regist
 - A separate Cortex-M controller on serial port 3 (0xf2405600), with its own firmware.
 - It is told a state at start: 7 = normal, 4 = update mode. In state 4 it never powers the screen (traced), which is why a kernel started from update mode has a dark screen. The sensor is probably the same (inferred).
 - States 1 and 3 switch off or restart. **Do not send it anything you have not traced.**
+- It also drives the shutter's magnets and the lens' power supply. A photo with the mechanical shutter is a talk of 10 steps with it (`shutter.h`). If the talk breaks off, it resets the main chip after about 29 s and Sony's software starts (measured).
+
+## Lens
+
+- A serial link of its own: port 0xf2001000 (ARM PL011) with an ARM PL080 at 0xf0102000. The messages and the start are described in `lens.h`, `glass.h` has the autofocus.
+- From power to the first answer the 16-50 mm needs about 3 s, because its tube drives out (measured, 12 starts).
+- **Two times the whole chip stopped when the lens got its power while the memory card was read a lot**, in about 12 tries. USB stays connected then and nothing answers, not even the watchdog. Without card traffic it has not happened. The cause is not known. Taking care that the port is never touched without its clock did not cure it.
 
 ## Memory card
 
@@ -114,6 +122,7 @@ Fujitsu F_USB20HDC at 0xf0210000. The driver here uses plain register transfers,
 
 - Sony IMX210. Its driver in the camera program is `Camera::Imager::C_Imager_IMX210`: power-on at file offset 0x18f994, power-off at 0x19038c (firmware 3.10).
 - Its control lines are bits in a block at 0xfc029000: level +0x00, direction +0x10, mode +0x20. `tools/av_sensor_pins.py` prints which bit is which.
+- **Live view shows 16:9, not all of the photo.** Fitted against a photo of the same scene, it has all of the width and the middle 85% of the height (measured). 570 lines of the sensor's 4000, every sixth one, would be 85.5%, so it is probably the readout. Sony's own live view fills the whole 16:9 screen on this camera, so its aspect ratio setting is probably 16:9 and the mainline kernel inherits that readout. Not tried: a switch from Sony's software set to 3:2.
 - Start order in Sony's program: power on, setup (0x19026c), live view mode (0x190e68). Replaying all of it from mainline runs without errors, but that alone brings no picture.
 
 ## Live view pictures

@@ -48,5 +48,8 @@ put "$o/new/A5100Camera.apk" "$o/system-files/system/app/A5100Camera/A5100Camera
 for x in $(cd "$m/vendor-files" && find . -type f); do put "$m/vendor-files/$x" "$o/vendor-files/$x"; done
 for x in $(cd "$m/system-files" && find . -type f); do put "$m/system-files/$x" "$o/system-files/$x"; done
 [ ! -d "$o/compiled" ] || for x in $(cd "$o/compiled" && find . -type f); do put "$o/compiled/$x" "$o/system-files/$x"; done  # android_compiled.py
+# Android ignores the compiled code of another version of the app, and the app is slow then.
+own="$o/system-files/system/app/A5100Camera"
+[ "$(md5sum < "$own/A5100Camera.apk")" = "$(cat "$o/compiled-from" 2> /dev/null)" ] || { rm -f "$own"/oat/arm/A5100Camera.*; echo "NOTE: the camera app in these files is not compiled. Start an emulated machine with them, run android_own_app.py there, build again"; }
 "$n/clang" $f -static -Wl,-s -o "$o/new/stand_in" "$m/camera/stand_in.c"; put "$o/new/stand_in" "$o/host-files/usr/share/camera/stand_in"
 [ "$o/host-files/usr/share/camera/test.jpg" -nt "$p/tools/test_photo.c" ] || { gcc -O2 -o "$o/new/test_photo" "$p/tools/test_photo.c"; ffmpeg -loglevel error -f lavfi -i testsrc2=size=6000x4000 -frames:v 1 -pix_fmt uyvy422 -f rawvideo - | "$o/new/test_photo" "$o/host-files/usr/share/camera/test.jpg"; }

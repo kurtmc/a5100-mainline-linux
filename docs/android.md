@@ -6,12 +6,12 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 |---|---|
 | Start | 99 s from the start script to the home screen, measured on the camera |
 | Touch, home screen, Settings, Files, Gallery | work |
-| Camera app of this repository | live view and full-size photos, 3 to 4 s until a photo is saved |
-| Photo viewer of this repository ("Playback") | works in the emulator, not on the camera yet |
-| The camera's shutter button in Android | wired up, not tested on the camera |
+| Camera app of this repository | live view, autofocus, modes Auto, P, A, S and M, ISO, exposure compensation, focus modes and areas, metering, white balance, self-timer, bracketing, 3:2 and 16:9. 3 to 4 s until a photo is saved |
+| Photo viewer of this repository ("Playback") | works |
+| The camera's buttons in the camera app | the shutter button, half and full, was pressed by hand. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
 | Wi-Fi | Android's own settings page finds networks on the camera. Joining one with a password works in the emulator, not tried on the camera yet |
 | Google Play services and Google Photos | not on the camera yet. In the emulator Google Photos opens, signing in fails |
-| Focus, short exposures, sound, sleep | not yet |
+| Flash, power zoom, sound, sleep | not yet |
 
 It is slow. The processor has four 504 MHz cores and no NEON, and a memory access that misses both caches takes 200 to 300 ns (`tools/memory_speed.c`).
 

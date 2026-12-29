@@ -57,7 +57,7 @@ static int64_t now() {
 static const int PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000, PHOTO_BYTES = 24 << 20;
 static const int64_t FRAME_NS = 1000000000 / 15, PHOTO_NS = 10000000000;
 static const int STEP = 3, MOST_STEPS = 9;  // exposure compensation: thirds of a stop, up to three stops
-static const struct { int width, height; } SIZES[] = {{624, 416}, {540, 360}, {480, 320}, {240, 160}};  // the photo's shape: with another one, CameraX cuts every photo and encodes it again
+static const struct { int width, height; } SIZES[] = {{640, 360}, {624, 416}, {540, 360}, {480, 320}, {240, 160}};  // all of live view, for our own app, and the photo's shape: without that CameraX cuts every photo and encodes it again
 
 static const int ISO_MOST = 1600;
 static const float APERTURES[] = {1.4, 1.6, 1.8, 2, 2.2, 2.5, 2.8, 3.2, 3.5, 4, 4.5, 5, 5.6, 6.3, 7.1, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22};
@@ -67,9 +67,9 @@ static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AW
 // Settings and properties, in Android's own form
 
 // What a photographer sets on this camera and Android has no words for. With automatic exposure on, a time, ISO or aperture that is not 0 stays, and the camera decides about the others.
-enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
+enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
 static const struct { const char* name; int type; char use; } OWN[] = {  // use: q in requests, r in results, c a property of the camera
-    {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'},
+    {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'}, {"lines", TYPE_INT32, 'q'},
     {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
     {"able", TYPE_INT32, 'c'}};
 static_assert(sizeof OWN / sizeof *OWN == OWN_END - OWN_TIME);
@@ -243,7 +243,7 @@ static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     p.set<float>(ANDROID_LENS_APERTURE, {about.widest / 100.f});
     if (about.able & ABLE_FOCUS) p.set<float>(ANDROID_LENS_FOCUS_DISTANCE, {0});
     p.set<int64_t>(OWN_TIME, {0});
-    for (uint32_t t : {OWN_ISO, OWN_KELVIN, OWN_METERING, OWN_ZOOM}) p.set<int32_t>(t, {0});
+    for (uint32_t t : {OWN_ISO, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES}) p.set<int32_t>(t, {0});
     p.set<float>(OWN_APERTURE, {0});
     p.bytes(ANDROID_CONTROL_AE_LOCK, {0});
     p.bytes(ANDROID_CONTROL_AE_ANTIBANDING_MODE, {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
@@ -363,15 +363,17 @@ struct Settings {
     }
 };
 
+// Android counts in pixels of the photo, the camera program in thousandths of live view, which shows less of the height.
 struct Region { bool given = false; unsigned x = 500, y = 500, size = 0; };
-static Region region(const Settings& s, uint32_t tag) {
+static Region region(const Settings& s, uint32_t tag, const live_shared& live) {
     const int32_t* r = s.all<int32_t>(tag, 5);
     if (!r || !r[4] || r[2] <= r[0] || r[3] <= r[1]) return {};
     auto part = [](int64_t v, int of) { return unsigned(std::min<int64_t>(std::max<int64_t>(v * 1000 / of, 0), 1000)); };
-    return {true, part((int64_t(r[0]) + r[2]) / 2, PHOTO_WIDTH), part((int64_t(r[1]) + r[3]) / 2, PHOTO_HEIGHT), part(r[2] - r[0], PHOTO_WIDTH)};
+    int high = PHOTO_WIDTH * live.shape_height / live.shape_width;
+    return {true, part((int64_t(r[0]) + r[2]) / 2, PHOTO_WIDTH), part((int64_t(r[1]) + r[3]) / 2 - (PHOTO_HEIGHT - high) / 2, high), part(r[2] - r[0], PHOTO_WIDTH)};
 }
 
-static live_wish wish_of(const Settings& s, const live_wish& before) {
+static live_wish wish_of(const Settings& s, const live_wish& before, const live_shared& live) {
     live_wish w = {};
     int all = s.get<uint8_t>(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_AUTO), light = s.get<uint8_t>(ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON), white = s.get<uint8_t>(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_AUTO);
     int focus = s.get<uint8_t>(ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_MODE_OFF), trigger = s.get<uint8_t>(ANDROID_CONTROL_AF_TRIGGER, ANDROID_CONTROL_AF_TRIGGER_IDLE);
@@ -393,7 +395,7 @@ static live_wish wish_of(const Settings& s, const live_wish& before) {
     if (int k = s.get<int32_t>(OWN_KELVIN, 0)) w.kelvin = k;
     if (s.get<uint8_t>(ANDROID_CONTROL_AWB_LOCK, 0) || white == ANDROID_CONTROL_AWB_MODE_OFF) w.hold |= HOLD_WHITE;
 
-    Region light_at = region(s, ANDROID_CONTROL_AE_REGIONS), focus_at = region(s, ANDROID_CONTROL_AF_REGIONS);
+    Region light_at = region(s, ANDROID_CONTROL_AE_REGIONS, live), focus_at = region(s, ANDROID_CONTROL_AF_REGIONS, live);
     w.metering = light_at.given ? int(METER_SPOT) : s.get<int32_t>(OWN_METERING, METER_ALL);
     w.spot_x = light_at.x, w.spot_y = light_at.y;
     w.focus = all == ANDROID_CONTROL_MODE_OFF || focus == ANDROID_CONTROL_AF_MODE_OFF ? FOCUS_BY_HAND : focus == ANDROID_CONTROL_AF_MODE_AUTO ? FOCUS_ONCE : FOCUS_FOLLOW;
@@ -402,6 +404,7 @@ static live_wish wish_of(const Settings& s, const live_wish& before) {
     w.focus_start = before.focus_start + (trigger == ANDROID_CONTROL_AF_TRIGGER_START);
     w.focus_stop = before.focus_stop + (trigger == ANDROID_CONTROL_AF_TRIGGER_CANCEL);
     w.zoom = s.get<int32_t>(OWN_ZOOM, 0);
+    w.lines = s.get<int32_t>(OWN_LINES, 0);
     w.quality = s.get<uint8_t>(ANDROID_JPEG_QUALITY, 95);
     return w;
 }
@@ -545,7 +548,7 @@ class Session : public BnCameraDeviceSession {
     void serve(Work& w) {
         const camera_metadata_t* asked = reinterpret_cast<const camera_metadata_t*>(w.settings.data());
         Settings settings{asked};
-        live_wish wish = wish_of(settings, wished);
+        live_wish wish = wish_of(settings, wished, hardware.about());
         bool only_photo = std::all_of(w.outs.begin(), w.outs.end(), [](auto& o) { return o.to && o.to->format == HAL_PIXEL_FORMAT_BLOB; });
         if (!only_photo) {  // the photo has settings of its own, and live view keeps the ones it has
             if (wish.focus_start != wished.focus_start) finger = true;

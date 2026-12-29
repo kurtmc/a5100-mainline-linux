@@ -36,15 +36,15 @@ final class Setting {
         return names[i];
     }
 
+    int value(int i) {
+        return values[i];
+    }
+
     /** The place of the value that is nearest to this one. */
-    private int find(long value) {
+    int find(long value) {
         int best = 0;
         for (int i = 1; i < values.length; i++) if (Math.abs(values[i] - value) < Math.abs(values[best] - value)) best = i;
         return best;
-    }
-
-    int nearest(long value) {
-        return values[find(value)];
     }
 
     void set(int value) {

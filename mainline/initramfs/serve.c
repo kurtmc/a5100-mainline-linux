@@ -27,7 +27,8 @@ static void folder_prepare(int shutter)
 		stop("cannot map the shared pictures", 0, 0);
 	memset((void *)shared, 0, sizeof(*shared));
 	shared->width = 640; shared->height = 360;
-	shared->shape_width = shared->photo_width = WIDTH; shared->shape_height = shared->photo_height = HEIGHT;
+	shared->photo_width = WIDTH; shared->photo_height = HEIGHT;
+	shared->shape_width = 16; shared->shape_height = 9;	/* measured: all of the photo's width, and the middle 85% of its height. Sony's software sets the sensor up for this, probably because it is set to 16:9 photos */
 	shared->time_least = shutter ? SHUTTER_LEAST : PHOTO_LEAST; shared->time_most = PHOTO_MOST;
 	shared->widest = shared->narrowest = 350;	/* until the lens says something else */
 	shared->able = shutter ? ABLE_SHUTTER : 0;
@@ -61,14 +62,14 @@ static void copier(volatile int *copy)
 	}
 }
 
-static int deliver(const struct exif *e, unsigned int quality)
+static int deliver(const struct exif *e, unsigned int quality, unsigned int lines)
 {
 	unsigned char *file = room(JPEG_ROOM);
 	unsigned int begin = now_us(), size, at = 0;
 	int fd;
 
 	use_cores(7);
-	size = picture_jpeg(file, JPEG_ROOM, quality ? quality : 95, e);
+	size = picture_jpeg(file, JPEG_ROOM, quality ? quality : 95, e, lines == LINES_16_9 ? lines : HEIGHT);
 	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	for (int n; at < size && (n = write(fd, file + at, size - at)) > 0;)
 		at += n;
@@ -244,7 +245,7 @@ int main(int argc, char **argv)
 		if (status & 3)
 			shared->photo_error = number;
 		else if (use_cores(15), !(saving = fork()))	/* on this core the new process would never get a turn */
-			exit(deliver(&details, photo.quality));
+			exit(deliver(&details, photo.quality, photo.lines));
 		use_cores(8);
 		live_begin(&l);
 		glass->resting = 0;

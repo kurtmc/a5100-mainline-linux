@@ -81,6 +81,7 @@ final class Views {
 
         @Override
         protected void onDraw(Canvas c) {
+            c.drawColor(SHADE);
             float x = getWidth() / 2f;
             String mode = settings.mode.name() + (settings.shift == 0 ? "" : "*");
             big.setColor(ORANGE);
@@ -225,7 +226,7 @@ final class Views {
     /** Lines and marks on the picture: the grid, the focus frame, the histogram, the seconds of the self-timer. */
     static final class Marks extends View {
         static final int IDLE = Color.WHITE, SHARP = 0xff40ff40, NOT_FOUND = 0xffff5030, MOVED = ORANGE;
-        private static final int BARS_W = 130, BARS_H = 64;
+        private static final int BARS_W = 130, BARS_H = 64, BARS_RIGHT = CameraActivity.FREE_WIDTH - 8;
         private final Paint line = paint(90, Paint.Align.CENTER);
         private final Settings settings;
         private int colour, seconds;
@@ -250,7 +251,7 @@ final class Views {
 
         void bars(int[] b) {
             bars = b;
-            invalidate(getWidth() - BARS_W - 12, getHeight() - BARS_H - 90, getWidth(), getHeight() - 80);
+            invalidate(BARS_RIGHT - BARS_W - 4, getHeight() - BARS_H - 90, BARS_RIGHT + 4, getHeight() - 80);
         }
 
         @Override
@@ -261,7 +262,11 @@ final class Views {
             line.setColor(0x90ffffff);
             if (settings.grid.value() > 0) {
                 for (int i = 1; i < parts; i++) c.drawLine(w * i / (float) parts, 0, w * i / (float) parts, h, line);
-                for (int i = 1, n = parts == 3 ? 3 : 4; i < n; i++) c.drawLine(0, h * i / (float) n, w, h * i / (float) n, line);
+                float high = settings.shape.value() == 0 ? w * 2 / 3f : h; // of the photo: more than live view shows, if it is 3:2
+                for (int i = 1, n = parts == 3 ? 3 : 4; i < n; i++) {
+                    float y = h / 2f + (i / (float) n - .5f) * high;
+                    c.drawLine(0, y, w, y, line);
+                }
             }
             int area = settings.area.value();
             if (colour != 0) {
@@ -284,7 +289,7 @@ final class Views {
             }
             int[] b = bars;
             if (b == null || settings.info.value() != Settings.HISTOGRAM) return;
-            int left = w - BARS_W - 8, bottom = h - 84, most = 1;
+            int left = BARS_RIGHT - BARS_W, bottom = h - 84, most = 1;
             for (int n : b) most = Math.max(most, n);
             line.setColor(SHADE);
             c.drawRect(left, bottom - BARS_H, left + BARS_W, bottom, line);

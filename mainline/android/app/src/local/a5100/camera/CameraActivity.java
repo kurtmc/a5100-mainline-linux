@@ -56,7 +56,7 @@ import java.util.Locale;
  */
 public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "a5100";
-    static final int LIVE_WIDTH = 540, LIVE_HEIGHT = 360, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
+    static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
     private static final int ZOOM_SPEED = 3;
     private static final long FOCUS_PATIENCE = 3000; // ms
 
@@ -128,10 +128,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         all.setBackgroundColor(Color.BLACK);
         put(all, live, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, marks, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
-        put(all, strip, LIVE_WIDTH, Views.Strip.HEIGHT, 0, 0);
-        put(all, dial, LIVE_WIDTH, Views.Dial.HEIGHT, 0, LIVE_HEIGHT - Views.Dial.HEIGHT);
-        put(all, menu, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
-        put(all, column, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, LIVE_WIDTH, 0);
+        put(all, strip, FREE_WIDTH, Views.Strip.HEIGHT, 0, 0);
+        put(all, dial, FREE_WIDTH, Views.Dial.HEIGHT, 0, LIVE_HEIGHT - Views.Dial.HEIGHT);
+        put(all, menu, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
+        put(all, column, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, FREE_WIDTH, 0);
         dial.open(null);
         menu.open(false);
         setContentView(all);
@@ -489,6 +489,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         strip.invalidate();
         marks.invalidate();
         strip.setVisibility(settings.info.value() == Settings.PLAIN ? View.GONE : View.VISIBLE);
+        column.setVisibility(settings.info.value() == Settings.PLAIN && !menu.isOpen() ? View.GONE : View.VISIBLE);
         frame();
     }
 

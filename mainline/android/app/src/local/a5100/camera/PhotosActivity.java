@@ -210,20 +210,27 @@ public class PhotosActivity extends Activity {
             });
         }
 
+        /** Which part of a photo of this size fills the screen. */
+        private android.graphics.Rect partIn(int width, int height, int times, int middleX, int middleY) {
+            int h = height / times, w = h * getWidth() / getHeight(), x = Math.max(0, Math.min(width - w, width * middleX / 1000 - w / 2)), y = Math.max(0, Math.min(height - h, height * middleY / 1000 - h / 2));
+            return new android.graphics.Rect(x, y, Math.min(width, x + w), y + h);
+        }
+
         /** The part of a photo that the screen shows, out of the file. */
         private void askPart(Uri uri) {
             String key = uri + " " + larger + " " + middleX + " " + middleY;
             if (key.equals(partOf)) return;
             partOf = key;
-            int width = getWidth(), height = getHeight(), times = larger, mx = middleX, my = middleY;
+            part = null;
+            int height = getHeight(), times = larger, mx = middleX, my = middleY;
             bigWork.execute(() -> {
                 if (!key.equals(partOf)) return;
                 try (ParcelFileDescriptor f = files.openFileDescriptor(uri, "r")) {
                     android.graphics.BitmapRegionDecoder d = android.graphics.BitmapRegionDecoder.newInstance(f);
-                    int h = d.getHeight() / times, w = h * width / height, x = Math.max(0, Math.min(d.getWidth() - w, d.getWidth() * mx / 1000 - w / 2)), y = Math.max(0, Math.min(d.getHeight() - h, d.getHeight() * my / 1000 - h / 2));
+                    android.graphics.Rect in = partIn(d.getWidth(), d.getHeight(), times, mx, my);
                     BitmapFactory.Options o = new BitmapFactory.Options();
-                    for (o.inSampleSize = 1; h / (o.inSampleSize * 2) >= height; ) o.inSampleSize *= 2;
-                    Bitmap b = d.decodeRegion(new android.graphics.Rect(x, y, Math.min(d.getWidth(), x + w), y + h), o);
+                    for (o.inSampleSize = 1; in.height() / (o.inSampleSize * 2) >= height; ) o.inSampleSize *= 2;
+                    Bitmap b = d.decodeRegion(in, o);
                     d.recycle();
                     if (key.equals(partOf)) part = b;
                 } catch (IOException | RuntimeException e) {
@@ -347,8 +354,9 @@ public class PhotosActivity extends Activity {
             if (open >= all.size()) open = -1;
             if (open >= 0 && larger > 1) {
                 askPart(all.get(open));
-                Bitmap b = part == null ? big.get(all.get(open)) : part;
-                if (b != null) picture(c, b, 0, 0, getWidth(), getHeight());
+                Bitmap b = big.get(all.get(open));
+                if (part != null) picture(c, part, 0, 0, getWidth(), getHeight());
+                else if (b != null) c.drawBitmap(b, partIn(b.getWidth(), b.getHeight(), larger, middleX, middleY), new android.graphics.Rect(0, 0, getWidth(), getHeight()), null); // coarse, until the part is read from the file
                 c.drawText(larger + "x", getWidth() - 24, getHeight() - 10, text);
                 return;
             }

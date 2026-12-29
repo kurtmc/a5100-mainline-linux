@@ -3,7 +3,7 @@
 Linux 7.4 running on a Sony a5100 (ILCE-5100) camera, with its own drivers for the screen, buttons, Wi-Fi and USB.
 It loads into the camera's memory over USB from a normal power-on. The camera's flash is not reflashed, and taking the battery out brings Sony's software back.
 
-This is a hardware port in progress, not a replacement for Sony's software. **It shows live view, takes full-size photos (6000x4000) with automatic exposure and white balance, saves them on the memory card, and goes on with live view.** There is no focus and no mechanical shutter yet, and the shortest time is 1/72 s, so photos in daylight come out too bright.
+This is a hardware port in progress, not a replacement for Sony's software. **It runs Android with a camera app that has live view, autofocus, and full-size photos (6000x4000) in modes P, A, S and M with shutter times down to 1/4000 s.** The flash and the lens' power zoom do not work yet.
 
 ## What works
 
@@ -15,12 +15,16 @@ This is a hardware port in progress, not a replacement for Sony's software. **It
 | Screen | works | kernel console at 640x480, 50 frames a second, after a normal start |
 | Shutter (half and full), movie, menu, arrows, help, zoom lever | works | each pressed in a fixed order, kernel started from update mode |
 | Wi-Fi (Atheros AR6003) | works | joined a network, 13 Mbit/s each way, kernel started from update mode |
-| Centre button, playback, wheel, flash button | not yet | they sit behind the power chip |
-| Image sensor (Sony IMX210) | live view and full-size photos | 25 pictures a second in colour on the camera's screen after a switch from Sony's software during live view. Photos of 6000x4000 take 0.5 s, and 3 s for the JPEG file while live view goes on. Exposure is automatic, 1/72 s or longer with an electronic shutter. They use register lists from a recording of Sony's software. No focus yet. See `docs/hardware.md` |
+| Centre button, playback, wheel, flash button | driver written, not turned or pressed by hand yet | they sit behind the power chip, `mainline/drivers/front-cxd90014.c` |
+| Image sensor (Sony IMX210) | live view and full-size photos | 25 pictures a second in colour on the camera's screen after a switch from Sony's software during live view. Photos of 6000x4000 take 0.5 s, and 3 s for the JPEG file while live view goes on. Exposure is automatic or by hand. They use register lists from a recording of Sony's software. See `docs/hardware.md` |
+| Lens (tried: E PZ 16-50mm F3.5-5.6 OSS) | aperture and focus | f/3.5 to f/16 in photos, autofocus in 0.7 to 1.4 s by contrast in the live picture. No power zoom, no stabilizer |
+| Mechanical shutter | works | light within 5% from 1/160 to 1/2000 s, 1/4000 s is 10 to 26% too bright. Longer times up to 1/2 s use the electronic one |
 | Memory card | works | 128 GB SDXC card with exFAT, photos saved and read back with the same checksums after a power cycle of the card |
 | Touch panel | works | taps and swipes in Android on the camera |
 | Android 13 (LineageOS 20) | runs, slowly | from files on the memory card, with a camera app that takes full-size photos. Wi-Fi finds networks. No Google apps in it yet. See `docs/android.md` |
-| Battery level, sound, HDMI, sleep | not started | |
+| Battery level | works | from the power chip, falls in step with use |
+| Flash | not yet | |
+| Sound, HDMI, sleep | not started | |
 
 Everything here was tried on **one camera with firmware 3.10**. Other models use the same chip (CXD90014, "BIONZ X"), but nothing has been tried on them.
 
@@ -28,7 +32,7 @@ Everything here was tried on **one camera with firmware 3.10**. Other models use
 
 - You can damage your camera. There is no warranty of any kind.
 - The kernel only goes into memory, but getting there uses Sony's service mode, and Sony's code for entering it can write a small flag to the settings partition.
-- During development the camera reset itself several times and froze once, which needed the battery out. It always came back.
+- During development the camera reset itself several times and froze several times, which needed the power switch or the battery out. It always came back. Two freezes came when the lens got its power while the memory card was read a lot. The cause is not known, so the start scripts do one after the other.
 - The camera probably does not charge from USB while it is on. Start with a full battery.
 - Don't read or write hardware addresses at random. Reading a block whose clock is off is the likely cause of the freeze. `tools/play.sh` checks scripts against the known rules first.
 

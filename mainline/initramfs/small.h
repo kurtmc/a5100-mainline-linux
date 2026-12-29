@@ -2,14 +2,15 @@
 /* A small copy of a photo, for its file. The includer has WIDTH and HEIGHT. */
 #include "jpeg.h"
 
-/* The picture with a 25th of its width and height, as a JPEG file. A pixel is the mean of 32 out of 625. Returns the size, or 0. */
-static unsigned int picture_small(const volatile unsigned int *p, unsigned char *out, unsigned int size)
+/* The picture, with this many lines, with a 25th of its width and height, as a JPEG file. A pixel is the mean of 32 out of 625. Returns the size, or 0. */
+static unsigned int picture_small(const volatile unsigned int *p, unsigned int lines, unsigned char *out, unsigned int size)
 {
-	enum { STEP = 25, W = WIDTH / STEP, H = HEIGHT / STEP };
-	static unsigned char small[W * H * 2];
+	enum { STEP = 25, W = WIDTH / STEP };
+	static unsigned char small[W * (HEIGHT / STEP) * 2];
+	unsigned int high = (lines / STEP + 7) & ~7u;	/* for 3376 lines this reads 24 more. The picture has them */
 	unsigned char *to = small;
 
-	for (unsigned int y = 0; y < H; y++)
+	for (unsigned int y = 0; y < high; y++)
 		for (unsigned int x = 0; x < W; x += 2, to += 4) {
 			unsigned int colour = 0, light[2] = { 0 };
 
@@ -24,5 +25,5 @@ static unsigned int picture_small(const volatile unsigned int *p, unsigned char 
 			to[2] = colour >> 21;
 			to[3] = ((light[1] & 0xffff) + (light[1] >> 16)) >> 5;
 		}
-	return jpeg_write(out, size, small, W, H, 88, 0);
+	return jpeg_write(out, size, small, W, high, 88, 0);
 }

@@ -8,10 +8,10 @@ import android_shell as a
 
 APP = "local.a5100.camera"
 # After Menu: the settings in the order of the app's list, those that count in the mode. The first is the mode: Auto P A S M.
-MENU = {"P": "mode iso brighter drive focus area metering white flash info grid".split(), "A": "mode aperture iso brighter drive focus area metering white flash info grid".split()}
+MENU = {"P": "mode iso brighter drive focus area metering white flash info grid shape".split(), "A": "mode aperture iso brighter drive focus area metering white flash info grid shape".split()}
 MENU["S"] = ["time" if s == "aperture" else s for s in MENU["A"]]
-MENU["M"] = "mode time aperture iso brighter drive focus area metering white flash info grid".split()  # with ISO Auto
-MENU["Auto"] = "mode drive focus area flash info grid".split()
+MENU["M"] = "mode time aperture iso brighter drive focus area metering white flash info grid shape".split()  # with ISO Auto
+MENU["Auto"] = "mode drive focus area flash info grid shape".split()
 
 
 def pick(mode, **steps):
@@ -25,8 +25,8 @@ def pick(mode, **steps):
     return keys + ["MENU"]
 
 
-def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None):
-    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance)
+def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, x=None, y=None):
+    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, x=x, y=y)
 
 
 # The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be
@@ -46,6 +46,9 @@ CASES = {
     "timer": (pick("P", drive=3), [photo(20005, 510, 350, 0)]),
     "daylight": (pick("P", white=1), [photo(20005, 510, 350, 0, white=5200)]),
     "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2)]),
+    "end": (["NAVIGATE_PREVIOUS"] * 3 + ["NAVIGATE_NEXT"], [photo(20005, None, 400, 0)]),  # f/3.5 is the widest: clicks beyond it must not count
+    "wide": (pick("P", shape=1), [photo(20005, 510, 350, 0, lines=3376)]),
+    "touch": (["TAP 100 300"], [photo(20005, None, 350, 0, lines=0, x=156, y=833)]),  # comes back in thousandths of live view, by way of Android's pixels of the photo
     "far": (pick("P", focus=2) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)]),
 }
 
@@ -68,15 +71,15 @@ class Machine:
 
     def printed(self):
         text = open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
-        return [dict(zip("us iso f off white flash quality distance".split(), map(int, m))) for m in
-                re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+)", text)]
+        return [dict(zip("us iso f off white flash quality distance lines x y".split(), map(int, m))) for m in
+                re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), focus at (\d+) (\d+)", text)]
 
     def run(self, case):
         keys, want = CASES[case]
         self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
         self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
         before = len(self.printed())
-        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; " + (f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}; " if keys else "") + "sleep 1.2; input keyevent KEYCODE_CAMERA", 60)
+        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; " + (f"input {keys[0].lower()}; " if keys and keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}; " if keys else "") + "sleep 1.2; input keyevent KEYCODE_CAMERA", 60)
         stop = time.time() + 12 + 6 * len(want)
         while time.time() < stop and len(self.printed()) < before + len(want):
             time.sleep(0.3)

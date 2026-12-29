@@ -75,7 +75,7 @@ static void weights_make(unsigned char *weight, const struct live_wish *w)
 
 	for (int y = 0; y < WEIGHT_H; y++)
 		for (int x = 0; x < WEIGHT_W; x++) {
-			int dx = (x - cx) * 9, dy = (y - cy) * 16, d = dx * dx + dy * dy;	/* 720 across, 720 down: the picture is 3:2 but squeezed into 16:9, close enough */
+			int dx = (x - cx) * 16, dy = (y - cy) * 16, d = dx * dx + dy * dy;	/* live view is 1280 across and 720 down */
 
 			weight[y * WEIGHT_W + x] = w->metering == METER_SPOT ? d <= 45 * 45 : w->metering == METER_CENTRE ? d < 150 * 150 ? 8 : d < 240 * 240 ? 3 : 1 : 1;
 		}

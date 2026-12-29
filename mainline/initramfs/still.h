@@ -274,9 +274,10 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 }
 
 /* The developed picture as a JPEG file. Each core makes a quarter of it. Returns the size, or 0. */
-static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e)
+static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines)
 {
-	enum { BAND = 8 * WIDTH * 2, LINES = HEIGHT / CORES, PART = JPEG_ROOM / CORES };
+	enum { BAND = 8 * WIDTH * 2, PART = JPEG_ROOM / CORES };
+	unsigned int each = (lines / CORES + 7) & ~7u;	/* lines for one core. The last one can have fewer */
 	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
 	unsigned int *sizes = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0), total;
 	unsigned char *parts = mmap(0, JPEG_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -290,12 +291,13 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		return 0;
 	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	p += (HEIGHT - lines) / 2 * (WIDTH / 2);
 	if (e) {
 		with = *e;
-		exif_small(&with, small, picture_small(p, small, sizeof(small)));
+		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
 	}
 	j = (struct jpeg){ .out = out, .room = size };
-	jpeg_head(&j, WIDTH, HEIGHT, quality, e ? &with : 0, WIDTH / 16 * (LINES / 8));
+	jpeg_head(&j, WIDTH, lines, quality, e ? &with : 0, WIDTH / 16 * (each / 8));
 	total = j.size;
 	for (int n = 0; n < CORES; n++) {
 		child[n] = fork();
@@ -306,8 +308,8 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		j.out = parts + n * PART;
 		j.room = PART;
 		j.size = 0;
-		for (unsigned int y = 0; y < LINES; y += 8) {
-			copy_lines(band, p + (n * LINES + y) * (WIDTH / 2), BAND);
+		for (unsigned int y = n * each; y < (n + 1) * each && y < lines; y += 8) {
+			copy_lines(band, p + y * (WIDTH / 2), BAND);
 			jpeg_lines(&j, (unsigned char *)band, WIDTH, 8, last);
 		}
 		jpeg_end(&j, n < CORES - 1 ? 0xffd0 + n : 0xffd9);

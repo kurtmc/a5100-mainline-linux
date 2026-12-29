@@ -83,7 +83,7 @@ int main(int n, char **a)
 	fd = open("/dev/a5100/live", O_RDWR | O_CREAT | O_TRUNC, 0666);
 	if (fd < 0 || fchmod(fd, 0666) || ftruncate(fd, size) || (l = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED)
 		return printf("cannot make the shared file: %s\n", strerror(errno)), 1;
-	l->width = W; l->height = H; l->shape_width = l->photo_width = atoi(a[2]); l->shape_height = l->photo_height = atoi(a[3]);
+	l->width = W; l->height = H; l->photo_width = atoi(a[2]); l->photo_height = atoi(a[3]); l->shape_width = 16; l->shape_height = 9;
 	l->able = n > 7 ? atoi(a[7]) : ABLE_APERTURE | ABLE_FOCUS | ABLE_ZOOM | ABLE_FLASH | ABLE_SHUTTER;
 	l->time_least = l->able & ABLE_SHUTTER ? 250 : 13760; l->time_most = 30000000;
 	l->widest = 350; l->narrowest = l->able & ABLE_APERTURE ? 2200 : 350; l->focal_least = 160; l->focal_most = l->able & ABLE_ZOOM ? 500 : 160; l->closest = l->able & ABLE_FOCUS ? 4000 : 0;
@@ -99,7 +99,7 @@ int main(int n, char **a)
 
 			memcpy(&photo, (void *)&l->photo, sizeof(photo));
 			e = decide(&photo, need, l, &off);
-			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance);
+			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.focus_x, photo.focus_y);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
 			usleep(wait * 1000000 + amount(e.time));

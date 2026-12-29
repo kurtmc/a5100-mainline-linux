@@ -64,7 +64,7 @@ static int save_full(const char *dir, const struct exif *e)
 	unsigned int begin = now_us(), size;
 
 	use_cores(7);	/* the fourth one runs live view */
-	size = picture_jpeg(file, JPEG_ROOM, QUALITY, e);
+	size = picture_jpeg(file, JPEG_ROOM, QUALITY, e, HEIGHT);
 	return save(dir, file, size, now_us() - begin);
 }
 
