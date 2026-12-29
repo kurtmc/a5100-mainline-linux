@@ -71,6 +71,7 @@ struct sug_screen {
    struct list_head unused;     /* oldest first */
    uint32_t unused_bytes;
    struct slab_parent_pool transfers;
+   struct disk_cache *cache;    /* of compiled programs */
 };
 
 static inline struct sug_screen *sug_screen(struct pipe_screen *p) { return (struct sug_screen *)p; }
@@ -146,6 +147,9 @@ struct sug_program *sug_compile_fs(void *mem, const struct nir_shader *nir, cons
 struct sug_shader {
    struct nir_shader *nir;
    bool pixel;
+   bool prepared;               /* sug_nir_prepare() was done, which only matters for compiling */
+   bool named;                  /* it has a name in the cache */
+   uint8_t name[32];
    struct list_head variants;
 };
 
@@ -154,6 +158,11 @@ struct sug_variant {
    union { struct sug_vs_key vs; struct sug_fs_key fs; } key;
    struct sug_program *program;
 };
+
+void sug_cache_init(struct sug_screen *screen);
+void sug_cache_name(struct sug_screen *screen, struct sug_shader *s);
+struct sug_program *sug_cache_get(struct sug_screen *screen, void *mem, const struct sug_shader *s, const void *key, unsigned size);
+void sug_cache_put(struct sug_screen *screen, const struct sug_shader *s, const void *key, unsigned size, const struct sug_program *p);
 
 /* A vertex and a pixel program together, as lists for the chip */
 struct sug_linked {

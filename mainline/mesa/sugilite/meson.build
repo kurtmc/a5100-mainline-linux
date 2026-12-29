@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 libsugilite = static_library(
   'sugilite',
-  files('sug_bo.c', 'sug_compile.c', 'sug_draw.c', 'sug_program.c', 'sug_resource.c', 'sug_screen.c', 'sug_state.c'),
+  files('sug_bo.c', 'sug_cache.c', 'sug_compile.c', 'sug_draw.c', 'sug_program.c', 'sug_resource.c', 'sug_screen.c', 'sug_state.c'),
   include_directories : [inc_src, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_drivers],
   gnu_symbol_visibility : 'hidden',
   dependencies : [dep_libdrm, idep_nir, idep_mesautil],

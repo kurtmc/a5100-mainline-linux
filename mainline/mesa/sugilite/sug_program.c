@@ -24,7 +24,7 @@ create(struct pipe_context *pctx, const struct pipe_shader_state *cso, bool pixe
    s->nir = cso->type == PIPE_SHADER_IR_NIR ? cso->ir.nir : tgsi_to_nir(cso->tokens, pctx->screen, false);
    ralloc_steal(s, s->nir);
    list_inithead(&s->variants);
-   sug_nir_prepare(s->nir);
+   sug_cache_name(sug_screen(pctx->screen), s);
    return s;
 }
 
@@ -56,7 +56,7 @@ delete_shader(struct pipe_context *pctx, void *p)
 }
 
 static struct sug_program *
-variant(struct sug_shader *s, const void *key, unsigned size)
+variant(struct sug_screen *screen, struct sug_shader *s, const void *key, unsigned size)
 {
    struct sug_variant *v;
 
@@ -64,7 +64,13 @@ variant(struct sug_shader *s, const void *key, unsigned size)
       if (!memcmp(&old->key, key, size)) return old->program;
    v = rzalloc(s, struct sug_variant);
    memcpy(&v->key, key, size);
-   v->program = s->pixel ? sug_compile_fs(v, s->nir, &v->key.fs) : sug_compile_vs(v, s->nir, &v->key.vs);
+   v->program = sug_cache_get(screen, v, s, key, size);
+   if (!v->program) {
+      if (!s->prepared) sug_nir_prepare(s->nir);
+      s->prepared = true;
+      v->program = s->pixel ? sug_compile_fs(v, s->nir, &v->key.fs) : sug_compile_vs(v, s->nir, &v->key.vs);
+      sug_cache_put(screen, s, key, size, v->program);
+   }
    if (v->program->error)
       mesa_loge("sugilite: a %s program cannot be used: %s", s->pixel ? "pixel" : "vertex", v->program->error);
    list_add(&v->link, &s->variants);
@@ -164,10 +170,10 @@ sug_link(struct sug_context *ctx)
    }
    if (ctx->fb.nr_cbufs && ctx->fb.cbufs[0].texture)
       fk.swap = ctx->fb.cbufs[0].format == PIPE_FORMAT_B8G8R8A8_UNORM || ctx->fb.cbufs[0].format == PIPE_FORMAT_B8G8R8X8_UNORM;
-   pair.fs = variant(ctx->fs, &fk, sizeof fk);
+   pair.fs = variant(ctx->screen, ctx->fs, &fk, sizeof fk);
    vk.slots = pair.fs->inputs - 1;
    memcpy(vk.slot, pair.fs->slot + 1, vk.slots);
-   pair.vs = variant(ctx->vs, &vk, sizeof vk);
+   pair.vs = variant(ctx->screen, ctx->vs, &vk, sizeof vk);
 
    e = _mesa_hash_table_search(ctx->linked, &pair);
    if (e)
