@@ -21,3 +21,25 @@ static void colour_line(uint32_t* out, const uint32_t* pairs, int n) {
         if (!(n & 14)) __builtin_prefetch(pairs + 32);
     }
 }
+
+// Two neighbours in one register: is twice - a - b further from 0 than the limit? middle holds the limit for both, most twice as much. 0 in a half: no.
+static inline uint32_t peak_beyond(uint32_t twice, uint32_t a, uint32_t b, uint32_t middle, uint32_t most) {
+    uint32_t s;
+    __asm__("ssub16 %0, %1, %2\n ssub16 %0, %0, %3\n sadd16 %0, %0, %4\n uqsub16 %0, %0, %5" : "=&r"(s) : "r"(twice), "r"(a), "r"(b), "r"(middle), "r"(most));
+    return s;
+}
+
+// Focus peaking. Paints the points of a line that differ from the average of their neighbours, at the sides or above and below, by more than half the limit. Only sharp edges do.
+// row: the same line as for colour_line(), with a line of "width" points above and below it.
+static void peak_line(uint32_t* out, const uint32_t* row, int width, int n, uint32_t limit, uint32_t colour) {
+    const uint32_t middle = limit | limit << 16, most = middle * 2, *above = row - width / 2, *below = row + width / 2;
+    uint32_t before = row[0] >> 8 & 0xff;  // the point to the left
+    for (int i = 0; i < n / 2; i++, out += 2) {
+        uint32_t here = row[i] >> 8 & 0xff00ff, next = i + 1 < n / 2 ? row[i + 1] >> 8 & 0xff : here >> 16, twice = here * 2;
+        uint32_t found = peak_beyond(twice, before | here << 16, here >> 16 | next << 16, middle, most) | peak_beyond(twice, above[i] >> 8 & 0xff00ff, below[i] >> 8 & 0xff00ff, middle, most);
+        before = here >> 16;
+        if (!found) continue;
+        if (found & 0xffff) out[0] = colour;
+        if (found >> 16) out[1] = colour;
+    }
+}

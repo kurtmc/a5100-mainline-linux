@@ -2,7 +2,7 @@
  * Plays the camera program in the emulator, where there is no camera: stand_in PHOTO.jpg WIDTH HEIGHT [PICTURES-A-SECOND [SECONDS-FOR-A-PHOTO [LIGHT [ABLE]]]]
  * Live view is a grey ramp with coloured bars below it and a white bar that moves one step to the right with every picture. The steps are 16 pixels.
  * The scene looks as described if the sensor gets LIGHT us of light at ISO 100 and f/1, and brighter or darker with more or less. Its lamp has 5200 K. Everything is 1 m away, so the picture is only sharp if the lens is set to that.
- * The focus is found, but not in the upper left quarter. Every photo's settings are printed. ABLE: what the camera can do, the ABLE_ bits of shared.h.
+ * It says when live view should show a part of the picture, but shows all of it. The focus is found, but not in the upper left quarter. Every photo's settings are printed. ABLE: what the camera can do, the ABLE_ bits of shared.h.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -99,13 +99,19 @@ int main(int n, char **a)
 
 			memcpy(&photo, (void *)&l->photo, sizeof(photo));
 			e = decide(&photo, need, l, &off);
-			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.focus_x, photo.focus_y);
+			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
 			usleep(wait * 1000000 + amount(e.time));
 			if (give(a[1])) l->photo_error = number; else l->photo_done = number;
 		}
-		wishes_read(l, &wish, &heard);
+		{
+			struct live_wish old = wish;
+
+			wishes_read(l, &wish, &heard);
+			if (wish.closer != old.closer || wish.closer && (wish.closer_x != old.closer_x || wish.closer_y != old.closer_y))
+				printf("closer %u at %u %u\n", wish.closer, wish.closer_x, wish.closer_y);
+		}
 		if (l->wanted == seen)
 			continue;
 		seen = l->wanted;

@@ -273,15 +273,35 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 #endif
 }
 
-/* The developed picture as a JPEG file. Each core makes a quarter of it. Returns the size, or 0. */
-static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines)
+enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
+
+/* 16 lines of the picture as 8 with half of the points, each the mean of four. Points beyond the last one are the same as it, up to a whole number of blocks. */
+static void half_lines(unsigned int *to, const unsigned int *from)
+{
+	for (int y = 0; y < 8; y++, from += WIDTH / 2) {
+		const unsigned int *below = from + WIDTH / 2;
+
+		for (unsigned int x = 0; x < WIDTH / 4; x++, from += 2, below += 2) {
+			unsigned int colour = bytes02(from[0]) + bytes02(from[1]) + bytes02(below[0]) + bytes02(below[1]) + 0x20002, left = bytes13(from[0]) + bytes13(below[0]), right = bytes13(from[1]) + bytes13(below[1]);
+
+			left = ((left & 0xffff) + (left >> 16) + 2) >> 2;
+			right = ((right & 0xffff) + (right >> 16) + 2) >> 2;
+			*to++ = (colour >> 2 & 0xff00ff) | left << 8 | right << 24;
+		}
+		for (unsigned int x = WIDTH / 4; x < HALF_ROW / 2; x++, to++)
+			*to = (to[-1] & 0xff00ff) | (to[-1] >> 24) << 8 | (to[-1] >> 24) << 24;
+	}
+}
+
+/* The developed picture as a JPEG file, all of it or with half of its width and height. Each core makes a quarter of it. Returns the size, or 0. */
+static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half)
 {
 	enum { BAND = 8 * WIDTH * 2, PART = JPEG_ROOM / CORES };
-	unsigned int each = (lines / CORES + 7) & ~7u;	/* lines for one core. The last one can have fewer */
+	unsigned int high = half ? lines / 2 : lines, row = half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u;	/* lines for one core. The last one can have fewer */
 	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
 	unsigned int *sizes = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0), total;
 	unsigned char *parts = mmap(0, JPEG_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	static unsigned int band[BAND / 4];
+	static unsigned int band[BAND / 2], halves[8 * HALF_ROW / 2];
 	static struct jpeg j;
 	static unsigned char small[60000];
 	static struct exif with;
@@ -297,7 +317,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
 	}
 	j = (struct jpeg){ .out = out, .room = size };
-	jpeg_head(&j, WIDTH, lines, quality, e ? &with : 0, WIDTH / 16 * (each / 8));
+	jpeg_head(&j, half ? WIDTH / 2 : WIDTH, high, quality, e ? &with : 0, row / 16 * (each / 8));
 	total = j.size;
 	for (int n = 0; n < CORES; n++) {
 		child[n] = fork();
@@ -308,9 +328,11 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		j.out = parts + n * PART;
 		j.room = PART;
 		j.size = 0;
-		for (unsigned int y = n * each; y < (n + 1) * each && y < lines; y += 8) {
-			copy_lines(band, p + y * (WIDTH / 2), BAND);
-			jpeg_lines(&j, (unsigned char *)band, WIDTH, 8, last);
+		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8) {
+			copy_lines(band, p + (y << !!half) * (WIDTH / 2), BAND << !!half);
+			if (half)
+				half_lines(halves, band);
+			jpeg_lines(&j, (unsigned char *)(half ? halves : band), row, 8, last);
 		}
 		jpeg_end(&j, n < CORES - 1 ? 0xffd0 + n : 0xffd9);
 		sizes[n] = j.size <= PART ? j.size : 0;

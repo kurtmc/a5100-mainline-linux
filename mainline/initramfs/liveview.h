@@ -194,9 +194,13 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 	struct meter *m = &l->meter;
 
 	if (m->doing == REST && ready && !l->stopping && (l->copy || l->corrected - m->since >= 5)) {
+		int part = l->copy && l->wish.closer >= 2;	/* it says nothing about the light of all of the picture */
+
+		m->measure = l->corrected - m->since >= 5 && !part;
+		if (part)
+			convert_look = look_closer(l->wish.closer < 8 ? l->wish.closer : 8, l->wish.closer_x, l->wish.closer_y);
 		convert_start(ready, SCALER_B, 0);
 		m->begin = now_us();
-		m->measure = l->corrected - m->since >= 5;
 		m->doing = SCALING;
 	} else if (m->doing == SCALING && (small || now_us() - m->begin > 30000)) {
 		convert_end(SCALER_B, small);

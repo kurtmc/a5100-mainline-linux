@@ -5,7 +5,7 @@
  */
 #pragma once
 #define LINES_16_9 3376	/* as Sony's software does it */
-#define LIVE_MAGIC 0x4776694c
+#define LIVE_MAGIC 0x4876694c
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 #define LIVE_BARS 64
@@ -31,6 +31,8 @@ struct live_wish {
 	int zoom;				/* the speed of the lens motor. Above 0: closer */
 	unsigned int quality;			/* of the photo's JPEG file */
 	unsigned int lines;			/* of the photo, from its middle: LINES_16_9. Anything else: all */
+	unsigned int half;			/* 1: the photo gets half of the width and height */
+	unsigned int closer, closer_x, closer_y;	/* 2 to 8: live view shows a part, so many times larger, around this place in thousandths. The exposure is not measured meanwhile */
 };
 
 /* What the camera does. */

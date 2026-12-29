@@ -50,7 +50,7 @@ import java.util.Locale;
  *   shutter    half: focus and keep the exposure. All the way: take the photo
  *   wheel      the main value of the mode: aperture, time, or in P another pair of both. With a dial open, its value
  *   up         what is shown. Right: ISO. Down: exposure compensation, in M time or aperture. Left: drive mode
- *   centre     where to focus. With the area "Spot" the arrows then move it
+ *   centre     where to focus. With the area "Spot" the arrows then move it. With focus by hand: a part of the picture 2 and 4 times larger, which the arrows move
  *   ?          the last dial. In a dial, up and down go to the next one. Closes whatever is open
  *   Menu       all settings
  */
@@ -58,7 +58,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "a5100";
     static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
     private static final int ZOOM_SPEED = 3;
-    private static final long FOCUS_PATIENCE = 3000; // ms
+    private static final long FOCUS_PATIENCE = 3000, CLOSER_AFTER_WHEEL = 2000; // ms
 
     private final HandlerThread thread = new HandlerThread("camera");
     private Handler background, main;
@@ -78,6 +78,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private boolean surfaceReady, resumed, opening;
 
     // What is going on
+    private final Runnable allAgain = () -> look(1);
+    private boolean looking; // at a part of the picture, until a button ends it
     private boolean halfPressed, pressed, letGo, asked, moving, busy; // asked: the camera has not yet answered to a new wish for the focus. letGo: the button is up again, but a photo still waits for the focus. moving: the arrows move the focus spot
     private int focusState, photoAperture;
     private Runnable afterFocus; // the photo that waits for the focus
@@ -481,7 +483,29 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private void changed() {
         settings.shift = 0;
         show();
+        if (dial.of() == settings.distance && settings.assist.value() != 0 && !looking) {
+            settings.closer = 2;
+            main.removeCallbacks(allAgain);
+            main.postDelayed(allAgain, CLOSER_AFTER_WHEEL);
+        }
         tell();
+    }
+
+    /** Live view shows a part of the picture, so many times larger. 1: all of it. */
+    private void look(int closer) {
+        main.removeCallbacks(allAgain);
+        looking = false;
+        if (settings.closer == closer) return;
+        settings.closer = closer;
+        if (closer > 1) moveCloser(0, 0);
+        marks.invalidate();
+        tell();
+    }
+
+    private void moveCloser(int dx, int dy) {
+        int step = 200 / settings.closer, edge = 500 / settings.closer;
+        settings.closerX = Math.max(edge, Math.min(1000 - edge, settings.closerX + dx * step));
+        settings.closerY = Math.max(edge, Math.min(1000 - edge, settings.closerY + dy * step));
     }
 
     private void show() {
@@ -495,6 +519,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     private void pick(Setting s) {
         menu.open(false);
+        look(1);
         moving = false;
         if (!settings.counts(s)) { // it has a value, but the camera chooses it
             column.say(s == settings.time || s == settings.aperture ? "set mode " + (s == settings.time ? "S" : "A") : "not in " + settings.mode.name());
@@ -511,7 +536,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** Closes what is open. Returns whether there was something. */
     private boolean close() {
-        boolean something = dial.of() != null || menu.isOpen() || moving;
+        boolean something = dial.of() != null || menu.isOpen() || moving || looking;
+        look(1);
         dial.open(null);
         menu.open(false);
         moving = false;
@@ -599,6 +625,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (menu.isOpen()) {
             if (dy != 0) menu.walk(dy);
             else menu.turn(dx);
+        } else if (looking) {
+            moveCloser(dx, dy);
+            marks.invalidate();
+            tell();
         } else if (moving) moveSpot(dx * 25, dy * 38);
         else if (dial.of() != null) {
             if (dx != 0) dial.turn(dx);
@@ -616,6 +646,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     private void centre() {
         if (menu.isOpen()) menu.press();
+        else if (settings.counts(settings.distance) && (dial.of() == null || dial.of() == settings.distance)) {
+            int next = !looking ? 2 : settings.closer == 2 ? 4 : 1;
+            look(next);
+            looking = next > 1;
+        }
         else if (moving || !settings.counts(settings.area)) close();
         else if (dial.of() == settings.area || dial.of() == null && settings.area.value() == Settings.SPOT) {
             boolean spot = settings.area.value() == Settings.SPOT;

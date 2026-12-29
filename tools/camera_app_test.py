@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Works the camera app in the emulator with its buttons, and compares what the stand-in for the camera (mainline/android/camera/stand_in.c) prints for each photo with what was set.
 
-camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, started with a.camera=test. The app starts from its first settings for each case, so the cases do not depend on each other."""
-import os, re, sys, time
+camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, started with a.camera=test. The app starts from its first settings for each case, so the cases do not depend on each other.
+The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong."""
+import os, re, subprocess, sys, tempfile, time
+from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
 
 APP = "local.a5100.camera"
 # After Menu: the settings in the order of the app's list, those that count in the mode. The first is the mode: Auto P A S M.
-MENU = {"P": "mode iso brighter drive focus area metering white flash info grid shape".split(), "A": "mode aperture iso brighter drive focus area metering white flash info grid shape".split()}
+MENU = {"P": "mode iso brighter drive focus area metering white flash info grid shape size quality".split(), "A": "mode aperture iso brighter drive focus area metering white flash info grid shape size quality".split()}
 MENU["S"] = ["time" if s == "aperture" else s for s in MENU["A"]]
-MENU["M"] = "mode time aperture iso brighter drive focus area metering white flash info grid shape".split()  # with ISO Auto
-MENU["Auto"] = "mode drive focus area flash info grid shape".split()
+MENU["M"] = "mode time aperture iso brighter drive focus area metering white flash info grid shape size quality".split()  # with ISO Auto
+MENU["Auto"] = "mode drive focus area flash info grid shape size quality".split()
 
 
 def pick(mode, **steps):
@@ -25,8 +27,8 @@ def pick(mode, **steps):
     return keys + ["MENU"]
 
 
-def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, x=None, y=None):
-    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, x=x, y=y)
+def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, half=0, x=None, y=None):
+    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y)
 
 
 # The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be
@@ -48,6 +50,7 @@ CASES = {
     "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2)]),
     "end": (["NAVIGATE_PREVIOUS"] * 3 + ["NAVIGATE_NEXT"], [photo(20005, None, 400, 0)]),  # f/3.5 is the widest: clicks beyond it must not count
     "wide": (pick("P", shape=1), [photo(20005, 510, 350, 0, lines=3376)]),
+    "small": (pick("P", size=1, quality=1), [photo(20005, 510, 350, 0, quality=85, half=1)]),
     "touch": (["TAP 100 300"], [photo(20005, None, 350, 0, lines=0, x=156, y=833)]),  # comes back in thousandths of live view, by way of Android's pixels of the photo
     "far": (pick("P", focus=2) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)]),
 }
@@ -71,8 +74,47 @@ class Machine:
 
     def printed(self):
         text = open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
-        return [dict(zip("us iso f off white flash quality distance lines x y".split(), map(int, m))) for m in
-                re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), focus at (\d+) (\d+)", text)]
+        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m))) for m in
+                re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text)]
+
+    def start(self, keys):
+        self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
+        self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
+        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; input keyevent {' '.join('KEYCODE_' + k for k in keys)}")
+
+    def red(self):
+        """How many points of live view have the colour of peaking, in the grey half of the picture. The other half has a red bar."""
+        time.sleep(1.5)
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
+            return sum(p == (255, 0, 0) for p in Image.open(f"{t}/s.png").convert("RGB").crop((0, 60, 540, 175)).get_flattened_data())
+
+    def peaking(self):
+        """The screen of the emulator is up to ten seconds late, so this waits for what has to come. The bar whose edges count is not always in sight, so nothing marked has to be seen three times."""
+        self.start(pick("P", focus=2))
+        stop, right, wrong = time.time() + 20, 0, [1]
+        while time.time() < stop and right <= 100:
+            right = self.red()
+        self.shell("input keyevent " + " ".join(["KEYCODE_NAVIGATE_PREVIOUS"] * 10 + ["KEYCODE_BACK"]))  # half a dioptre away
+        stop = time.time() + 25
+        while time.time() < stop and any(wrong[-3:]):
+            wrong.append(self.red())
+        good = right > 100 and not any(wrong[-3:])
+        print("good" if good else "BAD ", "peaking", f"{right} points marked with the right distance, then {wrong[1:]}", flush=True)
+        return good
+
+    def closer(self):
+        look = lambda: re.findall(r"closer (\d+ at \d+ \d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
+        before = len(look())
+        self.start(pick("P", focus=2) + ["NAVIGATE_NEXT"])  # two times larger, and back after 2 s
+        time.sleep(6)
+        self.shell("; sleep 1.5; ".join("input keyevent KEYCODE_" + k for k in ["DPAD_CENTER", "DPAD_CENTER", "DPAD_RIGHT", "DPAD_CENTER"]))  # the stand-in only sees what stays for a picture
+        want, stop = ["2 at 500 500", "0 at 0 0", "2 at 500 500", "4 at 500 500", "4 at 550 500", "0 at 0 0"], time.time() + 15
+        while time.time() < stop and look()[before:] != want:
+            time.sleep(0.5)
+        good = look()[before:] == want
+        print("good" if good else "BAD ", "closer", "" if good else f"\n   got  {look()[before:]}\n   want {want}", flush=True)
+        return good
 
     def run(self, case):
         keys, want = CASES[case]
@@ -93,6 +135,6 @@ if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
     m.android(f"pm grant {APP} android.permission.CAMERA")
-    results = [m.run(c) for c in sys.argv[2:] or CASES]
+    results = [getattr(m, c)() if c in ("closer", "peaking") else m.run(c) for c in sys.argv[2:] or [*CASES, "closer", "peaking"]]
     print(f"{sum(results)} of {len(results)} good")
     sys.exit(not all(results))

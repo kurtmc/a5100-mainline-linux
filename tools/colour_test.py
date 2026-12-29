@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare mainline/android/camera/colour.h with the plain formula for all 16.7 million colours, on an emulated ARM processor."""
+"""Compare mainline/android/camera/colour.h with the plain formulas on an emulated ARM processor: all 16.7 million colours, and the points that focus peaking marks in random pictures."""
 import os, resource, subprocess, sys, tempfile
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEST = r"""
@@ -13,7 +13,22 @@ int main() {
         colour_line(out, in, 256);
         for (int y = 0; y < 256; y++, n++) { int a = u - 128, b = v - 128; bad += out[y] != (clamp(y + (b * 359 >> 8)) | clamp(y - (a * 88 + b * 183 >> 8)) << 8 | clamp(y + (a * 454 >> 8)) << 16 | 0xff000000u); }
     }
-    printf("%u colours, %u bad\n", n, bad); return bad != 0;
+    printf("%u colours, %u bad\n", n, bad);
+    static uint8_t p[34][64 * 2]; static uint32_t line[64]; unsigned marked = 0, points = 0, seed = 1, wrong = 0;
+    for (int round = 0; round < 2000; round++) {
+        int range = 1 + round % 256, limit = round % 7 ? 1 + round % 127 : 127;
+        for (auto& r : p) for (auto& b : r) b = 255 - (seed = seed * 1103515245 + 12345, seed >> 16 & 255) * range / 256;
+        for (int y = 1; y < 33; y++) {
+            for (auto& o : line) o = 7;
+            peak_line(line, (const uint32_t*)p[y], 64, 64, limit, 9);
+            for (int x = 0; x < 64; x++, points++) {
+                auto at = [&](int i, int j) { return p[y + j][(x + i < 0 ? 0 : x + i > 63 ? 63 : x + i) * 2 + 1]; };
+                int a = 2 * at(0, 0) - at(-1, 0) - at(1, 0), b = 2 * at(0, 0) - at(0, -1) - at(0, 1); bool is = a > limit || a < -limit || b > limit || b < -limit;
+                marked += is; wrong += line[x] != (is ? 9u : 7u);
+            }
+        }
+    }
+    printf("%u points, %u marked, %u wrong\n", points, marked, wrong); return bad || wrong;
 }
 """
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

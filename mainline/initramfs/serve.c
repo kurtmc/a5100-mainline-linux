@@ -62,14 +62,14 @@ static void copier(volatile int *copy)
 	}
 }
 
-static int deliver(const struct exif *e, unsigned int quality, unsigned int lines)
+static int deliver(const struct exif *e, const struct live_wish *w)
 {
 	unsigned char *file = room(JPEG_ROOM);
 	unsigned int begin = now_us(), size, at = 0;
 	int fd;
 
 	use_cores(7);
-	size = picture_jpeg(file, JPEG_ROOM, quality ? quality : 95, e, lines == LINES_16_9 ? lines : HEIGHT);
+	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, w->lines == LINES_16_9 ? w->lines : HEIGHT, w->half == 1);
 	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	for (int n; at < size && (n = write(fd, file + at, size - at)) > 0;)
 		at += n;
@@ -245,7 +245,7 @@ int main(int argc, char **argv)
 		if (status & 3)
 			shared->photo_error = number;
 		else if (use_cores(15), !(saving = fork()))	/* on this core the new process would never get a turn */
-			exit(deliver(&details, photo.quality, photo.lines));
+			exit(deliver(&details, &photo));
 		use_cores(8);
 		live_begin(&l);
 		glass->resting = 0;

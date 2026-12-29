@@ -16,7 +16,8 @@ import java.util.List;
 final class Settings {
     static final CaptureRequest.Key<Long> TIME = new CaptureRequest.Key<>("local.a5100.time", Long.class);
     static final CaptureRequest.Key<Integer> ISO = new CaptureRequest.Key<>("local.a5100.iso", Integer.class), KELVIN = new CaptureRequest.Key<>("local.a5100.kelvin", Integer.class),
-            METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class);
+            METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
+            PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);
     static final CaptureResult.Key<Integer> PHOTO_ISO = new CaptureResult.Key<>("local.a5100.photoIso", Integer.class), OFF = new CaptureResult.Key<>("local.a5100.off", Integer.class);
@@ -39,12 +40,13 @@ final class Settings {
     private static final String[] APERTURES = {"1.4", "1.6", "1.8", "2.0", "2.2", "2.5", "2.8", "3.2", "3.5", "4.0", "4.5", "5.0", "5.6", "6.3", "7.1", "8.0", "9.0", "10", "11", "13", "14", "16", "18", "20", "22"};
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
-    final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape;
+    final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
     final List<Setting> all = new ArrayList<>();
     final boolean canFocus, canZoom, canFlash, canAperture;
     private final SharedPreferences saved;
     private final int width, height;
     int spotX = 500, spotY = 500; // thousandths of the picture
+    int closer = 1, closerX = 500, closerY = 500; // live view shows a part this many times larger, around this place in thousandths
     boolean wheelIsAperture; // mode M: the wheel turns the aperture, not the time
     int shift; // mode P: thirds of a stop that the aperture is away from the camera's choice
     private int shiftFrom; // the place of the camera's own aperture when that began
@@ -102,6 +104,9 @@ final class Settings {
         n = new String[v.length];
         for (int i = 0; i < v.length; i++) n[i] = distanceName(v[i] = i * 50);
         distance = add("distance", "Distance", v, n, 1000);
+        peaking = add("peaking", "Focus peaking", new int[] {0, 18, 30, 48}, new String[] {"Off", "High", "Mid", "Low"}, 30); // how much a point differs from its neighbours
+        peakingColour = add("peakingColour", "Peaking colour", new int[] {0xffffff, 0x0000ff, 0x00ffff}, new String[] {"White", "Red", "Yellow"}, 0x0000ff); // blue, green, red
+        assist = add("assist", "Focus magnifier", new int[] {0, 1}, new String[] {"Centre button", "With the wheel"}, 1);
         metering = add("metering", "Metering", new int[] {0, 1, 2}, new String[] {"Multi", "Centre", "Spot"}, 0);
         white = add("white", "White balance", new int[] {CaptureRequest.CONTROL_AWB_MODE_AUTO, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
                 CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, -KELVIN_BY_HAND}, new String[] {"AWB", "Daylight", "Shade", "Cloudy", "Lamp", "Fluor.", "Kelvin"}, CaptureRequest.CONTROL_AWB_MODE_AUTO);
@@ -113,6 +118,8 @@ final class Settings {
         info = add("info", "Display", new int[] {DETAILS, HISTOGRAM, PLAIN}, new String[] {"All", "Histogram", "Picture only"}, DETAILS);
         grid = add("grid", "Grid lines", new int[] {0, 1, 2}, new String[] {"Off", "Thirds", "Squares"}, 0);
         shape = add("shape", "Aspect ratio", new int[] {0, 3376}, new String[] {"3:2", "16:9"}, 0); // the lines of the photo, 0: all. Live view shows 16:9
+        size = add("size", "Image size", new int[] {0, 1}, new String[] {"L 24M", "S 6M"}, 0);
+        quality = add("quality", "Quality", new int[] {95, 85}, new String[] {"Fine", "Standard"}, 95);
         spotX = saved.getInt("spotX", 500);
         spotY = saved.getInt("spotY", 500);
     }
@@ -139,7 +146,8 @@ final class Settings {
         if (s == kelvin) return m != AUTO && white.value() == -KELVIN_BY_HAND;
         if (s == focus) return canFocus;
         if (s == area) return canFocus && focus.value() != FOCUS_BY_HAND;
-        if (s == distance) return canFocus && focus.value() == FOCUS_BY_HAND;
+        if (s == distance || s == peaking || s == assist) return canFocus && focus.value() == FOCUS_BY_HAND;
+        if (s == peakingColour) return counts(peaking) && peaking.value() != 0;
         if (s == flash) return canFlash;
         return true;
     }
@@ -166,6 +174,10 @@ final class Settings {
         b.set(ISO, counts(iso) ? iso.value() : 0);
         b.set(METERING, counts(metering) ? metering.value() : 0);
         b.set(LINES, shape.value());
+        b.set(HALF, size.value());
+        b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());
+        b.set(PEAKING, counts(peakingColour) ? peaking.value() << 24 | peakingColour.value() : 0);
+        b.set(CLOSER, closer > 1 ? closer << 24 | closerX << 12 | closerY : 0);
         b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-9, Math.min(9, (counts(brighter) ? brighter.value() : 0) + brighterBy)));
         boolean byHand = counts(kelvin);
         b.set(KELVIN, byHand ? kelvin.value() : 0);

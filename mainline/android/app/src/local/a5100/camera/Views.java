@@ -260,6 +260,15 @@ final class Views {
             line.setStyle(Paint.Style.STROKE);
             line.setStrokeWidth(1);
             line.setColor(0x90ffffff);
+            if (settings.closer > 1) { // where in the picture this is
+                float left = 10, top = Strip.HEIGHT + 10, wide = 64, high = 36, x = left + wide * settings.closerX / 1000, y = top + high * settings.closerY / 1000;
+                c.drawRect(left, top, left + wide, top + high, line);
+                line.setColor(ORANGE);
+                line.setStrokeWidth(2);
+                c.drawRect(x - wide / 2 / settings.closer, y - high / 2 / settings.closer, x + wide / 2 / settings.closer, y + high / 2 / settings.closer, line);
+                line.setStyle(Paint.Style.FILL);
+                return;
+            }
             if (settings.grid.value() > 0) {
                 for (int i = 1; i < parts; i++) c.drawLine(w * i / (float) parts, 0, w * i / (float) parts, h, line);
                 float high = settings.shape.value() == 0 ? w * 2 / 3f : h; // of the photo: more than live view shows, if it is 3:2
