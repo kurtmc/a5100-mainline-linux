@@ -18,6 +18,7 @@
 #include "convert.h"
 #include "light.h"
 #include "../android/camera/decide.h"
+#include "zones.h"
 
 #define READER		0xf3441200
 #define READER_ON	3
@@ -38,6 +39,7 @@ struct meter {
 	int off;		/* how much brighter than that the photo will be */
 	int settled;		/* the last measurement changed nothing */
 	unsigned char weight[WEIGHT_W * WEIGHT_H];	/* what counts how much for the brightness */
+	struct zones zones;	/* the same for METER_ALL */
 	unsigned int bars[LIVE_BARS], counting[LIVE_BARS], weights;
 	struct tint tint[2];	/* of all points that are neither black nor white, and of the nearly grey ones */
 	struct white white;	/* what the picture gets */
@@ -133,6 +135,20 @@ static void live_follow(struct live *l)
 		live_light(l, light);
 }
 
+/* What the last measurement says about the light. brighter: how much brighter than wanted the picture is, by the weights. */
+static void live_need(struct live *l, int brighter)
+{
+	struct meter *m = &l->meter;
+	int light = m->light - l->aperture;
+
+	if (l->wish.metering)
+		m->need = light - brighter;
+	else if (!m->need)
+		m->need = light - zones_brighter(&m->zones, brighter, light);
+	else
+		m->need += zones_calm(light - zones_brighter(&m->zones, brighter, light) - m->need);
+}
+
 /* The aperture has changed. The pictures that are on their way still have the old one, so they do not count. */
 static void live_aperture(struct live *l, int aperture)
 {
@@ -147,6 +163,7 @@ static void live_wishes(struct live *l, const struct live_wish *w)
 {
 	l->wish = *w;
 	weights_make(l->meter.weight, w);
+	zones_place(&l->meter.zones, w);
 	if (w->kelvin)
 		l->c.white = l->meter.white = white_kelvin(w->kelvin);
 	if (l->meter.need)
@@ -177,8 +194,10 @@ static void live_begin(struct live *l)
 	l->meter.doing = REST;
 	if (l->automatic)
 		live_light(l, l->meter.light ? l->meter.light : stops(5 * STEADY));
-	if (!l->meter.weight[0] && !l->wish.metering)
+	if (!l->meter.weight[0] && !l->wish.metering) {
 		weights_make(l->meter.weight, &l->wish);
+		zones_place(&l->meter.zones, &l->wish);
+	}
 	if (l->automatic && !l->meter.white.red) {
 		l->meter.white = (struct white){ rd(0xf3014200) & 0xffff, rd(0xf3014204) >> 16 };	/* Sony's last choice */
 		if (!white_sane(l->meter.white))
@@ -218,6 +237,7 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 		m->line = m->sum = m->weights = 0;
 		memset(m->tint, 0, sizeof(m->tint));
 		memset(m->counting, 0, sizeof(m->counting));
+		memset(m->zones.sum, 0, sizeof(m->zones.sum));
 	} else if (m->doing == READING) {
 		const unsigned char *weight = m->weight + m->line / STEP * WEIGHT_W;
 
@@ -227,6 +247,7 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 
 			m->sum += y * y * *weight;
 			m->weights += *weight++;
+			m->zones.sum[x / (STEP / 2 * ZONE)] += y * y;
 			m->counting[y / (256 / LIVE_BARS)]++;
 			for (int i = 0; y >= 32 && y <= 220 && i <= (abs(u) <= GREY && abs(v) <= GREY); i++) {
 				m->tint[i].u += u;
@@ -236,13 +257,15 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 			}
 		}
 		m->line += STEP;
+		if (m->line % (STEP * ZONE) == 0)
+			zones_row(&m->zones, m->line / (STEP * ZONE) - 1);
 		if (m->line < H)
 			return;
 		m->doing = REST;
 		live_white(l);
 		memcpy(m->bars, m->counting, sizeof(m->bars));
 		if (!(l->wish.hold & HOLD_EXPOSURE || l->hold_light) || !m->need)
-			m->need = m->light - l->aperture - brighter_than_wanted(divide(m->sum, m->weights + !m->weights));
+			live_need(l, brighter_than_wanted(divide(m->sum, m->weights + !m->weights)));
 		live_follow(l);
 	}
 }
