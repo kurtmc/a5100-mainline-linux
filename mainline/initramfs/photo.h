@@ -107,7 +107,7 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 		light.time = PHOTO_LEAST;
 	}
 	photo_light(capture, light);
-	finish_set((struct finish){ .light = gain_beyond(x.gain) });
+	finish_set((struct finish){ .light = gain_beyond(x.gain), .grain = finish_grain(w->noise, ISO(x.gain)) });
 	facts.us = light.time;
 	facts.program = w->time_us && (w->aperture || w->iso) ? 1 : w->time_us ? 4 : w->aperture ? 3 : 2;
 	facts.metering = w->metering == METER_CENTRE ? 2 : w->metering == METER_SPOT ? 3 : 5;

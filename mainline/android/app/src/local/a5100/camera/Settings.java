@@ -19,6 +19,7 @@ final class Settings {
             METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
             PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
     static final CaptureRequest.Key<Integer> ISO_LEAST = new CaptureRequest.Key<>("local.a5100.isoLeast", Integer.class), ISO_MOST = new CaptureRequest.Key<>("local.a5100.isoMost", Integer.class);
+    static final CaptureRequest.Key<Integer> NOISE = new CaptureRequest.Key<>("local.a5100.noise", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);
     static final CaptureResult.Key<Integer> PHOTO_ISO = new CaptureResult.Key<>("local.a5100.photoIso", Integer.class), OFF = new CaptureResult.Key<>("local.a5100.off", Integer.class);
@@ -42,7 +43,7 @@ final class Settings {
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
-    final Setting isoLeast, isoMost;
+    final Setting isoLeast, isoMost, noise;
     final List<Setting> all = new ArrayList<>();
     final boolean canFocus, canZoom, canFlash, canAperture;
     private final SharedPreferences saved;
@@ -115,6 +116,7 @@ final class Settings {
         for (int i = 0; i < v.length; i++) n[i] = Integer.toString(v[i]);
         isoLeast = add("isoLeast", "ISO Auto minimum", v, n, 100);
         isoMost = add("isoMost", "ISO Auto maximum", v, n, 3200);
+        noise = add("noise", "High ISO NR", new int[] {2, 1, 0}, new String[] {"Normal", "Low", "Off"}, 2);
         white = add("white", "White balance", new int[] {CaptureRequest.CONTROL_AWB_MODE_AUTO, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
                 CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, -KELVIN_BY_HAND}, new String[] {"AWB", "Daylight", "Shade", "Cloudy", "Lamp", "Fluor.", "Kelvin"}, CaptureRequest.CONTROL_AWB_MODE_AUTO);
         v = new int[75];
@@ -148,6 +150,7 @@ final class Settings {
         int m = mode.value();
         if (s == time) return m == S || m == M;
         if (s == aperture) return canAperture && (m == A || m == M);
+        if (s == noise) return m != AUTO;
         if (s == iso || s == metering || s == white) return m != AUTO;
         if (s == isoLeast || s == isoMost) return m != AUTO && iso.value() == 0;
         if (s == brighter) return m == P || m == A || m == S || m == M && iso.value() == 0;
@@ -183,6 +186,7 @@ final class Settings {
         b.set(METERING, counts(metering) ? metering.value() : 0);
         b.set(ISO_LEAST, counts(isoLeast) ? isoLeast.value() : 0);
         b.set(ISO_MOST, counts(isoMost) ? isoMost.value() : 0);
+        b.set(NOISE, counts(noise) ? noise.value() : 2);
         b.set(LINES, shape.value());
         b.set(HALF, size.value());
         b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());

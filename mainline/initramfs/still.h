@@ -15,7 +15,6 @@
 #define HEIGHT		4000
 #define PICTURE_SIZE	(WIDTH * HEIGHT * 2)
 #include "small.h"
-#include "finish.h"
 #define JPEG_ROOM	(24 << 20)
 #define LINUX_FROM	0x80000000u
 #define LINUX_TO	0x90000000u	/* memory that this kernel uses */
@@ -274,6 +273,8 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 #endif
 }
 
+#include "finish.h"
+
 enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
 
 /* 16 lines of the picture as 8 with half of the points, each the mean of four. Points beyond the last one are the same as it, up to a whole number of blocks. */
@@ -317,6 +318,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		with = *e;
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
 	}
+	finish_prepare(p, lines);
 	j = (struct jpeg){ .out = out, .room = size };
 	jpeg_head(&j, half ? WIDTH / 2 : WIDTH, high, quality, e ? &with : 0, row / 16 * (each / 8));
 	total = j.size;
@@ -331,7 +333,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		j.size = 0;
 		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8) {
 			copy_lines(band, p + (y << !!half) * (WIDTH / 2), BAND << !!half);
-			finish_lines(band, 8 << !!half);
+			finish_lines(band, p, y << !!half, 8 << !!half, lines);
 			if (half)
 				half_lines(halves, band);
 			jpeg_lines(&j, (unsigned char *)(half ? halves : band), row, 8, last);
