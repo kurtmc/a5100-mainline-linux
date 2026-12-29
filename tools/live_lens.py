@@ -1,13 +1,16 @@
 """Record what Sony's software says to the lens while somebody moves the zoom lever. Memory only, no flash.
 
-live_lens.py      the camera is on under Sony's software, with the cable in. It brings up live view by itself. From then on there is a minute to move the lever: lightly to T until the lens stops, let go,
+live_lens.py [flash]     the camera is on under Sony's software, with the cable in. It brings up live view by itself. From then on there is a minute to move the lever: lightly to T until the lens stops, let go,
                   lightly to W, let go, then the same with the lever pushed all the way.
+                         flash: afterwards it takes one photo and records every write to the hardware meanwhile, like live_still.py. The flash has to be up and set to fill flash.
+live_lens.py FOLDER      print the changes of a recording again
 Results: build/live/lens*/ with one line per change in orders.txt. The recorder is mainline/initramfs/livelens.sh. The lens says its serial number at a start, so they stay out of the repository."""
 import io, os, re, subprocess, sys
 sys.path.insert(0, 'tools')
 import live_still as s
 from lens_frames import find
-FIRST, DRIVES = 0x83dd4000, 0x83fe8fd8 - 0x83fe8000
+DRIVES = 0x83fe8fd8 - 0x83fe8000
+FLASH = 'flash' in sys.argv[1:]
 
 def orders(folder):
     """Prints each order (class 1, type 04) with more or other bytes than the last one, and each change of the focal length and of the drive table."""
@@ -30,14 +33,16 @@ def fetch(cam, sh):
     for n in range(rounds):
         for name in ('list', 'drives'):
             b = io.BytesIO(); cam.readFile('%s/%s%d' % (s.SNAP, name, n), b); open('%s/%s%d' % (s.OUT, name, n), 'wb').write(b.getvalue())
+    if FLASH and not s.fetch_writes(cam, sh): return False
     s.copy(cam, sh, 'program.mem', *s.MEMORY['program'])
     lines = orders(s.OUT); open(s.OUT + '/orders.txt', 'w').write('\n'.join(lines) + '\n'); s.say('%d copies, %d changes' % (rounds, len(lines)))
     return 'FINISHED' in log and rounds > 0
 
 if __name__ == '__main__':
-    if len(sys.argv) > 1: print('\n'.join(orders(sys.argv[1]))); raise SystemExit
+    if len(sys.argv) > 1 and not FLASH: print('\n'.join(orders(sys.argv[1]))); raise SystemExit
     subprocess.run(['bash', 'tools/build_helpers.sh'], check=True, stdout=subprocess.DEVNULL); subprocess.run(['bash', 'tools/build_nloader.sh'], check=True, stdout=subprocess.DEVNULL)
     s.FILES = {'livesnap': 'build/livesnap', 'unplug.ko': 'build/nloader/a5100_unplug.ko', 'plug.ko': 'build/nloader/a5100_plug.ko', 'livelens.sh': 'mainline/initramfs/livelens.sh'}
+    if FLASH: s.FILES |= {'trace.ko': 'build/nloader/a5100_trace.ko', 'livestill.sh': 'mainline/initramfs/livestill.sh'}
     s.SCRIPT = 'livelens.sh'
     s.OUT = next(d for d in ('build/live/lens%d' % n for n in range(1, 1000)) if not os.path.exists(d)); os.makedirs(s.OUT, mode=0o700); s.say('results go to', s.OUT)
     if '054c:08e7' not in s.h.usb(): raise SystemExit('the camera is not on')

@@ -50,7 +50,7 @@ def copy(cam, sh, name, at, size):
         d = b.getvalue()[:n]; f.write(d + bytes(n - len(d)))
         if len(d) < n: say('%s at %x: only %d of %d bytes' % (name, a, len(d), n))
     f.close(); say('%s: %d bytes, %.1f s' % (name, os.path.getsize(path), time.time() - t))
-def fetch(cam, sh):
+def fetch_writes(cam, sh):
     log = sh('cat %s/log' % SNAP); print(log); open(OUT + '/log', 'w').write(log)
     for n in ('dmesg', 'interrupts', 'mounts'):
         b = io.BytesIO()
@@ -64,6 +64,9 @@ def fetch(cam, sh):
     n = min(int(done.group(1)), int(done.group(2))); per = (1 << 20) // 24; raw = b''
     for i in range((n + per - 1) // per): copy(cam, sh, 'chunk', chunks[i], 1 << 20); raw += open(OUT + '/chunk', 'rb').read()[:per * 24]
     open(OUT + '/writes.bin', 'wb').write(raw[:n * 24]); os.path.exists(OUT + '/chunk') and os.remove(OUT + '/chunk'); say('%d writes fetched' % n)
+    return True
+def fetch(cam, sh):
+    if not fetch_writes(cam, sh): return False
     for name, area in MEMORY.items(): copy(cam, sh, name + '.mem', *area)
     return True
 def record(what, fetch):
