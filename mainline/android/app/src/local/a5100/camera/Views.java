@@ -39,7 +39,7 @@ final class Views {
         private final Pick pick;
         private final Runnable take, look;
         private String message = "";
-        private boolean busy;
+        private int busy;
         private Bitmap last;
 
         Column(Context c, Settings settings, Pick pick, Runnable take, Runnable look) {
@@ -68,9 +68,10 @@ final class Views {
             postInvalidate();
         }
 
-        void busy(boolean b) {
-            if (busy == b) return;
-            busy = b;
+        /** So many photos are not saved yet. */
+        void busy(int photos) {
+            if (busy == photos) return;
+            busy = photos;
             postInvalidate();
         }
 
@@ -95,9 +96,10 @@ final class Views {
             text.setStrokeWidth(4);
             c.drawCircle(x, BUTTON, 34, text);
             text.setStyle(Paint.Style.FILL);
-            text.setColor(busy ? 0xff804000 : 0xffe07000);
+            text.setColor(busy > 0 ? 0xff804000 : 0xffe07000);
             c.drawCircle(x, BUTTON, 27, text);
-            c.drawText("", 0, 0, text);
+            text.setColor(Color.WHITE);
+            if (busy > 0) c.drawText(Integer.toString(busy), x, BUTTON + 7, text);
             small.setColor(Color.LTGRAY);
             c.drawText(message, x, BUTTON + 51, small);
             Bitmap b = last;
@@ -140,7 +142,7 @@ final class Views {
             float w = getWidth() / (float) now.size();
             for (int i = 0; i < now.size(); i++) {
                 Setting s = now.get(i);
-                String name = s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name();
+                String name = s == settings.drive ? Drive.name(settings) : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name();
                 c.drawText(name, w * (i + .5f), 22, text);
             }
         }

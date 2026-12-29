@@ -18,6 +18,8 @@ final class Settings {
     static final CaptureRequest.Key<Integer> ISO = new CaptureRequest.Key<>("local.a5100.iso", Integer.class), KELVIN = new CaptureRequest.Key<>("local.a5100.kelvin", Integer.class),
             METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
             PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
+    static final CaptureRequest.Key<Integer> WARMER = new CaptureRequest.Key<>("local.a5100.warmer", Integer.class);
+    static final CaptureResult.Key<Integer> TAKEN = new CaptureResult.Key<>("local.a5100.taken", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);
     static final CaptureResult.Key<Integer> PHOTO_ISO = new CaptureResult.Key<>("local.a5100.photoIso", Integer.class), OFF = new CaptureResult.Key<>("local.a5100.off", Integer.class);
@@ -26,7 +28,6 @@ final class Settings {
     private static final CameraCharacteristics.Key<Integer> ABLE = new CameraCharacteristics.Key<>("local.a5100.able", Integer.class);
 
     static final int AUTO = 0, P = 1, A = 2, S = 3, M = 4;
-    static final int ONE = 0, MANY = 1, TIMER_2 = 2, TIMER_10 = 10, BRACKET = 100; // BRACKET + n: three photos, n thirds of a stop apart
     static final int FOCUS_ONCE = 0, FOCUS_FOLLOW = 1, FOCUS_BY_HAND = 2;
     static final int WIDE = 0, CENTRE = 180, SPOT = 100; // the size of the focus area, in thousandths of the picture's width
     static final int FLASH_OFF = 0, FLASH_AUTO = 1, FLASH_ON = 2;
@@ -41,6 +42,7 @@ final class Settings {
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
+    final Setting timer, series, step, whiteStep, order;
     final List<Setting> all = new ArrayList<>();
     final boolean canFocus, canZoom, canFlash, canAperture;
     private final SharedPreferences saved;
@@ -95,7 +97,13 @@ final class Settings {
         n = new String[v.length];
         for (int i = 0; i < v.length; i++) n[i] = thirds(v[i] = i - far);
         brighter = add("brighter", "Exposure compensation", v, n, 0);
-        drive = add("drive", "Drive", new int[] {ONE, MANY, TIMER_10, TIMER_2, BRACKET + 1, BRACKET + 2, BRACKET + 3, BRACKET + 6}, new String[] {"Single", "Continuous", "Timer 10 s", "Timer 2 s", "Bracket 0.3", "Bracket 0.7", "Bracket 1.0", "Bracket 2.0"}, ONE);
+        drive = add("drive", "Drive Mode", new int[] {Drive.ONE, Drive.MANY, Drive.TIMER, Drive.TIMER_MANY, Drive.BRACKET, Drive.BRACKET_ONE, Drive.WHITE_BRACKET},
+                new String[] {"Single Shooting", "Cont. Shooting", "Self-timer", "Self-timer(Cont)", "Cont. Bracket", "Single Bracket", "WB bracket"}, Drive.ONE);
+        timer = add("timer", "Self-timer", new int[] {10, 2}, new String[] {"10 s", "2 s"}, 10);
+        step = add("step", "Bracket step", new int[] {1, 2, 3, 6, 9}, new String[] {"0.3 EV", "0.7 EV", "1.0 EV", "2.0 EV", "3.0 EV"}, 1);
+        series = add("series", "Number of images", new int[] {3, 5}, new String[] {"3", "5"}, 3);
+        whiteStep = add("whiteStep", "WB bracket step", new int[] {10, 20}, new String[] {"Lo", "Hi"}, 10); // mired
+        order = add("order", "Bracket order", new int[] {0, 1}, new String[] {"0 \u2192 \u2212 \u2192 +", "\u2212 \u2192 0 \u2192 +"}, 0);
         focus = add("focus", "Focus mode", new int[] {FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND}, new String[] {"AF-S", "AF-C", "MF"}, FOCUS_ONCE);
         area = add("area", "Focus area", new int[] {WIDE, CENTRE, SPOT}, new String[] {"Wide", "Centre", "Spot"}, WIDE);
         Float closest = about.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
@@ -139,6 +147,11 @@ final class Settings {
     /** Whether it makes a difference now, with this camera and in this mode. */
     boolean counts(Setting s) {
         int m = mode.value();
+        if (s == timer) return drive.value() == Drive.TIMER;
+        if (s == step) return drive.value() == Drive.BRACKET || drive.value() == Drive.BRACKET_ONE;
+        if (s == series) return drive.value() == Drive.TIMER_MANY || counts(step) && step.value() <= Drive.MOST_OF_FIVE;
+        if (s == whiteStep) return drive.value() == Drive.WHITE_BRACKET;
+        if (s == order) return Drive.isBracket(this);
         if (s == time) return m == S || m == M;
         if (s == aperture) return canAperture && (m == A || m == M);
         if (s == iso || s == metering || s == white) return m != AUTO;
@@ -170,6 +183,7 @@ final class Settings {
         int m = mode.value();
         b.set(CaptureRequest.CONTROL_AE_MODE, !canFlash || flash.value() == FLASH_OFF ? CaptureRequest.CONTROL_AE_MODE_ON : flash.value() == FLASH_ON ? CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH : CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH);
         b.set(TIME, counts(time) ? time.value() * 1000L : 0L);
+        if (m == M && iso.value() != 0 && brighterBy != 0) b.set(TIME, Math.round(time.value() * 1000 * Math.pow(2, brighterBy / 3.0))); // the camera has nothing to choose, so a bracket has to change the time
         b.set(APERTURE, counts(aperture) ? aperture.value() / 100f : m == P && shift != 0 ? shifted() : 0f);
         b.set(ISO, counts(iso) ? iso.value() : 0);
         b.set(METERING, counts(metering) ? metering.value() : 0);
@@ -178,7 +192,7 @@ final class Settings {
         b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());
         b.set(PEAKING, counts(peakingColour) ? peaking.value() << 24 | peakingColour.value() : 0);
         b.set(CLOSER, closer > 1 ? closer << 24 | closerX << 12 | closerY : 0);
-        b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-9, Math.min(9, (counts(brighter) ? brighter.value() : 0) + brighterBy)));
+        b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-18, Math.min(18, (counts(brighter) ? brighter.value() : 0) + brighterBy)));
         boolean byHand = counts(kelvin);
         b.set(KELVIN, byHand ? kelvin.value() : 0);
         b.set(CaptureRequest.CONTROL_AWB_MODE, byHand || !counts(white) ? CaptureRequest.CONTROL_AWB_MODE_AUTO : white.value());
