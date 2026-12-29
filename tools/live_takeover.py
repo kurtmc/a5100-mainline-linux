@@ -30,7 +30,7 @@ def png(uyvy, to):
     Image.merge('YCbCr', [Image.frombytes('L', (640, 360), bytes(p)) for p in (y, half(0), half(2))]).convert('RGB').save(to)
 def film():
     """One webcam picture a second of the camera's screen (lower half only), so that a restart during the switch can be seen afterwards."""
-    try: return subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-f', 'v4l2', '-video_size', '1920x1080', '-input_format', 'mjpeg', '-i', '/dev/video0', '-t', '300', '-vf', 'fps=1,crop=iw:ih/2:0:ih/2', OUT + '/screen-%03d.jpg'], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try: return subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-f', 'v4l2', '-video_size', '1920x1080', '-input_format', 'mjpeg', '-i', '/dev/video0', '-t', '300', '-vf', 'fps=1,crop=iw:ih/2:0:ih/2', OUT + '/screen-%03d.jpg'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as e: say('no webcam:', e)
 def start(cam, sh):
     for _ in range(3):  # left over from an earlier recording

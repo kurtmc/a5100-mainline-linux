@@ -41,12 +41,15 @@ mount --bind /data $r/data
 mount -t sysfs -o ro sysfs $r/sys
 cat /etc/android.prop > /run/waydroid.prop; mount --bind /run/waydroid.prop $r/vendor/waydroid.prop
 
-# With the driver of the graphics chip, its files go over those that draw with the processor (tools/android_gpu_files.py). a.gpu=off leaves them away.
+# With the driver of the graphics chip, its files go over those that draw with the processor (tools/android_gpu_files.py). a.gpu=off leaves them away, a.gpu=NAME takes NAME.erofs. Zygote loads the
+# chip's libraries once for all apps. a.pictures=N: Android draws N pictures a second.
 gpu=$(grep -l "^DRIVER=sugilite" /sys/class/drm/renderD*/device/uevent 2> /dev/null | cut -d/ -f5)
-if [ -n "$gpu" ] && [ -f /card/gpu.erofs ] && [ "$(arg gpu)" != off ]; then
-	mkdir -p /run/gpu; mount -o ro /card/gpu.erofs /run/gpu && loopdirect > /dev/null
+files=$(arg gpu); files=/card/${files:-gpu}.erofs
+if [ -n "$gpu" ] && [ -f "$files" ]; then
+	mkdir -p /run/gpu; mount -o ro "$files" /run/gpu && loopdirect > /dev/null
 	(cd /run/gpu && find . -type f) | while read -r n; do mount --bind "/run/gpu/$n" "$r/$n" || say "no place for $n"; done
-	sed 's/^ro.hardware.egl=.*/ro.hardware.egl=mesa/; s/^ro.opengles.version=.*/ro.opengles.version=131072/' /etc/android.prop > /run/waydroid.prop  # the same file, because it is mounted already
+	sed 's/^ro.hardware.egl=.*/ro.hardware.egl=mesa/; s/^ro.opengles.version=.*/ro.opengles.version=131072/; s/^\(ro.zygote.disable_gl_preload\)=.*/\1=false/' /etc/android.prop > /run/waydroid.prop  # the same file, because it is mounted already
+	echo "ro.a5100.pictures=$(arg pictures)" >> /run/waydroid.prop
 	chmod 666 /dev/dri/$gpu; say "drawing with the graphics chip"
 elif [ -n "$gpu" ]; then
 	chmod 600 /dev/dri/$gpu  # gralloc.c would take the chip's memory

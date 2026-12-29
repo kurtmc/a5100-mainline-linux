@@ -24,6 +24,7 @@
 static struct {
 	hwc2_device_t device;	/* first */
 	int64_t period;			/* ns between two pictures that Android draws */
+	unsigned int every;		/* or each how many pictures of the screen. 0: the screen does not say when it begins one */
 	int chip;			/* the graphics chip draws the screen */
 	pthread_mutex_t lock;
 	int card, swap;			/* swap: the driver wants blue first, Android draws red first */
@@ -408,6 +409,18 @@ static int32_t release_fences(dev *device, display which, uint32_t *n, handle *l
 }
 static int32_t requests(dev *device, display which, int32_t *display_requests, uint32_t *n, handle *layers, int32_t *layer_requests) { *display_requests = 0; *n = 0; return 0; }
 
+/* Waits for the beginning of a picture of the screen and tells when that was. 0: the display driver does not know */
+static int64_t vblank(void)
+{
+	static unsigned int next;
+	union drm_wait_vblank v = { .request = { .type = _DRM_VBLANK_ABSOLUTE | _DRM_VBLANK_NEXTONMISS, .sequence = next } };
+
+	if (!s.every || ioctl(s.card, DRM_IOCTL_WAIT_VBLANK, &v))
+		return 0;
+	next = v.reply.sequence + s.every;
+	return v.reply.tval_sec * 1000000000ll + v.reply.tval_usec * 1000ll;
+}
+
 static void *vsync_thread(void *unused)
 {
 	int64_t next = now(), t0;
@@ -420,6 +433,11 @@ static void *vsync_thread(void *unused)
 		while (!s.vsync_on || !s.vsync) pthread_cond_wait(&s.vsync_wake, &s.lock);
 		call = s.vsync;
 		pthread_mutex_unlock(&s.lock);
+		t0 = vblank();
+		if (t0) {
+			call(s.vsync_data, 1, next = t0);
+			continue;
+		}
 		t0 = (now() - next + s.period - 1) / s.period;
 		next += s.period * (t0 > 1 ? t0 : 1);
 		t = (struct timespec){ next / 1000000000, next % 1000000000 };
@@ -583,8 +601,11 @@ static int open_screen(const struct hw_module_t *module, const char *id, struct 
 	__system_property_get("ro.a5100.pictures", rate);	/* a second */
 	s.period = 1000000000 / (atoi(rate) > 0 ? atoi(rate) : 30);
 	s.chip = !compose_open(s.card, mode.crtc_id, connector, full.hdisplay ? &full : NULL, s.width, s.height);
-	if (s.chip && !compose_pixels())
+	if (s.chip && !compose_pixels()) {	/* the screen shows 50 pictures a second */
+		s.every = most(50 * s.period / 1000000000, 1);
+		s.period = s.every * 20000000ll;
 		goto good;
+	}
 	if (ioctl(s.card, DRM_IOCTL_MODE_CREATE_DUMB, &memory))
 		goto failed;
 	picture.handles[0] = map.handle = memory.handle; picture.pitches[0] = memory.pitch; s.stride = memory.pitch / 4;
