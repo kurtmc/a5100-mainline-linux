@@ -18,6 +18,8 @@ This is a hardware port in progress, not a replacement for Sony's software. **It
 | Centre button, playback, wheel, flash button | not yet | they sit behind the power chip |
 | Image sensor (Sony IMX210) | live view and full-size photos | 25 pictures a second in colour on the camera's screen after a switch from Sony's software during live view. Photos of 6000x4000 take 0.5 s, and 3 s for the JPEG file while live view goes on. Exposure is automatic, 1/72 s or longer with an electronic shutter. They use register lists from a recording of Sony's software. No focus yet. See `docs/hardware.md` |
 | Memory card | works | 128 GB SDXC card with exFAT, photos saved and read back with the same checksums after a power cycle of the card |
+| Touch panel | works | taps and swipes in Android on the camera |
+| Android 13 (LineageOS 20) | runs, slowly | from files on the memory card, with a camera app that takes full-size photos. No Wi-Fi and no Google apps in it yet. See `docs/android.md` |
 | Battery level, sound, HDMI, sleep | not started | |
 
 Everything here was tried on **one camera with firmware 3.10**. Other models use the same chip (CXD90014, "BIONZ X"), but nothing has been tried on them.
@@ -66,12 +68,13 @@ python3 tools/camsh.py run 'reboot -f'         # back to Sony's software
 | `mainline/loader` | the same from update mode. The screen and sensor have no power there, so use `nloader` |
 | `mainline/reload` | module that replaces one mainline kernel with another |
 | `mainline/neon` | runs programs that need NEON on this processor, which has none |
-| `mainline/android` | LineageOS 20 on this kernel: how it starts, drawing without a GPU, a camera service. In an emulator so far, not on the camera |
+| `mainline/android` | LineageOS 20 on this kernel: how it starts, drawing without a GPU, a camera service and app. See `docs/android.md` |
 | `mainline/initramfs` | the command prompt and small programs that run on the camera |
 | `emulator` | QEMU model of the chip, enough to boot Sony's kernel and rehearse the switch |
 | `tools` | build, USB and tracing tools. Each file says what it does at the top |
 | `app` | an Android app for Sony's own software that uploads new photos to Google Photos. Tested in an emulator only, with no real Google account |
 | `docs/hardware.md` | what is known about the chip and the camera |
+| `docs/android.md` | Android on the camera: what works, how it fits together, how to build it |
 | `docs/how-it-was-found.md` | how each part was worked out, including the wrong turns |
 | `docs/boot-log.txt` | a full boot log from the camera |
 
