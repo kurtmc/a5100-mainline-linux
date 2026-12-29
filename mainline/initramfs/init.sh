@@ -12,6 +12,8 @@ grep -q 'ILCE-5100' /proc/device-tree/model 2>/dev/null && while left=$(cat /tmp
 	echo $((${left:-1} - 1)) > /tmp/left
 	sleep 20
 done &
+# With "g_serial.enable=0" on its command line the kernel leaves the USB cable to usb.sh. The console is there from now on, so the command prompt moves to it.
+[ "$(cat /sys/module/g_serial/parameters/enable 2>/dev/null)" = N ] && /usb.sh start && [ -c /dev/ttyGS0 ] && exec < /dev/ttyGS0 > /dev/ttyGS0 2>&1
 echo "A5100-INIT: mainline userspace is running"
 dmesg -n 1
 stty -echo -onlcr
