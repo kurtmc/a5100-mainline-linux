@@ -7,6 +7,7 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 | Start | 99 s from the start script to the home screen, measured on the camera |
 | Touch, home screen, Settings, Files, Gallery | work |
 | Camera app of this repository | live view and full-size photos, 3 to 4 s until a photo is saved |
+| Photo viewer of this repository ("Playback") | works in the emulator, not on the camera yet. LineageOS's own Gallery draws with OpenGL, which takes very long without a graphics chip |
 | The camera's shutter button in Android | wired up, not tested on the camera |
 | Wi-Fi under this kernel | not yet |
 | Google Play services and Google Photos | not on the camera yet. In the emulator Google Photos opens, signing in fails |

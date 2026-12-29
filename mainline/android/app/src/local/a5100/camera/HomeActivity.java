@@ -19,7 +19,7 @@ import android.view.WindowInsets;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The home screen: every app that can be started, the camera first. No pages, no widgets, no wallpaper. The camera's shutter button opens the camera. */
+/** The home screen: every app that can be started, the camera and its photos first. No pages, no widgets, no wallpaper. The camera's shutter button opens the camera. */
 public class HomeActivity extends Activity {
     private Grid grid;
 
@@ -77,12 +77,15 @@ public class HomeActivity extends Activity {
             if (names.equals(known)) return;
             known = names;
             List<App> list = new ArrayList<>();
+            int cameras = 0; // the camera comes first, then the other parts of this app
             for (ResolveInfo r : found) {
                 App a = new App();
                 a.label = r.loadLabel(p).toString();
                 a.icon = r.loadIcon(p);
                 a.start = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(r.activityInfo.packageName, r.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                list.add(r.activityInfo.packageName.equals(getContext().getPackageName()) ? 0 : list.size(), a);
+                boolean own = r.activityInfo.packageName.equals(getContext().getPackageName()), camera = r.activityInfo.name.equals(CameraActivity.class.getName());
+                list.add(camera ? 0 : own ? cameras : list.size(), a);
+                if (camera) cameras = 1;
             }
             apps = list;
             invalidate();

@@ -380,7 +380,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (e.getAction() != MotionEvent.ACTION_DOWN) return true;
-            if (e.getY() > getHeight() - 90 && lastUri != null) getContext().startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(lastUri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            if (e.getY() > getHeight() - 90 && lastUri != null) getContext().startActivity(new Intent(getContext(), PhotosActivity.class).setData(lastUri));
             else ((CameraActivity) getContext()).take();
             return true;
         }
