@@ -517,6 +517,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         column.invalidate();
         strip.invalidate();
         marks.invalidate();
+        field.invalidate();
         strip.setVisibility(settings.info.value() == Settings.PLAIN ? View.GONE : View.VISIBLE);
         column.setVisibility(settings.info.value() == Settings.PLAIN && !menu.isOpen() ? View.GONE : View.VISIBLE);
         frame();
