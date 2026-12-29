@@ -5,6 +5,8 @@
 
 #define ISO(gain)	((divide(amount((gain) + 8 * STOP) * 25, 64) + 5) / 10 * 10)
 
+#define AUTO_ISO	3200	/* the camera chooses up to this one by itself */
+
 /* Copies the wishes if they are complete. Returns whether they have changed. */
 static int wishes_read(volatile struct live_shared *s, struct live_wish *to, unsigned int *seen)
 {
@@ -43,7 +45,7 @@ static unsigned int aperture_name(int a)
 
 static struct limits limits_of(const volatile struct live_shared *s)
 {
-	return (struct limits){ stops(s->time_least), stops(2 * STEADY), stops(500000), GAIN_STOPS * STOP, aperture_stops(s->widest), aperture_stops(s->narrowest) };
+	return (struct limits){ stops(s->time_least), stops(2 * STEADY), stops(500000), stops(AUTO_ISO) - stops(100), aperture_stops(s->widest), aperture_stops(s->narrowest) };
 }
 
 /* The exposure of a photo, if BRIGHTNESS needs this much light. *off: how much brighter than that it will be. */
@@ -55,7 +57,7 @@ static struct exposure decide(const struct live_wish *w, int need, const volatil
 	if (set.time != FREE)
 		set.time = set.time < l.time_least ? l.time_least : set.time > stops(s->time_most) ? stops(s->time_most) : set.time;
 	if (set.gain != FREE)
-		set.gain = set.gain < 0 ? 0 : set.gain > l.gain_most ? l.gain_most : set.gain;
+		set.gain = set.gain < 0 ? 0 : set.gain > GAIN_MOST ? GAIN_MOST : set.gain;
 	if (l.wide == l.narrow || set.aperture < l.wide)
 		set.aperture = set.aperture == FREE && l.wide != l.narrow ? FREE : l.wide;
 	if (set.aperture > l.narrow)

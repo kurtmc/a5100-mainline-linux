@@ -8,6 +8,7 @@
 #include "glass.h"
 
 #define FOLDER "/dev/a5100"
+#define LIVE_LIGHTER	(4 * STOP)	/* more than that shows nothing but noise */
 
 static volatile struct live_shared *shared;
 static volatile struct glass *glass;
@@ -37,10 +38,22 @@ static void folder_prepare(int shutter)
 	shared->magic = LIVE_MAGIC;
 }
 
+/* Live view in the dark: its light time ends at 20 ms and its gain at 16, the rest is done here. 32 instructions for two points, 8 ms for a picture. */
+static void copy_lighter(unsigned int *picture, int steps)
+{
+	static struct tone tone;
+	static int made;
+
+	if (steps != made)
+		tone_make(&tone, made = steps);
+	tone_words(picture, COLOUR_SIZE / 4, &tone);
+}
+
 static void copier(volatile int *copy)
 {
 	unsigned int *to, ready;
 	const volatile unsigned int *cached = picture_cached(COLOUR, COLOUR_SIZE);
+	int lighter;
 
 	use_cores(7);
 	for (;; usleep(*copy ? 0 : 1000)) {
@@ -52,10 +65,15 @@ static void copier(volatile int *copy)
 		ready = now_us();
 		to = (unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE);
 		copy_lines(to, cached && !picture_fresh(COLOUR, COLOUR_SIZE) ? cached : small_picture, COLOUR_SIZE);
+		if ((lighter = copy[1])) {
+			glass->sharp = sharpness(to, &shared->wish);
+			copy_lighter(to, lighter);
+		}
 		__sync_synchronize();
 		shared->newest = next;
 		*copy = 0;
-		glass->sharp = sharpness(to, &shared->wish);
+		if (!lighter)
+			glass->sharp = sharpness(to, &shared->wish);
 		glass->picture_at = ready;
 		__sync_synchronize();
 		glass->picture = next;
@@ -147,10 +165,15 @@ static void tell(struct live *l)
 {
 	volatile struct live_state *s = &shared->state;
 	struct exposure e = live_decide(l, &l->wish, &l->meter.off);
+	int dark = light_of(e) + l->aperture - l->meter.light, lighter = l->copy[1];
+	unsigned int bars[LIVE_BARS] = { 0 };
 
 	aperture_follow(e, 0);
+	dark = dark < THIRD ? 0 : dark > LIVE_LIGHTER ? LIVE_LIGHTER : dark;
+	if (!dark || abs(dark - lighter) > STOP / 8)	/* the light always changes a little */
+		l->copy[1] = lighter = dark;
 	s->exposure_us = l->meter.sensor.time;
-	s->iso = ISO(l->meter.light - stops(l->meter.sensor.time));
+	s->iso = ISO(l->meter.light - stops(l->meter.sensor.time) + lighter);
 	s->aperture = aperture_name(l->aperture);
 	s->photo_us = amount(e.time);
 	s->photo_iso = ISO(e.gain);
@@ -158,7 +181,9 @@ static void tell(struct live *l)
 	s->off = thirds(l->meter.off);
 	s->settled = l->meter.settled;
 	for (int i = 0; i < LIVE_BARS; i++)
-		s->bars[i] = l->meter.bars[i];
+		bars[tone_with(i * 64 + 32, lighter) / 64] += l->meter.bars[i];
+	for (int i = 0; i < LIVE_BARS; i++)
+		s->bars[i] = bars[i];
 }
 
 int main(int argc, char **argv)

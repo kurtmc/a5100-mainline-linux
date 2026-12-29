@@ -59,7 +59,7 @@ static const int64_t FRAME_NS = 1000000000 / 15, PHOTO_NS = 10000000000;
 static const int STEP = 3, MOST_STEPS = 9;  // exposure compensation: thirds of a stop, up to three stops
 static const struct { int width, height; } SIZES[] = {{640, 360}, {624, 416}, {540, 360}, {480, 320}, {240, 160}};  // all of live view, for our own app, and the photo's shape: without that CameraX cuts every photo and encodes it again
 
-static const int ISO_MOST = 1600;
+static const int ISO_MOST = 25600, ISO_SENSOR = 1600;  // above that the camera program makes the developed picture lighter
 static const float APERTURES[] = {1.4, 1.6, 1.8, 2, 2.2, 2.5, 2.8, 3.2, 3.5, 4, 4.5, 5, 5.6, 6.3, 7.1, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22};
 static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AWB_MODE_INCANDESCENT, 2850}, {ANDROID_CONTROL_AWB_MODE_WARM_FLUORESCENT, 3000}, {ANDROID_CONTROL_AWB_MODE_FLUORESCENT, 4200},
     {ANDROID_CONTROL_AWB_MODE_DAYLIGHT, 5200}, {ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, 6000}, {ANDROID_CONTROL_AWB_MODE_SHADE, 7500}, {ANDROID_CONTROL_AWB_MODE_TWILIGHT, 9900}};
@@ -187,7 +187,7 @@ static CameraMetadata properties(const live_shared& about) {
     p.set<int64_t>(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, {std::max<int64_t>(1000000000, about.time_most * 1000ll)});
     p.set<int64_t>(ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE, {about.time_least * 1000ll, about.time_most * 1000ll});
     p.set<int32_t>(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE, {100, ISO_MOST});
-    p.set<int32_t>(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, {ISO_MOST});
+    p.set<int32_t>(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, {ISO_SENSOR});
     p.set<int32_t>(OWN_ABLE, {int32_t(about.able)});
     p.bytes(ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE, {ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN});
     p.set<int32_t>(ANDROID_SENSOR_AVAILABLE_TEST_PATTERN_MODES, {ANDROID_SENSOR_TEST_PATTERN_MODE_OFF});

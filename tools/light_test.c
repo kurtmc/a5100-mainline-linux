@@ -3,9 +3,40 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "../mainline/initramfs/light.h"
+#include "../mainline/android/camera/decide.h"
 
 static int bad;
 #define CHECK(ok, ...) do { if (!(ok) && bad++ < 20) printf(__VA_ARGS__); } while (0)
+
+/* From the wish to what the sensor and the developed picture get, up to ISO 25600 */
+static void sensitivity(void)
+{
+	static const int isos[] = { 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600, 51200 };
+	static struct live_shared camera = { .widest = 350, .narrowest = 2200, .time_least = 250, .time_most = 30000000 };
+	int off;
+
+	for (unsigned int i = 0; i < sizeof(isos) / sizeof(isos[0]); i++) {
+		struct live_wish w = { .iso = isos[i], .time_us = 10000, .aperture = 350 };
+		int asked = isos[i] > 25600 ? 25600 : isos[i], beyond, sensor, need = 20 * STOP;
+		struct exposure e = decide(&w, need, &camera, &off);
+		double got;
+
+		beyond = gain_beyond(e.gain);
+		sensor = amount(e.gain - beyond + 8 * STOP);
+		got = sensor / 256. * exp2(beyond / (double)STOP) * 100;
+		CHECK(sensor >= 256 && sensor <= 4096 && SENSOR_GAIN(sensor) <= 3840, "ISO %d: gain %d for the sensor\n", asked, sensor);
+		CHECK(asked > 1600 ? beyond > 0 : !beyond, "ISO %d: %d steps for the picture\n", asked, beyond);
+		CHECK(fabs(got / asked - 1) < .015 && abs((int)ISO(e.gain) - asked) <= asked / 60 + 5, "ISO %d became %f and is called %d\n", asked, got, ISO(e.gain));
+		CHECK(off == light_of(e) - need, "ISO %d: %d off\n", asked, off);
+	}
+	for (int need = 0; need < 34 * STOP; need += 7) {
+		struct live_wish w = { 0 };
+		struct exposure e = decide(&w, need, &camera, &off);
+
+		CHECK(e.gain <= stops(AUTO_ISO) - stops(100), "the camera chose ISO %d by itself\n", ISO(e.gain));
+		CHECK(e.time <= stops(20000) || e.gain == stops(AUTO_ISO) - stops(100), "%d us although there is more gain than ISO %d\n", amount(e.time), ISO(e.gain));
+	}
+}
 
 int main(void)
 {
@@ -45,13 +76,14 @@ int main(void)
 		CHECK(a.time >= LIVE_LEAST && a.time <= LIVE_MOST + 40 && a.gain >= 256 && a.gain <= 4096, "live view: %u us, gain %u\n", a.time, a.gain);
 		CHECK(s < 4 * STOP || s > 18 * STOP || fabs(got - s) < 12, "live view: %f instead of %d\n", got, s);
 	}
+	sensitivity();
 	for (int v = 1, last = -1 << 20; v < 256; v++) {
 		int now = brighter_than_wanted(v * v);
 
 		CHECK(now >= last, "the curve falls at %d\n", v);
 		last = now;
 	}
-	CHECK(abs(brighter_than_wanted(140 * 140)) < 3 && abs(brighter_than_wanted(99 * 99) + STOP) < 6, "the curve's middle\n");
+	CHECK(abs(brighter_than_wanted(140 * 140)) < 3 && abs(brighter_than_wanted(99 * 99) + STOP) < 6 && abs(brighter_than_wanted(25 * 25) + 4.4 * STOP) < STOP / 3, "the curve's middle\n");
 	printf("%s: stops within %.2f of %d steps a stop, back within %.4f stops, %d errors\n", bad ? "BAD" : "good", worst, STOP, back, bad);
 	return !!bad;
 }
