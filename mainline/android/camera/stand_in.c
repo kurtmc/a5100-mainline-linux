@@ -100,6 +100,7 @@ int main(int n, char **a)
 			memcpy(&photo, (void *)&l->photo, sizeof(photo));
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
+			printf("photo %u looks: style %u, contrast %d, saturation %d, sharpness %d, effect %u\n", number, photo.style, photo.contrast, photo.saturation, photo.sharpness, photo.effect);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
 			usleep(wait * 1000000 + amount(e.time));
