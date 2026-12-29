@@ -72,9 +72,12 @@ static uint8_t *load(const char *path)
 
 static uint32_t seed = 1;
 static uint32_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; return seed ^= seed << 5; }
+static int strange;	/* also numbers that are infinite or none at all */
 static float number(void)
 {
+	static const float odd[] = { INFINITY, -INFINITY, NAN };
 	static const float some[] = { 0, -0.f, 1, -1, 0.5f, 2, 640, 360, 1.5f, 1.f / 3, 100.25f, -48, 1e-3f, 1e6f };
+	if (strange && rnd() % 16 == 0) return odd[rnd() % 3];
 	return rnd() % 3 ? some[rnd() % 14] : ((int)rnd() >> (rnd() % 24)) / 1024.f;
 }
 static void matrix(float *m, int kind)
@@ -138,11 +141,15 @@ int main(int argc, char **argv)
 	for (int k = 0; k < rounds; k++) {
 		float in[36], x[16], y[16];
 		int ka = rnd() % 6, kb = rnd() % 6;
+		strange = k & 1;
 		matrix(in, ka); matrix(in + 16, kb);
 		F(A, concat_t, CONCAT)(x, in, in + 16); F(B, concat_t, CONCAT)(y, in, in + 16);
 		compare(0, x, y, 16, in, 32);
 		memcpy(x, in, 64); memcpy(y, in, 64);	/* the result in place of one of the matrices */
 		F(A, concat_t, CONCAT)(x, x, in + 16); F(B, concat_t, CONCAT)(y, y, in + 16);
+		compare(0, x, y, 16, in, 32);
+		memcpy(x, in + 16, 64); memcpy(y, in + 16, 64);
+		F(A, concat_t, CONCAT)(x, in, x); F(B, concat_t, CONCAT)(y, in, y);
 		compare(0, x, y, 16, in, 32);
 		memcpy(x, in, 64); memcpy(y, in, 64);
 		F(A, translate_t, TRANSLATE)(x, in[16], in[17], in[18]); F(B, translate_t, TRANSLATE)(y, in[16], in[17], in[18]);
@@ -154,6 +161,9 @@ int main(int argc, char **argv)
 		struct m33 m = { { in[0], in[4], in[12], in[1], in[5], in[13], in[3], in[7], in[15] }, 0x80 }, n = m;	/* 0x80: the kind of matrix is not known yet */
 		int clip = rnd() & 1, u = F(A, map33_t, MAP33)(&m, &p, &r, clip) & 255, v = F(B, map33_t, MAP33)(&n, &q, &r, clip) & 255;
 		if (u != v) q.l = NAN, p.l = 0;
+		compare(3, &p.l, &q.l, 4, in, 20);
+		p = q = r;	/* in place */
+		F(A, map33_t, MAP33)(&m, &p, &p, clip); F(B, map33_t, MAP33)(&n, &q, &q, clip);
 		compare(3, &p.l, &q.l, 4, in, 20);
 	}
 	static const char *names[] = { "setConcat", "preTranslate", "MapRect (4x4)", "mapRect (3x3)" };

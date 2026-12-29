@@ -69,11 +69,8 @@ really_free(struct sug_bo *bo)
 
 /* The kernel clears new memory, so what was used last is kept for a while */
 static void
-keep(struct sug_bo *bo)
+keep(struct sug_screen *screen, struct sug_bo *bo)
 {
-   struct sug_screen *screen = bo->screen;
-
-   simple_mtx_lock(&screen->lock);
    list_addtail(&bo->link, &screen->unused);
    screen->unused_bytes += bo->size;
    while (screen->unused_bytes > KEEP_BYTES) {
@@ -82,7 +79,6 @@ keep(struct sug_bo *bo)
       screen->unused_bytes -= old->size;
       really_free(old);
    }
-   simple_mtx_unlock(&screen->lock);
 }
 
 void
@@ -90,16 +86,18 @@ sug_bo_release(struct sug_bo *bo)
 {
    struct sug_screen *screen = bo->screen;
 
-   if (!p_atomic_read(&bo->shared)) {
-      if (p_atomic_dec_zero(&bo->reference.count))
-         keep(bo);
-      return;
-   }
-   /* sug_bo_import() must not find one that is about to go */
+   for (int count = p_atomic_read(&bo->reference.count), was; count > 1; count = was)
+      if ((was = p_atomic_cmpxchg(&bo->reference.count, count, count - 1)) == count)
+         return;
+   /* The last one: another thread must not share it now, and sug_bo_import() must not find it */
    simple_mtx_lock(&screen->lock);
    if (p_atomic_dec_zero(&bo->reference.count)) {
-      _mesa_hash_table_remove_key(screen->shared, (void *)(uintptr_t)bo->handle);
-      really_free(bo);
+      if (bo->shared) {
+         _mesa_hash_table_remove_key(screen->shared, (void *)(uintptr_t)bo->handle);
+         really_free(bo);
+      } else {
+         keep(screen, bo);
+      }
    }
    simple_mtx_unlock(&screen->lock);
 }

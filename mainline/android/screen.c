@@ -464,12 +464,13 @@ static int32_t set_vsync(dev *device, display which, int32_t on)
 static int32_t callback(dev *device, int32_t what, hwc2_callback_data_t data, hwc2_function_pointer_t call)
 {
 	if (what == HWC2_CALLBACK_VSYNC) {
-		LOCKED;
-		pthread_mutex_lock(&s.calling);
+		pthread_mutex_lock(&s.calling);	/* before s.lock, as in tell(), where the one that is called may call back */
+		pthread_mutex_lock(&s.lock);
 		s.vsync = (HWC2_PFN_VSYNC)call;
 		s.vsync_data = data;
-		pthread_mutex_unlock(&s.calling);
 		pthread_cond_signal(&s.vsync_wake);
+		pthread_mutex_unlock(&s.lock);
+		pthread_mutex_unlock(&s.calling);
 	} else if (what == HWC2_CALLBACK_HOTPLUG && call) {
 		((HWC2_PFN_HOTPLUG)call)(data, 1, HWC2_CONNECTION_CONNECTED);
 	}

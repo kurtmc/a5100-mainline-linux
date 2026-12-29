@@ -356,15 +356,25 @@ static bool in_ram(u32 start, u64 size)
 	return start >= PHYS_OFFSET && start + size <= (u64)PHYS_OFFSET + SZ_1G;
 }
 
+/* The bytes that a plain copy reaches over. gap: gap << 16 | piece, in units of 16 bytes. 0: a gap without a piece */
+static u64 copy_reach(u32 length, u32 gap)
+{
+	u32 piece = (gap & 0xffff) * 16;
+
+	if (!(gap >> 16))
+		return length;
+	return piece ? length + (u64)(length / piece) * (gap >> 16) * 16 : 0;
+}
+
 static bool copy_valid(const struct drm_sugilite_copy *c)
 {
 	u64 from = 4ull * (c->size_from >> 16) * (c->size_from & 0xffff), to = 4ull * (c->size_to >> 16) * (c->size_to & 0xffff);
 
 	if (c->config & SUGILITE_COPY_PLAIN)
-		from = to = c->length;
+		from = copy_reach(c->length, c->gap_from), to = copy_reach(c->length, c->gap_to);
 	else if ((c->size_from | c->size_to) & 15)
 		return false;	/* scrambles the picture, and a width of 8 also the copies after it */
-	return !((c->from | c->to) & 7) && in_ram(c->from, from) && in_ram(c->to, to);
+	return from && to && !((c->from | c->to) & 7) && in_ram(c->from, from) && in_ram(c->to, to);
 }
 
 static bool submit_valid(const struct drm_sugilite_submit *a)
@@ -590,7 +600,7 @@ static bool pool_take(struct sugilite *s, struct sugilite_bo *bo, size_t size, b
 
 	mutex_lock(&s->pool_lock);
 	if (p->vaddr)
-		ret = drm_mm_insert_node(&p->mm, &bo->place, size);
+		ret = drm_mm_insert_node_generic(&p->mm, &bo->place, size, PAGE_SIZE, 0, DRM_MM_INSERT_BEST);	/* a program maps whole pages */
 	if (ret)
 		s->outside++;
 	mutex_unlock(&s->pool_lock);

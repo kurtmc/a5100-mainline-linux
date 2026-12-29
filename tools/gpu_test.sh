@@ -8,7 +8,7 @@ cat > "$o/root/init" <<'I'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin; export PATH=/bin
 mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys
-sh /gpu/start.sh && gputest hang
+sh /gpu/start.sh && gputest hang; gputest refuses
 cat /sys/bus/platform/devices/*.gpu/power/runtime_status; sleep 1; cat /sys/bus/platform/devices/*.gpu/power/runtime_status
 grep -i cma /proc/meminfo; (gputest fill & gputest fill & gputest fill; wait) | grep good; grep -i cmafree /proc/meminfo
 gpurun /job/in /out; echo "gpurun ended with $?"; [ "$(tail -c 8192 /out | md5sum | cut -c1-32)" = "$(cat /job/expect)" ] && echo "GOOD jobs from the laptop" || echo "BAD  jobs from the laptop"

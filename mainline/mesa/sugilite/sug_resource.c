@@ -386,8 +386,10 @@ unmap(struct pipe_context *pctx, struct pipe_transfer *p)
    struct sug_resource *res = sug_resource(p->resource);
 
    if (t->lines) {
-      if (p->usage & PIPE_MAP_WRITE) {
-         uint8_t *m = sug_bo_map(res->bo);
+      /* The tiles may have been given back since map() */
+      bool there = !(p->usage & PIPE_MAP_WRITE) || res->bo || (sug_resource_tiles(ctx, res) && get_ready(ctx, res, PIPE_MAP_WRITE));
+      uint8_t *m = there && p->usage & PIPE_MAP_WRITE ? sug_bo_map(res->bo) : NULL;
+      if (m) {
          for (int z = 0; z < p->box.depth; z++)
             tile(m + res->level[p->level].offset + (p->box.z + z) * res->level[p->level].layer, res->level[p->level].stride, t->lines + z * p->layer_stride, p->stride, &p->box, util_format_get_blocksize(res->base.format), true);
          sug_resource_drawn(res);

@@ -239,6 +239,29 @@ static void hang(void)
 	check("and the next jobs work", 0, 0x1000, filled);
 }
 
+/* Copies that would reach out of memory. NOT ON THE CAMERA: a driver that lets them through writes to whatever is there. */
+static void refused(const char *what, unsigned int to, unsigned int length, unsigned int gap_from, unsigned int gap_to, int wanted)
+{
+	struct drm_sugilite_submit job = { .kind = SUGILITE_COPY, .copy = { .from = memory.address, .to = to, .config = SUGILITE_COPY_PLAIN, .length = length, .gap_from = gap_from, .gap_to = gap_to } };
+	int got = !!ioctl(fd, DRM_IOCTL_SUGILITE_SUBMIT, &job);
+
+	printf("%s %s: %s\n", got == wanted ? "GOOD" : "BAD ", what, got ? "refused" : "accepted");
+	got == wanted ? good++ : bad++;
+}
+
+static void refuses(void)
+{
+	unsigned int to = memory.address + 0x100000;
+
+	refused("copy", to, 0x10000, 0, 0, 0);
+	refused("copy with small gaps", to, 0x1000, 16 << 16 | 16, 16 << 16 | 16, 0);
+	refused("copy to a place outside", 0x10000000, 0x10000, 0, 0, 1);
+	refused("copy that a gap leads outside", to, 0x10000, 0, 0xffff << 16 | 1, 1);
+	refused("copy from outside by a gap", to, 0x10000, 0xffff << 16 | 1, 0, 1);
+	refused("copy with a gap but no piece", to, 0x10000, 0, 1 << 16, 1);
+	sleep(1);
+}
+
 int main(int argc, char **argv)
 {
 	char name[] = "/dev/dri/renderD128";
@@ -255,6 +278,10 @@ int main(int argc, char **argv)
 	fills();
 	if (argc > 1 && argv[1][0] == 'f')	/* gputest fill: only the first step. gputest hang: all, and a job that hangs */
 		goto end;
+	if (argc > 1 && argv[1][0] == 'r') {
+		refuses();
+		goto end;
+	}
 	copies(64, 32);
 	copies(640, 368);
 	window();
