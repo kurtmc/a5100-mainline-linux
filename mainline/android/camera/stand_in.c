@@ -111,6 +111,8 @@ int main(int n, char **a)
 			wishes_read(l, &wish, &heard);
 			if (wish.closer != old.closer || wish.closer && (wish.closer_x != old.closer_x || wish.closer_y != old.closer_y))
 				printf("closer %u at %u %u\n", wish.closer, wish.closer_x, wish.closer_y);
+			if (wish.hold != old.hold)
+				printf("controls: hold %u\n", wish.hold);
 		}
 		if (l->wanted == seen)
 			continue;
