@@ -15,3 +15,5 @@ On a PC: `apply.sh`, then build Mesa with `-Dgallium-drivers=sugilite,softpipe -
 `SUG_DEBUG=code,nir,draws,sync` prints more.
 
 Missing: points and lines, cube maps, derivatives, `gl_FrontFacing`, stencil per side, blend minimum and maximum, depth range and offset.
+
+Tried on a camera on 29 Dec 2026 (`tools/gpu/replay.py`): clearing, clipping, cutting out and triangles come out right. Textures, blending, depth and stencil were only run on the chip as a program so far.

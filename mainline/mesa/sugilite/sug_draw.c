@@ -349,8 +349,7 @@ vertex_streams(struct sug_context *ctx, const struct sug_linked *linked, int fir
    struct stream s[SUG_IO + 1];
    unsigned streams = 0, inputs = MAX2(linked->vs->inputs, 1), number = 0, same = 0;
    uint32_t to[2] = { 0 }, type[2] = { 0 }, size = 0, offset[4] = { 0 }, many[2] = { 0 }, start[2] = { 0 }, stride[4] = { 0 };
-   uint8_t *fixed = NULL;
-   uint32_t fixed_at = 0;
+   uint8_t fixed[SUG_IO * 16] = { 0 };
 
    for (unsigned i = 0; i < inputs; i++) {
       static const struct pipe_vertex_element nothing = { .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT };
@@ -381,17 +380,19 @@ vertex_streams(struct sug_context *ctx, const struct sug_linked *linked, int fir
          continue;
       }
       /* one value for all vertices */
-      if (!fixed && !(fixed = sug_stream(ctx, 16 * inputs, 16, &fixed_at))) return false;
-      if (!same) s[SUG_IO] = (struct stream){ .address = fixed_at };
+      if (!same) s[SUG_IO] = (struct stream){ 0 };
       if (r) memcpy(fixed + same, sug_bo_map(r->bo) + vb->buffer_offset + x->src_offset, bytes);
-      else memset(fixed + same, 0, 16);
       s[SUG_IO].element[s[SUG_IO].count] = i;
       s[SUG_IO].offset[s[SUG_IO].count++] = same;
       same += align(bytes, 4);
       s[SUG_IO].stride = same;
    }
    if (same) {
-      if (streams == SUG_IO) return false;
+      /* The chip has a bit for this, but with it a vertex in the middle got something else. So every vertex gets a copy. */
+      uint8_t *copy = sug_stream(ctx, (max - min + 1) * same, 16, &s[SUG_IO].address);
+      if (streams == SUG_IO || !copy) return false;
+      for (unsigned v = min; v <= max; v++) memcpy(copy + (v - min) * same, fixed, same);
+      s[SUG_IO].address -= min * same;
       s[streams++] = s[SUG_IO];
    }
 
@@ -412,7 +413,7 @@ vertex_streams(struct sug_context *ctx, const struct sug_linked *linked, int fir
    for (int k = 0; k < 2; k++) sug_reg(l, 0x206 + k, type[k]);
    sug_reg(l, 0x208, size);
    for (int k = 0; k < 4; k++) sug_reg(l, 0x209 + k, offset[k]);
-   sug_reg(l, 0x20d, (streams - 1) | (same ? 1u << (15 + streams) : 0));
+   sug_reg(l, 0x20d, streams - 1);
    for (int k = 0; k < 2; k++) sug_reg(l, 0x20e + k, many[k]);
    for (int k = 0; k < 2; k++) sug_reg(l, 0x210 + k, start[k]);
    for (int k = 0; k < 4; k++) sug_reg(l, 0x212 + k, stride[k]);

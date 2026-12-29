@@ -8,8 +8,11 @@ How each part is known:
 - **simulated**: `tools/gpu/isa.py` runs the recorded programs, and the results agree with the formulas of the OpenGL ES 1.1 specification (`check_combine.py`: 24 pixel programs, `check_light.py`: 8 lighting cases).
 - **drawn**: `mainline/mesa/chip` is the chip as a program. It runs whole recorded lists, and `tools/gpu/check_play.py` compares its pictures with the formulas (22 frames).
 - **read**: from the code of the libraries, and it fits the recorded values.
+- **on the chip**: tried on a camera on 29 Dec 2026 with `mainline/drivers/sugilite`, `tools/gpu/explore.py` and `tools/gpu/replay.py`.
 
-**Nothing in this file has been tried on the chip.**
+On the chip so far: fills, copies between lines and tiles, a recorded triangle and a recorded frame, own pixel and vertex programs, constants, the register space below with 2 to 8 outputs and 4 to 13 groups, and triangles of the Mesa driver (`mainline/mesa`). Those agree with the chip as a program except for one to four points of 6144, all on edges.
+
+A list with a wrong setting can stop the processors too, and the camera restarts after about a minute. Seen with vertex type 15 and with 0x40d = 0xa0 (no groups in the upper half).
 
 ## Lists
 
@@ -50,7 +53,7 @@ For 6 and 7, bits 4 to 11 are the number of entries of two more values that foll
 | 0x202 | number of vertices; bit 28: numbers of 16 bits. Starts the draw |
 | 0x203 | address of the vertex numbers, 0 without |
 | 0x204, 0x205 | for each vertex element, 4 bits: the register it goes to |
-| 0x206, 0x207 | for each element, 4 bits: 0 byte, 1 unsigned byte, 2 short, 3 floating point, 7 unsigned short; add 8 to scale integers to 1 (15 is a guess) |
+| 0x206, 0x207 | for each element, 4 bits: 0 byte, 1 unsigned byte, 2 short, 3 floating point, 7 unsigned short; add 8 to scale bytes and shorts to 1, 11 unsigned short scaled to 1. 15 stops the chip and with it the whole camera |
 | 0x208 | for each element, 2 bits: components - 1 |
 | 0x209-0x20c | for each element, 8 bits: its place in the stream's vertex |
 | 0x20d | streams - 1. Bit 15 + streams when the last stream holds one value for all vertices |
@@ -84,12 +87,17 @@ Pictures are stored in tiles of 8x8 points in Z order. A point of RGBA8 is the w
 Vertex and pixel programs share one set of instructions, the program memory, 256 constants and an operand table of 128 entries. `tools/gpu/isa.py` describes the bits. It is not the instruction set of the PICA200.
 
 - `r` registers are for calculations. `v` registers hold the inputs at the start and the outputs at the end, and can be used in between.
-- Vertex program: v0 is the position. Its last write to an output has bit 31 of the high word set. The outputs become the pixel program's v registers of the same number.
+- Vertex program (on the chip): at the start v0 holds in x where the outputs of this vertex are and in y where its inputs are. The first instruction copies it to a0 (`00000000_00c40040`). Input n is operand A with file 2, number n and 2 in bits 24-27 of the low word, which means relative to a0.y. Output n is the result with file 8, number n, 1 in bits 24-27 (relative to a0.x) and bit 31 of the high word. One instruction cannot do both, so inputs go to outputs through an r register. Without a0 the program works on registers of other vertices, and the picture depends on what was drawn before.
+- Output 0 is the position. The outputs become the pixel program's v registers of the same number. Components that a vertex array does not have are 0, 0, 0, 1.
+- For constants, bits 24-27 mean: bit 0 relative, bits 1 and 2 the component of a0, or of a1 with bit 3.
+- Operation 11 makes a whole number for an address register. It cannot be used as a floating point number afterwards (on the chip: rounding with it gave values close to 0).
 - Pixel program: v0 is the place on the screen and also the depth that gets written. The colour goes to v1.
 - `sum` adds the components of one operand. With `mul` it makes a dot product.
 - `tex` writes a v register, and the first instruction that reads it has bit 29 set. The r registers survive that wait. The unit's number is in bits 18-20 of the low word and 14-16 of the high word.
 - `cmp` sets four flags. `select` picks between two operands by them. `skipif` and `jumpif` test them.
 - `rcp`, `rsq`, `exp` and `log` (base 2) use the first component. Recorded programs leave three empty instructions before they use the result.
 - Operands can be negated, reordered, and replaced by 0, 1/2 or 1 for xyz or for w.
+
+The bit that gives all vertices the same value (0x20d) worked in recorded frames, but in a list of our own the second of three vertices got something else. The Mesa driver writes the value for each vertex instead.
 
 Open: whether "less than" and "at least" are strict, comparison 0 and the ones never seen, all other operations, how many r registers there are, and which operands may be used together.

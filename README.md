@@ -63,7 +63,7 @@ python3 tools/camsh.py run 'reboot -f'         # back to Sony's software
 
 | Path | Contents |
 |---|---|
-| `mainline/drivers`, `mainline/dts`, `mainline/mach` | the kernel port: screen, graphics chip (not tried on a camera yet), USB, pins, analogue buttons, clocks, device tree. `mainline/apply.sh` adds them to a kernel tree |
+| `mainline/drivers`, `mainline/dts`, `mainline/mach` | the kernel port: screen, graphics chip, USB, pins, analogue buttons, clocks, device tree. `mainline/apply.sh` adds them to a kernel tree |
 | `mainline/nloader` | module that replaces Sony's running kernel after a normal start |
 | `mainline/loader` | the same from update mode. The screen and sensor have no power there, so use `nloader` |
 | `mainline/reload` | module that replaces one mainline kernel with another |

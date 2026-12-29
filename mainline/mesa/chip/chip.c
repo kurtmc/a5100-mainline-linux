@@ -94,15 +94,20 @@ int chip_copy(struct chip *c, uint32_t from, uint32_t to, uint32_t size_to, uint
 	uint32_t w_to = size_to & 0xffff, h_to = size_to >> 16, w_from = size_from & 0xffff, h_from = size_from >> 16, f = BITS(config, 8, 10), t = BITS(config, 12, 14); uint8_t *a, *b;
 	c->errors = 0;
 	if (config & 1 << 3) {
-		if (gap_from || gap_to) bad(c, "plain copy with gaps");
-		a = memory(c, from, length, "a copy"); b = memory(c, to, length, "a copy"); if (a && b) memmove(b, a, length);
+		/* pieces and the gaps after them, in units of 16 bytes: gap << 16 | piece */
+		uint32_t pa = (gap_from & 0xffff) * 16, ga = (gap_from >> 16) * 16, pb = (gap_to & 0xffff) * 16, gb = (gap_to >> 16) * 16;
+		if ((ga && !pa) || (gb && !pb)) { bad(c, "plain copy with gaps %08x and %08x", gap_from, gap_to); return c->errors; }
+		a = memory(c, from, length + (ga ? length / pa * ga : 0), "a copy"); b = memory(c, to, length + (gb ? length / pb * gb : 0), "a copy");
+		if (!a || !b) return c->errors;
+		if (!ga && !gb) memmove(b, a, length);
+		else for (uint32_t i = 0; i < length; i++) b[gb ? i + i / pb * gb : i] = a[ga ? i + i / pa * ga : i];
 		return c->errors;
 	}
 	if (config & ~0x7703u) bad(c, "copy with config %08x", config);
 	if (f > 4 || t > 4 || w_to > w_from || h_to > h_from || w_to % 8 || h_to % 8 || w_from % 8 || !w_to || !h_to) { bad(c, "copy of %ux%u format %u to %ux%u format %u", w_from, h_from, f, w_to, h_to, t); return c->errors; }
 	a = memory(c, from, w_from * h_to * size_of[f], "a copy"); b = memory(c, to, w_to * h_to * size_of[t], "a copy");
 	if (a && b) F(y, h_to) F(x, w_to) {
-		uint32_t line = config & 1 ? h_to - 1 - y : (uint32_t)y, s = config & 2 ? line * w_from + x : tiled(x, line, w_from), d = config & 2 ? tiled(x, y, w_to) : y * w_to + x, v = 0;
+		uint32_t line = config & 1 ? h_to - 1 - y : (uint32_t)y, s = config & 2 ? line * w_to + x : tiled(x, line, w_from), d = config & 2 ? tiled(x, y, w_to) : y * w_to + x, v = 0;
 		memcpy(&v, a + s * size_of[f], size_of[f]); v = from_rgba(to_rgba(v, f), t); memcpy(b + d * size_of[t], &v, size_of[t]);
 	}
 	return c->errors;
@@ -113,6 +118,8 @@ int chip_copy(struct chip *c, uint32_t from, uint32_t to, uint32_t size_to, uint
 struct run {
 	struct chip *c;
 	struct vec r[TEMPS], v[16], a[2];
+	uint8_t whole[2];	/* components of a registers that hold a whole number, good for addresses only */
+	struct vec in[16], out[16];	/* vertex programs reach these relative to a0 only, which they get from v0 */
 	bool flag[4], pixel, killed;
 	int ready[TEMPS];	/* when a slow result may be used */
 	uint32_t loading;	/* v registers that wait for a texture */
@@ -122,6 +129,19 @@ struct run {
 
 static struct vec texture(struct chip *c, unsigned unit, const float *at, const float *size);
 
+enum { OUT = 1000, IN = 2000 };	/* what v0.x and v0.y point to when a vertex program starts */
+
+/*
+ * What a number in an instruction is relative to. Constants: bit 0 is on, bits 1 and 2 are the component of a0, or of a1 with bit 3.
+ * Inputs of vertex programs were only seen with 2 (a0.y), outputs with 1 (a0.x).
+ */
+static int base(struct run *q, uint32_t field, uint32_t known, int at)
+{
+	float f = (known ? field == known : field & 1) ? q->a[field >> 3].x[field >> 1 & 3] : NAN;
+	if (!isfinite(f)) { bad(q->c, "%x: relative to %x, which is unknown or not set", at, field); return 0; }
+	return f;
+}
+
 /* care: the components that matter. The others may be anything. */
 static struct vec operand(struct run *q, uint32_t file, uint32_t number, uint32_t selector, uint32_t built, bool negative, int at, bool sync, uint32_t care)
 {
@@ -129,9 +149,10 @@ static struct vec operand(struct run *q, uint32_t file, uint32_t number, uint32_
 	F(i, 4) if (care >> i & 1) used |= !(built & (i == 3 ? 2 : 1));
 	if (!used) {}
 	else if (file == 0) { if (number >= TEMPS) bad(c, "%x: r%u", at, number); else { s = q->r[number]; if (q->ready[number] > at) bad(c, "%x: r%u is not ready", at, number); } }
-	else if (file == 2) { if (number > 1) bad(c, "%x: a%u", at, number); else s = q->a[number]; }
+	else if (file == 2) { if (number > 1) bad(c, "%x: a%u", at, number); else { s = q->a[number]; F(i, 4) if (care >> i & 1 && !(built & (i == 3 ? 2 : 1)) && q->whole[number] >> (selector >> 2 * i & 3) & 1) bad(c, "%x: the whole number in a%u is used as a floating point number", at, number); } }
 	else if (file == 4) {
-		if (number >= 16 || (q->pixel && number >= q->kept)) bad(c, "%x: v%u of %u", at, number, q->kept); else s = q->v[number];
+		if (number >= IN && number < IN + q->inputs && !q->pixel) s = q->in[number - IN];
+		else if (number >= q->kept) bad(c, "%x: v%u of %u", at, number, q->kept); else s = q->v[number];
 		if (q->loading >> number & 1) { if (!sync) bad(c, "%x: v%u is read without waiting for the texture", at, number); q->loading &= ~(1u << number); }
 	} else if (file == 8) { if (number > 255 || !c->const_written[number]) bad(c, "%x: constant %u was never set", at, number); else s = c->constant[number]; }
 	else bad(c, "%x: file %x", at, file);
@@ -175,6 +196,8 @@ static void go(struct run *q, int runs, uint32_t start)
 		uint32_t fa = BITS(hi, 5, 7) << 1, na = lo >> 28, fb = BITS(lo, 20, 23), nb = BITS(lo, 12, 19), relative = BITS(lo, 24, 27), mask = BITS(t, 26, 29), care = op == 2 ? 15 : op == 4 || op == 5 || op == 7 || op == 8 ? 1 : mask; bool sync = hi >> 29 & 1;
 		bool two = op == 1 || op == 3 || op == 0xf || op == 0x1c || op == 0x1d || op == 0x1e;
 		if (fa == 8) na |= (hi & 15) << 4;
+		if (hi >> 31 && (q->pixel || kind != 8 || !relative)) bad(c, "%x: writes an output in an unknown way", here);
+		if (relative && !(hi >> 31) && fa != 8 && fa != 4) bad(c, "%x: a relative operand of file %x", here, fa);
 		if (two && fa == 8 && (fb & 8)) bad(c, "%x: two constants", here);
 		if (two && fa == 4 && fb == 4) bad(c, "%x: two v registers", here);
 		if (op == 0x20) {
@@ -187,8 +210,8 @@ static void go(struct run *q, int runs, uint32_t start)
 		}
 		F(i, runs) {
 			struct run *p = q + i; struct vec a, b = { { 0 } }, o; struct vec *to; unsigned na_ = na;
-			if (fa == 8 && (relative & 1)) na_ += p->a[relative >> 3].x[relative >> 1 & 3];
-			a = operand(p, fa, na_, BITS(t, 13, 20), BITS(t, 21, 22), t >> 25 & 1, here, sync, care);
+			if (relative && !(hi >> 31)) na_ += base(p, relative, fa == 4 ? 2 : 0, here);
+			{ uint8_t w[2] = { p->whole[0], p->whole[1] }; if (op == 0x1a) p->whole[0] = p->whole[1] = 0; a = operand(p, fa, na_, BITS(t, 13, 20), BITS(t, 21, 22), t >> 25 & 1, here, sync, care); p->whole[0] = w[0]; p->whole[1] = w[1]; }
 			if (two) b = operand(p, fb == 9 ? 8 : fb, fb == 9 ? nb + (int)p->a[1].x[0] : nb, BITS(t, 0, 7), BITS(t, 8, 9), t >> 12 & 1, here, sync, care);
 			switch (op) {
 			case 0x01: F(k, 4) o.x[k] = a.x[k] + b.x[k]; break;
@@ -212,8 +235,13 @@ static void go(struct run *q, int runs, uint32_t start)
 			}
 			if (kind == 0) { if (n >= TEMPS) { bad(c, "%x: writes r%u", here, n); return; } to = &p->r[n]; p->ready[n] = (op == 4 || op == 5 || op == 7 || op == 8) ? at + 3 : 0; }
 			else if (kind == 4) to = &p->a[n & 1];
-			else if (kind == 8) { if (p->pixel && n >= p->kept) { bad(c, "%x: writes v%u of %u", here, n, p->kept); return; } to = &p->v[n]; }
+			else if (hi >> 31) {
+				int o = n + base(p, relative, 1, here) - OUT;
+				if (o < 0 || o >= 16) { bad(c, "%x: writes an output that is none", here); return; }
+				to = &p->out[o];
+			} else if (kind == 8) { if (n >= p->kept) { bad(c, "%x: writes v%u of %u", here, n, p->kept); return; } to = &p->v[n]; }
 			else { bad(c, "%x: writes file %u", here, kind); return; }
+			if (kind == 4) p->whole[n & 1] = (p->whole[n & 1] & ~mask) | (op == 0x11 || op == 0x1a ? mask : 0);
 			F(k, 4) if (mask >> k & 1) to->x[k] = o.x[k];
 		}
 	}
@@ -392,7 +420,7 @@ static float number(const uint8_t *p, uint32_t type, int k)
 	case 0: return (int8_t)p[k]; case 8: return fmaxf(-1, (int8_t)p[k] / 127.f);
 	case 1: return p[k]; case 9: return p[k] / 255.f;
 	case 2: memcpy(&s, p + 2 * k, 2); return s; case 10: memcpy(&s, p + 2 * k, 2); return fmaxf(-1, s / 32767.f);
-	case 7: memcpy(&s, p + 2 * k, 2); return (uint16_t)s; case 15: memcpy(&s, p + 2 * k, 2); return (uint16_t)s / 65535.f;
+	case 7: memcpy(&s, p + 2 * k, 2); return (uint16_t)s; case 11: memcpy(&s, p + 2 * k, 2); return (uint16_t)s / 65535.f;
 	default: memcpy(&f, p + 4 * k, 4); return f;
 	}
 }
@@ -429,22 +457,24 @@ static void draw(struct chip *c)
 	if (elements != inputs) bad(c, "%u elements for %u inputs", elements, inputs);
 	v = calloc(count + 1, sizeof *v);
 	F(i, count) {
-		uint32_t n = index ? wide ? ((const uint16_t *)index)[i] : index[i] : (uint32_t)i; struct run q; memset(&q, 0, sizeof q); q.c = c; q.kept = 16;
+		uint32_t n = index ? wide ? ((const uint16_t *)index)[i] : index[i] : (uint32_t)i; struct run q; memset(&q, 0, sizeof q); q.c = c; q.kept = vkept; q.inputs = inputs;
 		F(k, TEMPS) F(j, 4) q.r[k].x[j] = NAN;
-		F(k, 16) F(j, 4) q.v[k].x[j] = NAN;
+		F(k, 2) F(j, 4) q.a[k].x[j] = NAN;
+		F(k, 16) F(j, 4) q.v[k].x[j] = q.in[k].x[j] = q.out[k].x[j] = NAN;
+		q.v[0].x[0] = OUT; q.v[0].x[1] = IN;
 		F(s, streams) {
 			uint32_t first = BITS(r[0x210 + s / 8], s % 8 * 4, s % 8 * 4 + 3), many = BITS(r[0x20e + s / 8], s % 8 * 4, s % 8 * 4 + 3) + 1, stride = BITS(r[0x212 + s / 4], s % 4 * 8, s % 4 * 8 + 7) + 1; bool same = r[0x20d] >> 16 && s == (int)streams - 1;
 			if (r[0x20d] >> 16 && r[0x20d] >> 16 != 1u << (streams - 1)) bad(c, "register 20d is %08x", r[0x20d]);
 			F(e, many) {
-				uint32_t k = first + e, to = BITS(r[0x204 + k / 8], k % 8 * 4, k % 8 * 4 + 3), type = BITS(r[0x206 + k / 8], k % 8 * 4, k % 8 * 4 + 3), comps = BITS(r[0x208], 2 * k, 2 * k + 1) + 1, offset = BITS(r[0x209 + k / 4], k % 4 * 8, k % 4 * 8 + 7), size = ((type & 7) == 3 ? 4 : (type & 7) == 2 || (type & 7) == 7 ? 2 : 1) * comps; const uint8_t *p;
-				if (type > 3 && type != 7 && type != 15 && (type < 8 || type > 10)) bad(c, "vertex type %u", type);
+				uint32_t k = first + e, to = BITS(r[0x204 + k / 8], k % 8 * 4, k % 8 * 4 + 3), type = BITS(r[0x206 + k / 8], k % 8 * 4, k % 8 * 4 + 3), comps = BITS(r[0x208], 2 * k, 2 * k + 1) + 1, offset = BITS(r[0x209 + k / 4], k % 4 * 8, k % 4 * 8 + 7), size = (type == 3 ? 4 : type == 2 || type == 7 || type >= 10 ? 2 : 1) * comps; const uint8_t *p;
+				if (type > 3 && type != 7 && (type < 8 || type > 11)) bad(c, "vertex type %u", type);
 				if (offset + size > stride) bad(c, "element %u at %u, %u bytes, in %u", k, offset, size, stride);
 				if (!(p = memory(c, r[0x216 + s] + (same ? 0 : n) * stride + offset, size, "a vertex"))) { free(v); return; }
-				F(j, 4) q.v[to].x[j] = j < (int)comps ? number(p, type, j) : j == 3;
+				F(j, 4) q.in[to].x[j] = j < (int)comps ? number(p, type, j) : j == 3;
 			}
 		}
-		go(&q, 1, r[0x442]); F(k, 16) v[i].v[k] = q.v[k];
-		F(j, 4) if (!isfinite(q.v[0].x[j])) { bad(c, "vertex %d is no place", i); free(v); return; }
+		go(&q, 1, r[0x442]); F(k, 16) v[i].v[k] = q.out[k];
+		F(j, 4) if (!isfinite(q.out[0].x[j])) { bad(c, "vertex %d is no place", i); free(v); return; }
 		if (c->errors) { free(v); return; }
 	}
 	for (uint32_t i = 2; i < count && !c->errors; i += r[0x404] == 0x20 ? 3 : 1) {

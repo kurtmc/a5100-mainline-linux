@@ -63,7 +63,7 @@ sug_vertex_type(enum pipe_format format, unsigned *type, unsigned *components)
    case PIPE_FORMAT_R##prefix##G##prefix##B##prefix##A##prefix##_##suffix: *type = number; *components = 4; return true;
    switch (format) {
    TYPE(8, SSCALED, 0) TYPE(8, USCALED, 1) TYPE(16, SSCALED, 2) TYPE(32, FLOAT, 3) TYPE(16, USCALED, 7)
-   TYPE(8, SNORM, 8) TYPE(8, UNORM, 9) TYPE(16, SNORM, 10) TYPE(16, UNORM, 15)
+   TYPE(8, SNORM, 8) TYPE(8, UNORM, 9) TYPE(16, SNORM, 10) TYPE(16, UNORM, 11)
    default: return false;
    }
 }

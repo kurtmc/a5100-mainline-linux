@@ -114,8 +114,9 @@ static unsigned int tiled(unsigned int i)
 	return pixel(x, flip ? height - 1 - y : y);
 }
 static unsigned int lined(unsigned int i) { return pixel(rest(i, width), divide(i, width)); }
-static unsigned int to_565(unsigned int p) { return (p & 0xf8) << 8 | (p >> 5 & 0x7e0) | (p >> 19 & 0x1f); }
-static unsigned int to_4444(unsigned int p) { return (p & 0xf0) << 8 | (p >> 4 & 0xf00) | (p >> 16 & 0xf0) | p >> 28; }
+/* Red is the highest byte for this */
+static unsigned int to_565(unsigned int p) { return (p >> 16 & 0xf800) | (p >> 13 & 0x7e0) | (p >> 11 & 0x1f); }
+static unsigned int to_4444(unsigned int p) { return (p >> 16 & 0xf000) | (p >> 12 & 0xf00) | (p >> 8 & 0xf0) | (p >> 4 & 0xf); }
 static unsigned int lined_565(unsigned int i) { return to_565(lined(2 * i)) | to_565(lined(2 * i + 1)) << 16; }
 static unsigned int lined_4444(unsigned int i) { return to_4444(lined(2 * i)) | to_4444(lined(2 * i + 1)) << 16; }
 
@@ -162,8 +163,15 @@ static void copies(unsigned int w, unsigned int h)
 	flip = 0;
 }
 
-/* A part of a wider picture: which of the two sizes is which? */
-static unsigned int part(unsigned int i) { return tiled((i >> 6 & 3) * 64 + (i >> 8) * 64 * (width / 8) + (i & 63)); }
+/* A smaller size for the result does not cut a part out of a wider picture: the lines of the source are as long as those of the result */
+static unsigned int part(unsigned int i)
+{
+	unsigned int x = (i >> 6 & 3) * 8, y = (i >> 8) * 8;
+
+	for (int b = 0; b < 3; b++)
+		x += (i >> 2 * b & 1) << b, y += (i >> (2 * b + 1) & 1) << b;
+	return lined(y * 32 + x);
+}
 static void window(void)
 {
 	width = 64; height = 32; flip = 0;
@@ -171,7 +179,7 @@ static void window(void)
 		at[LINES / 4 + i] = lined(i);
 	fill(TILES, 0x100000, 0, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15), "clear");
 	copy(LINES, TILES, 32 << 16 | 32, 32 << 16 | 64, SUGILITE_COPY_TO_TILES | 4, "window");
-	check("left half of a picture to tiles", TILES, 32 * 32, part);
+	check("lines to tiles with a smaller size for the result", TILES, 32 * 32, part);
 	show("window", TILES); show("tile 4", TILES + 4 * 256);
 }
 

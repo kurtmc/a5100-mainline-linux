@@ -61,13 +61,16 @@ Read from Sony's programs, not yet tried by us on a camera (29 Dec 2026).
 
 ## Graphics chip
 
-SUGILITE by Digital Media Professionals (DMP), an OpenGL ES 2.0 chip. Its registers have the layout of DMP's PICA200, the chip of the Nintendo 3DS, which [3dbrew](https://www.3dbrew.org/wiki/GPU/External_Registers) describes. Everything here is read from Sony's kernel module and libraries. **None of it has been tried on a camera yet.** The driver is `mainline/drivers/sugilite`, and `tools/gpu_test.sh` tests it in an emulated machine in which a program plays the chip.
+SUGILITE by Digital Media Professionals (DMP), an OpenGL ES 2.0 chip. Its registers have the layout of DMP's PICA200, the chip of the Nintendo 3DS, which [3dbrew](https://www.3dbrew.org/wiki/GPU/External_Registers) describes. All of this comes from Sony's kernel module and libraries, and fills, copies and draws were tried on a camera on 29 Dec 2026. The driver is `mainline/drivers/sugilite`, and `tools/gpu_test.sh` tests it in an emulated machine in which a program plays the chip.
 
 - Registers: 0xf1000000 to 0xf1003fff. Interrupt 76 (44 in the device tree). Memory: physical addresses, with nothing that checks them.
 - On: the lowest 4 bits of 0xf28040c4, 0xf28041a8, 0xf28050b8 and 0xf280518c become 6, then 0x15 to 0xf3400080, and after 1 µs 0x10 to 0xf3400280. Off: 0x15 to 0xf3400084, 0x10 to 0xf3400284, and the four get 7. The start-up values of the chip's own registers are in `core_setup()` of the driver.
 - 0x0034 says which part has finished: bit 26 fill, bit 30 copy, bit 31 draw. Writing 0 to 0x001c, 0x0c18 or 0x1000 takes the bit away.
 - Fill: start and end divided by 8 to 0x0010 and 0x0014, the value to 0x0018, and 0x0f100001 to 0x001c for 2 bytes a pixel, 0x0f100101 for 3, 0x0f100201 for 4. The upper byte says which bytes are written.
 - Copy: addresses divided by 4 to 0x0c00 and 0x0c04, two sizes (height << 16 | width) to 0x0c08 and 0x0c0c, the kind to 0x0c10, then 1 to 0x0c18. Kind: bit 0 upside down, bit 1 lines to tiles instead of tiles to lines, bit 3 plain copy with the length in 0x0c20, bits 8 to 10 and 12 to 14 the formats (0 RGBA8, 1 RGB8, 2 RGB565, 3 RGB5A1, 4 RGBA4). A tile has 8x8 pixels in Z order.
+- Measured on the camera: 4 MB copied in 3.6 ms, 8 MB filled in 3.2 ms, a picture of 640x368 to tiles in 0.87 ms, and from tiles to lines with 4 bits a colour in 0.67 ms.
+- For formats with 2 bytes a pixel, a copy takes red from the highest byte of the word. With two different sizes, the lines of the source are as long as those of the result.
+- A job with wrong settings can stop the processors as well. The camera's own watchdog then restarts it after about a minute.
 - Draw: the address of a list to 0x1804, the number of its entries to 0x1800. An entry is a word with register << 16 | 0xf000 and a word with the value. Register n is also at 0x1000 + 4n. A list ends with 0x12345678 for register 0x010. Floating point numbers are ordinary 32-bit ones, unlike those of the PICA200, and there is a second program for the pixels. `docs/graphics-chip.md` describes the lists and the instruction set.
 
 ## Power chip ("Darwin")

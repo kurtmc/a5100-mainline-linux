@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test the driver of the graphics chip in an emulated machine, where tools/fake_gpu.c plays the chip: gpu_test.sh. Needs the kernel from tools/build_android_kernel.sh virt. Takes half a minute.
+# Test the driver of the graphics chip in an emulated machine, where tools/fake_gpu.c and tools/fake_gpu_host.c play the chip: gpu_test.sh. Needs the kernel from tools/build_android_kernel.sh virt. Takes half a minute.
 set -euo pipefail
 p=$(cd "$(dirname "$0")/.." && pwd); t=$p/vendor/hosttools/root; o=$p/build/gpu/test; ndk=${NDK:-$HOME/Android/Sdk/ndk/28.2.13676358}/toolchains/llvm/prebuilt/linux-x86_64/bin
 rm -rf "$o"; mkdir -p "$o/root/"{bin,dev,proc,sys}; "$p/tools/build_helpers.sh"
@@ -18,6 +18,7 @@ rmmod sugilite && echo "driver removed"; insmod /sugilite.ko && gputest fill | t
 dmesg | grep -iE "sugilite|cma|bug|warn|oops" ; echo TEST END; poweroff -f
 I
 chmod +x "$o/root/init"; (cd "$o/root" && find . | cpio -o -H newc -R 0:0 2>/dev/null) > "$o/root.cpio"
+cc -O2 -w "$p"/tools/fake_gpu_host.c "$p"/mainline/mesa/chip/chip.c -o "$p/build/gpu/fake_gpu_host" -lm
 q() { LD_LIBRARY_PATH=$t/usr/lib "$t/usr/bin/qemu-system-arm" -L "$t/usr/share/qemu" -cpu cortex-a15,neon=off,vfp-d32=off -smp 4 -m 1024 -display none "$@"; }
 q -M virt,highmem=off,dumpdtb="$o/virt.dtb" 2>/dev/null; dtc -q -I dtb -O dts "$o/virt.dtb" > "$o/virt.dts"
 cat >> "$o/virt.dts" <<'D'
@@ -36,6 +37,7 @@ cat >> "$o/virt.dts" <<'D'
 };
 D
 dtc -q -I dts -O dtb "$o/virt.dts" -o "$o/test.dtb"
-q -M virt,highmem=off -accel tcg,thread=multi -no-reboot -serial "file:$o/log" -dtb "$o/test.dtb" -kernel "$p/build/k-virt/arch/arm/boot/zImage" -initrd "$o/root.cpio" -append "console=ttyAMA0 loglevel=5" & pid=$!
+truncate -s 1G "$o/ram"; "$p/build/gpu/fake_gpu_host" "$o/ram" 0x40000000 0x7ff00000 > "$o/chip.log" 2>&1 & host=$!
+q -M virt,highmem=off,memory-backend=ram -object "memory-backend-file,id=ram,size=1G,mem-path=$o/ram,share=on" -accel tcg,thread=multi -no-reboot -serial "file:$o/log" -dtb "$o/test.dtb" -kernel "$p/build/k-virt/arch/arm/boot/zImage" -initrd "$o/root.cpio" -append "console=ttyAMA0 loglevel=5" & pid=$!
 for i in $(seq 100); do sleep 1; grep -q "TEST END" "$o/log" 2>/dev/null && break; kill -0 $pid 2>/dev/null || break; done
-sleep 1; kill $pid 2>/dev/null || true; tr -d '\r' < "$o/log"
+sleep 1; kill $pid $host 2>/dev/null || true; rm -f "$o/ram"; cat "$o/chip.log"; tr -d '\r' < "$o/log"

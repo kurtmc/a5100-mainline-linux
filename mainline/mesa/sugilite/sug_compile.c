@@ -12,7 +12,7 @@
 #include "compiler/nir/nir_builder.h"
 #include "util/ralloc.h"
 
-enum op { ADD = 0x01, SUM = 0x02, MUL = 0x03, RCP = 0x04, RSQ = 0x05, EXP = 0x07, LOG = 0x08, MOV = 0x0c, SELECT = 0x0f, FLOOR = 0x11, MAX = 0x1c, MIN = 0x1d, CMP = 0x1e, TEX = 0x20, KILL = 0x2a,
+enum op { ADD = 0x01, SUM = 0x02, MUL = 0x03, RCP = 0x04, RSQ = 0x05, EXP = 0x07, LOG = 0x08, MOV = 0x0c, SELECT = 0x0f, ROUND = 0x11, MAX = 0x1c, MIN = 0x1d, CMP = 0x1e, TEX = 0x20, KILL = 0x2a,
           FETCH = 0x100 /* a constant whose number is calculated */ };
 enum { LT = 1, GE = 3, EQ = 4 };
 enum file { TEMP = 0, ADDRESS = 2, INOUT = 4, CONSTANT = 8 };
@@ -360,7 +360,13 @@ do_alu(struct compiler *c, const nir_alu_instr *alu)
    case nir_op_frsq: r = scalar(c, RSQ, all(a.p[0])); break;
    case nir_op_fexp2: r = scalar(c, EXP, all(a.p[0])); break;
    case nir_op_flog2: r = scalar(c, LOG, all(a.p[0])); break;
-   case nir_op_ffloor: r = calculate(c, FLOOR, a, zero, mask); break;
+   case nir_op_ffloor: {
+      /* The chip's own rounding makes whole numbers for addresses only. A large number leaves no room for the fraction. */
+      struct operand large = all(number(12582912)), t = calculate(c, ADD, a, large, mask);
+      t = calculate(c, ADD, t, all(number(-12582912)), mask);
+      r = choose(c, LT, a, t, calculate(c, ADD, t, all(number(-1)), mask), t, mask);
+      break;
+   }
    case nir_op_slt: r = compare(c, LT, false, a, b, mask); break;
    case nir_op_sge: r = compare(c, GE, false, a, b, mask); break;
    case nir_op_seq: r = compare(c, EQ, false, a, b, mask); break;
@@ -566,7 +572,7 @@ join(struct compiler *c)
       if (!ok || !made || at > n)
          continue;
       const struct value *d = VAL(c, mov->to);
-      if (d->output) for (int m = at + 1; m < COUNT(c) && ok; m++) {
+      if (d->output && c->pixel) for (int m = at + 1; m < COUNT(c) && ok; m++) {
          /* the register may still hold an input */
          struct ins *i = INS(c, m);
          if (c->inputs[d->reg] >= 0 && m != n && reads(i, c->inputs[d->reg])) ok = false;
@@ -662,6 +668,13 @@ give_registers(struct compiler *c)
 
 /* --- Words --- */
 
+/*
+ * A vertex program finds in v0 where its outputs (x) and its inputs (y) are and has to put that into a0. An operand A is relative to a0.x
+ * with 1 in bits 24 to 27, to a0.y with 2, to a1.x with 9. With bit 31 of the high word this is about the result instead.
+ */
+#define OUTPUT_LO (1u << 24)
+#define OUTPUT_HI (1u << 31)
+
 struct writer {
    struct compiler *c;
    int ready[3][SUG_IO + 1];    /* r, a, v: the first instruction that may read it */
@@ -695,7 +708,7 @@ table_entry(struct writer *w, uint32_t value, uint32_t care)
    return p->entries++;
 }
 
-struct coded { enum file file; unsigned number; uint32_t sel, sel_care; unsigned known, known_care; bool neg, neg_care, wait; };
+struct coded { enum file file; unsigned number; uint32_t sel, sel_care; unsigned known, known_care; bool neg, neg_care, wait; uint8_t relative; };
 
 static struct coded
 code_operand(struct writer *w, const struct operand *o, unsigned care)
@@ -718,6 +731,7 @@ code_operand(struct writer *w, const struct operand *o, unsigned care)
       }
       d.sel = (d.sel & ~(3 << 2 * i)) | k << 2 * i;
    }
+   if (d.file == INOUT && !w->c->pixel) d.relative = 2;
    if (d.file == INOUT) d.wait = w->loading >> d.number & 1;
    return d;
 }
@@ -741,7 +755,7 @@ instruction(struct writer *w, enum op op, enum file file, unsigned to, unsigned 
    }
    value = (uint32_t)mask << 26 | a->sel << 13 | a->known << 21 | (uint32_t)a->neg << 25 | (b ? b->sel | b->known << 8 | (uint32_t)b->neg << 12 : 0xe4);
    care |= a->sel_care << 13 | a->known_care << 21 | (uint32_t)a->neg_care << 25 | (b ? b->sel_care | b->known_care << 8 | (uint32_t)b->neg_care << 12 : 0);
-   lo |= table_entry(w, value, care) | (a->number & 15) << 28 | (b ? b->number << 12 | b->file << 20 : 0);
+   lo |= table_entry(w, value, care) | (uint32_t)a->relative << 24 | (a->number & 15) << 28 | (b ? b->number << 12 | b->file << 20 : 0);
    hi |= (uint32_t)op << 20 | kind << 16 | to << 8 | (a->file >> 1) << 5 | (a->file == CONSTANT ? a->number >> 4 : 0) | (uint32_t)wait << 29;
    word(w, lo, hi);
    if (op != CMP && op != TEX) w->ready[index[file]][to] = MAX2(w->ready[index[file]][to], (int)w->c->p->length - 1 + (file == INOUT ? MAX2(slow, 2) : slow));
@@ -749,14 +763,20 @@ instruction(struct writer *w, enum op op, enum file file, unsigned to, unsigned 
 
 static bool from_register(const struct coded *o, enum file file) { return o->file == file && o->known != o->known_care; }
 
-/* Both operands. When r registers ran out they can both be v registers, and one goes through the last r register. */
+/* Both operands. They cannot both be v registers, and an input of a vertex program can only be the first one. Then one goes through the last r register. */
 static bool
-code_pair(struct writer *w, const struct operand *s, unsigned mask, struct coded *a, struct coded *b)
+code_pair(struct writer *w, const struct operand *s, unsigned mask, struct coded *a, struct coded *b, bool swap)
 {
    *a = code_operand(w, &s[0], mask);
    *b = code_operand(w, &s[1], mask);
-   if (!from_register(a, INOUT) || !from_register(b, INOUT))
+   if (!from_register(b, INOUT) || (w->c->pixel && !from_register(a, INOUT)))
       return true;
+   if (swap && !from_register(a, INOUT)) {
+      struct coded t = *a;
+      *a = *b;
+      *b = t;
+      return true;
+   }
    if (!w->c->scratch) {
       w->conflict = true;
       return false;
@@ -768,14 +788,28 @@ code_pair(struct writer *w, const struct operand *s, unsigned mask, struct coded
 }
 
 static void
+copy_out(struct writer *w, unsigned to, unsigned mask)
+{
+   struct coded a = { .file = TEMP, .number = TEMPS - 1, .sel = 0xe4 };
+   EACH(k, mask) { a.sel_care |= 3 << 2 * k; a.known_care |= k == 3 ? 2 : 1; }
+   a.neg_care = true;
+   instruction(w, MOV, INOUT, to, 8, mask, &a, NULL, OUTPUT_LO, OUTPUT_HI);
+}
+
+static void
 write_code(struct compiler *c, struct writer *w)
 {
+   if (!c->pixel) {
+      struct coded a = { .file = INOUT, .sel = 0xe4, .sel_care = 0xff, .known_care = 3, .neg_care = true };
+      instruction(w, MOV, ADDRESS, 0, 4, 15, &a, NULL, 0, 0);
+      word(w, 0, 0);
+   }
    for (int n = 0; n < COUNT(c); n++) {
       struct ins i = *INS(c, n);
       const struct value *to = i.to >= 0 ? VAL(c, i.to) : NULL;
       enum file file = to && to->inout ? INOUT : TEMP;
       unsigned reg = to ? to->reg : 0, mask = 0, kind = file == INOUT ? 8 : 0;
-      uint32_t last = to && to->output && !c->pixel ? 1u << 31 : 0;
+      bool output = to && to->output && !c->pixel, through = false;
 
       /* An instruction works on the component where the result goes */
       if (to && !broadcasts(i.op) && i.op != TEX) {
@@ -792,33 +826,38 @@ write_code(struct compiler *c, struct writer *w)
          mask = i.mask;
       }
 
+      /* A vertex program cannot go from an input or a calculated constant to an output at once */
+      if (output) {
+         unsigned care = broadcasts(i.op) ? 15 : mask;
+         through = i.op == FETCH || uses_inout(c, &i.s[0], care) || (operands(i.op) & 2 && uses_inout(c, &i.s[1], care));
+         if (through && !c->scratch) { w->conflict = true; return; }
+      }
+      if (through) { file = TEMP; reg = TEMPS - 1; kind = 0; }
+      const uint32_t out_lo = output && !through ? OUTPUT_LO : 0, out_hi = output && !through ? OUTPUT_HI : 0;
+
       if (i.op == SELECT || i.op == KILL) {
          struct coded a, b;
-         if (!code_pair(w, &i.s[2], mask, &a, &b))
+         if (!code_pair(w, &i.s[2], mask, &a, &b, false))
             return;
          instruction(w, CMP, TEMP, 0, i.kind, mask, &a, &b, 0, 0xff00);
          if (i.op == KILL) { word(w, 2, 0x02a7f000); word(w, 0, 0x5000); word(w, 0, 0xd000); continue; }
       }
-      if (i.op == FETCH || i.op == FLOOR) {
-         struct coded a = code_operand(w, &i.s[0], i.op == FETCH ? 15 : mask), b;
-         unsigned r = i.op == FETCH;
-         instruction(w, FLOOR, ADDRESS, r, 4, i.op == FETCH ? 1 : mask, &a, NULL, 0, 0);
-         w->ready[1][r] = c->p->length + 1;
-         if (i.op == FLOOR) {
-            b = (struct coded){ .file = ADDRESS, .number = r, .sel = 0xe4, .sel_care = a.sel_care, .known_care = a.known_care, .neg_care = true };
-            instruction(w, MOV, file, reg, kind, mask, &b, NULL, 0, last);
-         } else {
-            while ((int)c->p->length < w->ready[1][1]) word(w, 0, 0);
-            b = code_operand(w, &i.s[1], mask);
-            instruction(w, MOV, file, reg, kind, mask, &b, NULL, 9 << 24, last);
-         }
+      if (i.op == FETCH) {
+         struct coded a = code_operand(w, &i.s[0], 15), b;
+         instruction(w, ROUND, ADDRESS, 1, 4, 1, &a, NULL, 0, 0);
+         w->ready[1][1] = c->p->length + 1;
+         while ((int)c->p->length < w->ready[1][1]) word(w, 0, 0);
+         b = code_operand(w, &i.s[1], mask);
+         b.relative = 9;
+         instruction(w, MOV, file, reg, kind, mask, &b, NULL, 0, 0);
+         if (through) copy_out(w, to->reg, mask);
          continue;
       }
 
       struct coded a, b;
       if (!(operands(i.op) & 2))
          a = code_operand(w, &i.s[0], broadcasts(i.op) || i.op == TEX ? 15 : mask);
-      else if (!code_pair(w, &i.s[0], mask, &a, &b))
+      else if (!code_pair(w, &i.s[0], mask, &a, &b, i.op != SELECT))
          return;
       if (i.op == TEX) {
          instruction(w, TEX, INOUT, reg, 0, 15, &a, NULL, i.unit << 18, i.unit << 14);
@@ -826,7 +865,8 @@ write_code(struct compiler *c, struct writer *w)
          w->ready[2][reg] = c->p->length;
          continue;
       }
-      instruction(w, i.op, file, reg, kind, mask, &a, operands(i.op) & 2 ? &b : NULL, 0, last);
+      instruction(w, i.op, file, reg, kind, mask, &a, operands(i.op) & 2 ? &b : NULL, out_lo, out_hi);
+      if (through) copy_out(w, to->reg, mask);
    }
 }
 
@@ -835,7 +875,7 @@ write_code(struct compiler *c, struct writer *w)
 static void
 print(struct compiler *c)
 {
-   static const char *names[0x101] = { [ADD] = "add", [SUM] = "sum", [MUL] = "mul", [RCP] = "rcp", [RSQ] = "rsq", [EXP] = "exp", [LOG] = "log", [MOV] = "mov", [SELECT] = "select", [FLOOR] = "floor", [MAX] = "max", [MIN] = "min", [TEX] = "tex", [KILL] = "kill", [FETCH] = "fetch" };
+   static const char *names[0x101] = { [ADD] = "add", [SUM] = "sum", [MUL] = "mul", [RCP] = "rcp", [RSQ] = "rsq", [EXP] = "exp", [LOG] = "log", [MOV] = "mov", [SELECT] = "select", [MAX] = "max", [MIN] = "min", [TEX] = "tex", [KILL] = "kill", [FETCH] = "fetch" };
    for (int n = 0; n < COUNT(c); n++) {
       struct ins *i = INS(c, n);
       fprintf(stderr, "%3d %-6s", n, names[i->op]);
@@ -914,7 +954,7 @@ compile(nir_shader *nir, struct sug_program *p, bool pixel, bool swap)
          bool ok = left >> o & 1;
          if (ok && c.out[o][0].kind == NOTHING && c.out[o][1].kind == NOTHING && c.out[o][2].kind == NOTHING && c.out[o][3].kind == NOTHING) { left &= ~(1 << o); continue; }
          for (int q = 0; q < SUG_IO && ok; q++)
-            if (q != o && left >> q & 1) for (int k = 0; k < 4; k++) if (c.out[q][k].kind == VALUE && c.inputs[o] >= 0 && c.out[q][k].n == c.inputs[o]) ok = false;
+            if (q != o && left >> q & 1) for (int k = 0; k < 4; k++) if (c.out[q][k].kind == VALUE && pixel && c.inputs[o] >= 0 && c.out[q][k].n == c.inputs[o]) ok = false;
          if (ok) take = o;
       }
       if (!left)
@@ -934,7 +974,7 @@ compile(nir_shader *nir, struct sug_program *p, bool pixel, bool swap)
       /* its own register: read and written at once, or copied first */
       struct operand t = o;
       numbers_to_constant(&c, &t, mask);
-      if (!fits(&t, mask)) { bool own = false; EACH(k, mask) own |= o.p[k].kind == VALUE && o.p[k].n == c.inputs[take]; if (own) o = own_register(&c, &o, mask); }
+      if (!fits(&t, mask)) { bool own = false; EACH(k, mask) own |= pixel && o.p[k].kind == VALUE && o.p[k].n == c.inputs[take]; if (own) o = own_register(&c, &o, mask); }
       gather(&c, v, &o, mask);
       left &= ~(1 << take);
    }
