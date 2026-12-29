@@ -133,6 +133,23 @@ static void two_textures(void)
 	GLuint p; texture(16, 8, GL_RGBA, GL_UNSIGNED_BYTE, 4, GL_LINEAR, GL_REPEAT); glActiveTexture(GL_TEXTURE1); texture(8, 8, GL_ALPHA, GL_UNSIGNED_BYTE, 1, GL_NEAREST, GL_REPEAT); glActiveTexture(GL_TEXTURE0);
 	p = program(PLAIN, "varying vec4 v; uniform sampler2D s, q; void main() { gl_FragColor = texture2D(s, v.xy) * texture2D(q, v.yx).a; }"); glUniform1i(glGetUniformLocation(p, "s"), 0); glUniform1i(glGetUniformLocation(p, "q"), 1); quad();
 }
+/* Small pictures as a program has for its symbols: each new, or all in the same texture, or the old one deleted. Every one has its own colour and shape. */
+static void symbols(void)
+{
+	static uint8_t p[32 * 32 * 4]; GLuint t = 0; program("attribute vec4 p; attribute vec4 a; varying vec2 v; void main() { gl_Position = p; v = a.xy + .008; }", "varying vec2 v; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, v); }");
+	for (int n = 0; n < 24; n++) {
+		float x = -1 + n % 6 / 3.f, y = -1 + n / 6 / 2.f, at[] = { x, y, x + 1 / 3.f, y, x, y + .5f, x + 1 / 3.f, y + .5f };
+		for (int i = 0; i < 32 * 32; i++) { int dx = i % 32 - 16, dy = i / 32 - 16, in = n % 3 == 0 ? dx * dx + dy * dy < 200 : n % 3 == 1 ? abs(dx) < 11 && abs(dy) < 11 : abs(dy) < 16 + dx; p[4 * i] = in ? 255 - n * 5 : 0; p[4 * i + 1] = in ? n * 10 : 40; p[4 * i + 2] = i / 32 * 8; p[4 * i + 3] = 255; }
+		if (n < 8 || n >= 16) {
+			if (n >= 16) glDeleteTextures(1, &t);
+			glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, p);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		}
+		else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, p);
+		attribute(0, 2, at); attribute(1, 2, corners); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		if (n % 5 == 4) glFlush();
+	}
+}
 /* A question of one's own: OWN='c = texture2D(q, v.yx);' es2test FOLDER own. v is the place, s and q are the two textures, u is .25 .5 .75 1. */
 static void own(void)
 {
@@ -187,7 +204,7 @@ static const struct { const char *name; void (*draw)(void); } scenes[] = {
 	SCENE(clear), SCENE(clear_part), SCENE(clear_mask), SCENE(triangle), SCENE(view), SCENE(view_outside), SCENE(scissor), SCENE(cull), SCENE(cull_front), SCENE(same_value), SCENE(perspective), SCENE(clipped), SCENE(vertex_types), SCENE(odd_types), SCENE(far_apart),
 	SCENE(indexed), SCENE(indexed_8), SCENE(indexed_32), SCENE(indexed_buffer), SCENE(fan), SCENE(blend), SCENE(blend_other), SCENE(masked), SCENE(depths), SCENE(stencils), SCENE(nearest), SCENE(smooth), SCENE(mirror), SCENE(odd_size), SCENE(format_rgb), SCENE(format_565), SCENE(format_4444),
 	SCENE(format_5551), SCENE(format_a), SCENE(format_l), SCENE(format_la), SCENE(smaller), SCENE(part_of_texture), SCENE(two_textures), SCENE(place_from_texture), SCENE(projected), SCENE(to_texture), SCENE(copied), SCENE(arithmetic), SCENE(divided), SCENE(powers), SCENE(stepped), SCENE(waves),
-	SCENE(signs), SCENE(chosen), SCENE(compared), SCENE(repeated), SCENE(lengths), SCENE(mixes), SCENE(thrown_away), SCENE(on_screen), SCENE(many_values), SCENE(array), SCENE(matrix), SCENE(many_varyings), SCENE(swapped), SCENE(many_draws), SCENE(own),
+	SCENE(signs), SCENE(chosen), SCENE(compared), SCENE(repeated), SCENE(lengths), SCENE(mixes), SCENE(thrown_away), SCENE(on_screen), SCENE(many_values), SCENE(array), SCENE(matrix), SCENE(many_varyings), SCENE(swapped), SCENE(many_draws), SCENE(symbols), SCENE(own),
 };
 
 int main(int argc, char **argv)

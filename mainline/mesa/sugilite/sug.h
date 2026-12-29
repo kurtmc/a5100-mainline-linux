@@ -42,7 +42,10 @@ struct sug_bo {
 
 struct sug_bo *sug_bo_new(struct sug_screen *screen, uint32_t size, bool busy);
 struct sug_bo *sug_bo_import(struct sug_screen *screen, int fd);
-void sug_bo_free(struct sug_bo *bo);
+void sug_bo_share(struct sug_bo *bo);
+void sug_bo_empty(struct sug_screen *screen);
+void sug_bo_release(struct sug_bo *bo);
+void sug_bo_used_by(struct sug_bo *bo, struct pipe_fence_handle *fence);
 uint8_t *sug_bo_map(struct sug_bo *bo);
 bool sug_bo_wait(struct sug_bo *bo, uint64_t timeout_ns);
 void sug_fence_reference(struct pipe_screen *screen, struct pipe_fence_handle **to, struct pipe_fence_handle *from);
@@ -51,9 +54,11 @@ static inline void
 sug_bo_reference(struct sug_bo **to, struct sug_bo *from)
 {
    struct sug_bo *old = *to;
-   if (pipe_reference(old ? &old->reference : NULL, from ? &from->reference : NULL))
-      sug_bo_free(old);
+   if (from)
+      p_atomic_inc(&from->reference.count);
    *to = from;
+   if (old)
+      sug_bo_release(old);
 }
 
 /* --- Screen --- */
@@ -61,7 +66,8 @@ sug_bo_reference(struct sug_bo **to, struct sug_bo *from)
 struct sug_screen {
    struct pipe_screen base;
    int fd;
-   simple_mtx_t lock;
+   simple_mtx_t lock, fence_lock;
+   struct hash_table *shared;   /* handle to sug_bo, for those that other programs or other parts of this one know */
    struct list_head unused;     /* oldest first */
    uint32_t unused_bytes;
    struct slab_parent_pool transfers;

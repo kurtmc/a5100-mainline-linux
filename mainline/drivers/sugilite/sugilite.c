@@ -332,17 +332,34 @@ static const struct drm_sched_backend_ops sched_ops = {
 	.free_job = sched_free,
 };
 
+/* The chip has no memory protection: a wrong address would go to whatever hardware is there. Addresses inside of lists are not checked. */
+static bool in_ram(u32 start, u64 size)
+{
+	return start >= PHYS_OFFSET && start + size <= (u64)PHYS_OFFSET + SZ_1G;
+}
+
+static bool copy_valid(const struct drm_sugilite_copy *c)
+{
+	u64 from = 4ull * (c->size_from >> 16) * (c->size_from & 0xffff), to = 4ull * (c->size_to >> 16) * (c->size_to & 0xffff);
+
+	if (c->config & SUGILITE_COPY_PLAIN)
+		from = to = c->length;
+	else if ((c->size_from | c->size_to) & 15)
+		return false;	/* scrambles the picture, and a width of 8 also the copies after it */
+	return !((c->from | c->to) & 7) && in_ram(c->from, from) && in_ram(c->to, to);
+}
+
 static bool submit_valid(const struct drm_sugilite_submit *a)
 {
 	if (a->flags & ~(SUGILITE_FENCE_IN | SUGILITE_FENCE_OUT) || a->pad)
 		return false;
 	switch (a->kind) {
 	case SUGILITE_FILL:
-		return a->fill.start < a->fill.end && !((a->fill.start | a->fill.end) & 7) && !(a->fill.control & ~FILL_ALLOWED);
+		return a->fill.start < a->fill.end && in_ram(a->fill.start, a->fill.end - a->fill.start) && !((a->fill.start | a->fill.end) & 7) && !(a->fill.control & ~FILL_ALLOWED);
 	case SUGILITE_COPY:
-		return !((a->copy.from | a->copy.to) & 7);
+		return copy_valid(&a->copy);
 	case SUGILITE_DRAW:
-		return a->draw.count && !(a->draw.address & 15);
+		return a->draw.count && !(a->draw.address & 15) && in_ram(a->draw.address, 8ull * a->draw.count);
 	}
 	return false;
 }
@@ -544,6 +561,8 @@ static struct drm_gem_dma_object *bo_create(struct drm_device *drm, size_t size,
 			bo->vaddr = dma_alloc_wc(drm->dev, size, &bo->dma_addr, GFP_KERNEL | __GFP_NOWARN);
 		if (!bo->vaddr)
 			ret = -ENOMEM;
+		else if (cached)	/* the zeros are still in the cache, and would get into the memory after the chip's results */
+			dma_sync_single_for_device(drm->dev, bo->dma_addr, size, DMA_TO_DEVICE);
 	}
 	if (ret) {
 		drm_gem_object_put(obj);

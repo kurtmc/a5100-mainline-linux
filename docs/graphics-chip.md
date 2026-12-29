@@ -83,6 +83,10 @@ Register space (read, fits the recorded values). With `in`, `out` and `v` for th
 
 Pictures are stored in tiles of 8x8 points in Z order. A point of RGBA8 is the word 0xAABBGGRR.
 
+The copy engine converts between tiles and lines only right if the width is a multiple of 16 (heights: 8). With other multiples of 8 the picture is scrambled. A picture of 8 points also spoils the copies after it, until the chip has had a rest. `tools/gpu/copies.py` shows it. The kernel driver refuses such sizes, and the Mesa driver and `gralloc.c` give shared pictures lines of a multiple of 16 points.
+
+The chip has no memory protection. The kernel driver only lets fills, copies and lists start and end in RAM, but it does not read the addresses inside of a list.
+
 ## Instructions
 
 Vertex and pixel programs share one set of instructions, the program memory, 256 constants and an operand table of 128 entries. `tools/gpu/isa.py` describes the bits. It is not the instruction set of the PICA200.

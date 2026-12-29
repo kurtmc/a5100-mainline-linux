@@ -47,14 +47,28 @@ def records(path, block=1 << 20):
     yield struct.pack('<I', 0); yield '%d %08x%08x' % (total, s1, s2)
 
 
+def alone(method):
+    """Only one program at a time may talk on the line. Held for one command."""
+    def call(self, *a, **k):
+        if not self.holds:
+            try: fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError: fcntl.flock(self.fd, fcntl.LOCK_EX)
+            termios.tcflush(self.fd, termios.TCIFLUSH); self.buffer = b''
+        self.holds += 1
+        try: return method(self, *a, **k)
+        finally:
+            self.holds -= 1
+            if not self.holds: fcntl.flock(self.fd, fcntl.LOCK_UN)
+    return call
+
+
 class Camera:
+    holds = 0
+
     def __init__(self, port=None):
         if port is None:
             port = (ports() or sys.exit('the camera is not running the mainline kernel'))[0]
         self.fd, self.buffer, self.count = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), b'', 0
-        try: fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print('waiting for another program that talks to the camera', file=sys.stderr, flush=True); fcntl.flock(self.fd, fcntl.LOCK_EX)
         tty.setraw(self.fd, termios.TCSANOW)
         for _ in range(10):  # drop old output, then wait for our own answer
             termios.tcflush(self.fd, termios.TCIFLUSH)
@@ -73,6 +87,7 @@ class Camera:
                 except BlockingIOError:  # the port has just appeared and is not ready yet
                     time.sleep(0.1)
 
+    @alone
     def run(self, command, seconds=30):
         """Returns (exit status or None on timeout, output bytes)."""
         self.count += 1
@@ -88,6 +103,7 @@ class Camera:
                 return int(status), head.partition(begin)[2]
         return None, self.buffer
 
+    @alone
     def push(self, data, remote):
         self.run('rm -f ' + remote)
         for i in range(0, len(data), 49152):
@@ -114,6 +130,7 @@ class Camera:
         os.close(fd); say('%d MB in %.0f s, %s' % (sent >> 20, time.time() - start, took.strip().replace('\n', ', ')))
         return took.split('\n')[0] == expected
 
+    @alone
     def pull(self, remote):
         text = self.run('md5sum %s; base64 %s' % (remote, remote), 120)[1]
         head, _, body = text.partition(b'\n')

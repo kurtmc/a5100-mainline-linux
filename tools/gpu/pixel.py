@@ -43,15 +43,13 @@ class Frame:
         room = gpu.Room(start=self.base); room.data = bytearray(self.memory)
         word = lambda x: x if isinstance(x, int) else struct.unpack('<I', struct.pack('<f', x))[0]
         for n, code in enumerate(programs):
-            size = self.width * self.height * 4; place = room.space(size, 256); room.fill(self.base + place, self.base + place + size, 0x7f7f7f7f)
+            size = self.width * self.height * 4; place = room.space(size, 256); room.fill(place, place + size, 0x7f7f7f7f)
             w = [(r, registers.get(r, v) if r not in (0x111, 0x112) else (self.base + place) >> 4) for r, v in self.writes if r != 0x202]
             w += [(0x458, self.first)] + [(0x459, x) for pair in code for x in pair]
             for k, v in table.items(): w += [(0x460, k), (0x461, v)]
             for k, v in constants.items(): w += [(0x450, k)] + [(0x451 + i, word(x)) for i, x in enumerate(v)]
             w += [x for x in self.writes if x[0] == 0x202]
             room.draw(w); room.keep(place, size)
-        for i, (moved, kind, words) in enumerate(room.jobs):
-            if kind == gpu.FILL: room.jobs[i] = (0, kind, words)
         return room
 
 

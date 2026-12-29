@@ -90,7 +90,7 @@ sug_submit(struct sug_context *ctx, struct drm_sugilite_submit *job, struct sug_
    sug_flush(ctx);
    if (!(fence = send(ctx, job)))
       return false;
-   for (unsigned i = 0; i < count; i++) sug_fence_reference(&ctx->screen->base, &bos[i]->fence, fence);
+   for (unsigned i = 0; i < count; i++) sug_bo_used_by(bos[i], fence);
    sug_fence_reference(&ctx->screen->base, &fence, NULL);
    return true;
 }
@@ -119,7 +119,7 @@ sug_flush(struct sug_context *ctx)
    set_foreach(b->bos, e) {
       struct sug_bo *bo = (struct sug_bo *)e->key;
       if (fence)
-         sug_fence_reference(&ctx->screen->base, &bo->fence, fence);
+         sug_bo_used_by(bo, fence);
       sug_bo_reference(&bo, NULL);
    }
    _mesa_set_clear(b->bos, NULL);

@@ -92,7 +92,7 @@ static int map(struct buffer *b)
 
 static int allocate(alloc_device_t *device, int width, int height, int format, int usage, buffer_handle_t *handle, int *stride)
 {
-	int each = bytes(format), on_chip = for_chip(format), row = is_yuv(format) ? EVEN(width, 32) : on_chip ? EVEN(width, 8) : width, e;	/* the chip works in squares of 8x8 pixels */
+	int each = bytes(format), on_chip = for_chip(format), row = is_yuv(format) ? EVEN(width, 32) : on_chip ? EVEN(width, 16) : width, e;	/* the chip works in squares of 8x8 pixels, and copies them in pairs */
 	int64_t size = (int64_t)row * (on_chip ? EVEN(height, 8) : height) * each;
 	struct buffer *b;
 

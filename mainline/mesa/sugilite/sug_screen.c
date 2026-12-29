@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "drm-uapi/drm_fourcc.h"
+#include "util/hash_table.h"
 #include "util/libsync.h"
 #include "util/os_time.h"
 #include "util/ralloc.h"
@@ -135,11 +136,9 @@ destroy(struct pipe_screen *pscreen)
 {
    struct sug_screen *screen = sug_screen(pscreen);
 
-   list_for_each_entry_safe(struct sug_bo, bo, &screen->unused, link) {
-      list_del(&bo->link);
-      bo->shared = true;        /* not to be kept */
-      sug_bo_free(bo);
-   }
+   sug_bo_empty(screen);
+   _mesa_hash_table_destroy(screen->shared, NULL);
+   simple_mtx_destroy(&screen->fence_lock);
    slab_destroy_parent(&screen->transfers);
    simple_mtx_destroy(&screen->lock);
    close(screen->fd);
@@ -209,6 +208,8 @@ sug_screen_create(int fd, const struct pipe_screen_config *config)
    screen->fd = fd;
    simple_mtx_init(&screen->lock, mtx_plain);
    list_inithead(&screen->unused);
+   simple_mtx_init(&screen->fence_lock, mtx_plain);
+   screen->shared = _mesa_hash_table_create(NULL, _mesa_hash_pointer, _mesa_key_pointer_equal);
    slab_create_parent(&screen->transfers, sizeof(struct pipe_transfer) + 64, 16);
 
    for (unsigned i = 0; i <= MESA_SHADER_COMPUTE; i++)

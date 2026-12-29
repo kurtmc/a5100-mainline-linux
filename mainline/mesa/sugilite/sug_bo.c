@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <xf86drm.h>
 
+#include "util/hash_table.h"
 #include "util/libsync.h"
 #include "util/os_mman.h"
 #include "util/os_time.h"
@@ -29,12 +30,31 @@ sug_fence_reference(struct pipe_screen *screen, struct pipe_fence_handle **to, s
 bool
 sug_bo_wait(struct sug_bo *bo, uint64_t timeout_ns)
 {
-   if (!bo->fence)
+   struct sug_screen *screen = bo->screen;
+   struct pipe_fence_handle *fence = NULL;
+   bool done;
+
+   simple_mtx_lock(&screen->fence_lock);
+   sug_fence_reference(&screen->base, &fence, bo->fence);
+   simple_mtx_unlock(&screen->fence_lock);
+   if (!fence)
       return true;
-   if (bo->fence->fd >= 0 && sync_wait(bo->fence->fd, timeout_ns == OS_TIMEOUT_INFINITE ? -1 : (int)(timeout_ns / 1000000)))
-      return false;
-   sug_fence_reference(&bo->screen->base, &bo->fence, NULL);
-   return true;
+   done = fence->fd < 0 || !sync_wait(fence->fd, timeout_ns == OS_TIMEOUT_INFINITE ? -1 : (int)(timeout_ns / 1000000));
+   simple_mtx_lock(&screen->fence_lock);
+   if (done && bo->fence == fence)
+      sug_fence_reference(&screen->base, &bo->fence, NULL);
+   sug_fence_reference(&screen->base, &fence, NULL);
+   simple_mtx_unlock(&screen->fence_lock);
+   return done;
+}
+
+/* Programs with several threads share buffers between them */
+void
+sug_bo_used_by(struct sug_bo *bo, struct pipe_fence_handle *fence)
+{
+   simple_mtx_lock(&bo->screen->fence_lock);
+   sug_fence_reference(&bo->screen->base, &bo->fence, fence);
+   simple_mtx_unlock(&bo->screen->fence_lock);
 }
 
 static void
@@ -48,15 +68,11 @@ really_free(struct sug_bo *bo)
 }
 
 /* Memory in one piece is slow to get, so what was used last is kept for a while */
-void
-sug_bo_free(struct sug_bo *bo)
+static void
+keep(struct sug_bo *bo)
 {
    struct sug_screen *screen = bo->screen;
 
-   if (bo->shared) {
-      really_free(bo);
-      return;
-   }
    simple_mtx_lock(&screen->lock);
    list_addtail(&bo->link, &screen->unused);
    screen->unused_bytes += bo->size;
@@ -69,6 +85,36 @@ sug_bo_free(struct sug_bo *bo)
    simple_mtx_unlock(&screen->lock);
 }
 
+void
+sug_bo_release(struct sug_bo *bo)
+{
+   struct sug_screen *screen = bo->screen;
+
+   if (!p_atomic_read(&bo->shared)) {
+      if (p_atomic_dec_zero(&bo->reference.count))
+         keep(bo);
+      return;
+   }
+   /* sug_bo_import() must not find one that is about to go */
+   simple_mtx_lock(&screen->lock);
+   if (p_atomic_dec_zero(&bo->reference.count)) {
+      _mesa_hash_table_remove_key(screen->shared, (void *)(uintptr_t)bo->handle);
+      really_free(bo);
+   }
+   simple_mtx_unlock(&screen->lock);
+}
+
+/* From now on others know this one, and it may come back through sug_bo_import() */
+void
+sug_bo_share(struct sug_bo *bo)
+{
+   simple_mtx_lock(&bo->screen->lock);
+   if (!bo->shared)
+      _mesa_hash_table_insert(bo->screen->shared, (void *)(uintptr_t)bo->handle, bo);
+   p_atomic_set(&bo->shared, true);
+   simple_mtx_unlock(&bo->screen->lock);
+}
+
 static struct sug_bo *
 take_unused(struct sug_screen *screen, uint32_t size, bool busy)
 {
@@ -79,6 +125,19 @@ take_unused(struct sug_screen *screen, uint32_t size, bool busy)
          return bo;
       }
    return NULL;
+}
+
+/* Gives back all the memory that is only kept */
+void
+sug_bo_empty(struct sug_screen *screen)
+{
+   simple_mtx_lock(&screen->lock);
+   list_for_each_entry_safe(struct sug_bo, bo, &screen->unused, link) {
+      list_del(&bo->link);
+      really_free(bo);
+   }
+   screen->unused_bytes = 0;
+   simple_mtx_unlock(&screen->lock);
 }
 
 /* With busy, the chip may still use the memory for something older. For new jobs that does not matter, because the chip does all jobs in order. The processor has to wait for bo->fence. */
@@ -100,13 +159,7 @@ sug_bo_new(struct sug_screen *screen, uint32_t size, bool busy)
 
    if (drmIoctl(screen->fd, DRM_IOCTL_SUGILITE_GEM_NEW, &args)) {
       /* perhaps the kept ones are in the way */
-      simple_mtx_lock(&screen->lock);
-      list_for_each_entry_safe(struct sug_bo, old, &screen->unused, link) {
-         list_del(&old->link);
-         really_free(old);
-      }
-      screen->unused_bytes = 0;
-      simple_mtx_unlock(&screen->lock);
+      sug_bo_empty(screen);
       if (drmIoctl(screen->fd, DRM_IOCTL_SUGILITE_GEM_NEW, &args)) {
          mesa_loge("sugilite: no %u bytes: %s", args.size, strerror(errno));
          return NULL;
@@ -122,14 +175,27 @@ sug_bo_new(struct sug_screen *screen, uint32_t size, bool busy)
    return bo;
 }
 
+/* The kernel gives the same handle each time, and one close ends it for all. So there is only one sug_bo for a handle. */
 struct sug_bo *
 sug_bo_import(struct sug_screen *screen, int fd)
 {
    struct drm_sugilite_gem_info info = { 0 };
-   struct sug_bo *bo;
+   struct hash_entry *known;
+   struct sug_bo *bo = NULL;
 
-   if (drmPrimeFDToHandle(screen->fd, fd, &info.handle) || drmIoctl(screen->fd, DRM_IOCTL_SUGILITE_GEM_INFO, &info))
-      return NULL;
+   simple_mtx_lock(&screen->lock);
+   if (drmPrimeFDToHandle(screen->fd, fd, &info.handle))
+      goto out;
+   known = _mesa_hash_table_search(screen->shared, (void *)(uintptr_t)info.handle);
+   if (known) {
+      bo = known->data;
+      p_atomic_inc(&bo->reference.count);
+      goto out;
+   }
+   if (drmIoctl(screen->fd, DRM_IOCTL_SUGILITE_GEM_INFO, &info)) {
+      drmCloseBufferHandle(screen->fd, info.handle);
+      goto out;
+   }
    bo = CALLOC_STRUCT(sug_bo);
    pipe_reference_init(&bo->reference, 1);
    bo->screen = screen;
@@ -138,6 +204,9 @@ sug_bo_import(struct sug_screen *screen, int fd)
    bo->size = info.size;
    bo->offset = info.offset;
    bo->shared = true;
+   _mesa_hash_table_insert(screen->shared, (void *)(uintptr_t)info.handle, bo);
+out:
+   simple_mtx_unlock(&screen->lock);
    return bo;
 }
 

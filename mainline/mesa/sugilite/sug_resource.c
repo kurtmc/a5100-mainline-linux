@@ -76,6 +76,9 @@ new_resource(struct pipe_screen *screen, const struct pipe_resource *template)
    return res;
 }
 
+/* The chip copies between tiles and lines only right if the width is a multiple of this. After one of 8 points the next copies go wrong too. */
+#define LINE_POINTS 16
+
 static bool
 make_lines(struct sug_resource *res)
 {
@@ -84,7 +87,7 @@ make_lines(struct sug_resource *res)
       return true;
    if (p->last_level || p->array_size > 1 || p->target == PIPE_BUFFER || util_format_get_blocksize(p->format) != 4)
       return false;
-   res->lines_stride = align(p->width0, 8);
+   res->lines_stride = align(p->width0, LINE_POINTS);
    res->lines_offset = 0;
    res->lines = sug_bo_new(sug_screen(p->screen), res->lines_stride * align(p->height0, 8) * 4, false);
    res->lines_old = true;
@@ -135,7 +138,7 @@ from_handle(struct pipe_screen *screen, const struct pipe_resource *template, st
    res->lines_offset = handle->offset;
    res->lines_stride = handle->stride / bytes;
    res->tiles_old = true;
-   if (res->lines && handle->stride % (8 * bytes) == 0 && handle->offset % 8 == 0 && res->lines_stride >= align(template->width0, 8) &&
+   if (res->lines && handle->stride % (LINE_POINTS * bytes) == 0 && handle->offset % 8 == 0 && res->lines_stride >= template->width0 &&
        (uint64_t)handle->offset + handle->stride * align(template->height0, 8) <= res->lines->size && lay_out(res))
       return &res->base;
    mesa_loge("sugilite: a shared picture of %ux%u with %u bytes a line does not fit", template->width0, template->height0, handle->stride);
@@ -154,7 +157,7 @@ get_handle(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_res
    handle->stride = res->lines_stride * 4;
    handle->offset = res->lines_offset;
    handle->modifier = DRM_FORMAT_MOD_LINEAR;
-   res->lines->shared = true;
+   sug_bo_share(res->lines);
    switch (handle->type) {
    case WINSYS_HANDLE_TYPE_KMS: handle->handle = res->lines->handle; return true;
    case WINSYS_HANDLE_TYPE_FD:

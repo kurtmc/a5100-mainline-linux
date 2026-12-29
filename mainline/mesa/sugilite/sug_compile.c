@@ -1092,9 +1092,8 @@ compile(nir_shader *nir, struct sug_program *p, bool pixel, bool swap)
          break;
       c.scratch = true;
    }
-   /* the end does not wait for slow results */
+   /* the end does not wait for results */
    for (int f = 0; f < 3; f++) for (int r = 0; r <= SUG_IO; r++) while (!p->error && (int)p->length < w.ready[f][r]) word(&w, 0, 0);
-   word(&w, 0, 0);
    word(&w, 0, 0x4000);
    p->kept = 1;
    if (pixel) {

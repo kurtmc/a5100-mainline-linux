@@ -29,10 +29,17 @@ class Room:
     def keep(self, at, size):
         self.parts.append((at, size))
 
+    def inside(self, *places):
+        """The camera adds the start of the memory. With it added here as well, the chip would write to a wild address."""
+        for at in places:
+            if not 0 <= at <= self.size: raise ValueError(f'{at:#x} is not a place in the room')
+
     def fill(self, start, end, value, bits=32, mask=0xf):
+        self.inside(start, end)
         self.jobs.append((0b11, FILL, struct.pack('<4I', start, end, value, mask << 24 | {16: 0, 24: 1, 32: 2}[bits] << 8)))
 
     def copy(self, source, to, size_to, size_from, config, length=0, gap_from=0, gap_to=0):
+        self.inside(source, to)
         self.jobs.append((0b11, COPY, struct.pack('<8I', source, to, size_to[1] << 16 | size_to[0], size_from[1] << 16 | size_from[0], config, length, gap_from, gap_to)))
 
     def draw(self, writes):
