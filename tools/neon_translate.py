@@ -29,6 +29,11 @@ def sext(v, bits):
     return (v & (1 << (bits - 1)) - 1) - (v & 1 << (bits - 1))
 
 
+def looks_like_arm(w):
+    """Nearly every ARM instruction starts with 0xe (no condition), and those for NEON with 0xf2, 0xf3 or 0xf4. In Thumb code few words do."""
+    return w >> 28 == 14 or w >> 24 in (0xf2, 0xf3, 0xf4)
+
+
 class Elf:
     def __init__(self, data):
         self.data = data
@@ -100,7 +105,7 @@ class Elf:
         """(address, is it Thumb) of functions."""
         found = set()
         def add(v):
-            if self.in_text(v & ~1) and (v & 1 or not v & 2 and self.offset(v + 4) and all(w >> 28 == 14 for w in struct.unpack_from("<II", self.data, self.offset(v)))):
+            if self.in_text(v & ~1) and (v & 1 or not v & 2 and self.offset(v + 4) and all(map(looks_like_arm, struct.unpack_from("<II", self.data, self.offset(v))))):
                 found.add((v & ~1, v & 1))
         add(self.entry)
         d = self.dynamic
@@ -185,7 +190,7 @@ class Elf:
         return found if known else None
 
     def unwound(self, known):
-        """Functions in the table for exceptions. It does not say whether they are Thumb. In ARM code nearly every word starts with 0xe, in Thumb code few do. ARM functions are left to the
+        """Functions in the table for exceptions. It does not say whether they are Thumb. ARM functions are left to the
         jumps that lead to them, which name the kind."""
         found, named = set(), {a for a, _ in known}
         for t, off, va, _, size, *_ in self.ph:
@@ -196,8 +201,8 @@ class Elf:
                 if how == 1 or not self.in_text(at) or at & 1 or at in named:  # 1: cannot be unwound, which may also stand for data
                     continue
                 here = self.offset(at)
-                words = [w >> 28 for (w,) in struct.iter_unpack("<I", self.data[here:here + min(max(end - at, 4) & ~3, 64)])]
-                if at & 2 or words.count(14) / len(words) <= 0.3:
+                words = [looks_like_arm(w) for (w,) in struct.iter_unpack("<I", self.data[here:here + min(max(end - at, 4) & ~3, 64)])]
+                if at & 2 or sum(words) / len(words) <= 0.3:
                     found.add((at, 1))
         return found
 

@@ -3,12 +3,12 @@
 
 LIBRARIES is a folder with libEGL_mesa.so, libGLESv1_CM_mesa.so, libGLESv2_mesa.so and libgallium_dri.so (mainline/mesa/README.md). mainline/android/boot.sh lays the files over those of the
 system and vendor images when the driver of the chip is there. libhwui.so and surfaceflinger are the ones of LineageOS, translated to code without NEON but without the functions of
-mainline/android/hwui_cpu.cc and renderengine_cpu.cc, which draw with the processor."""
+mainline/android/hwui_cpu.cc and renderengine_cpu.cc, which draw with the processor. libjpeg.so is only newer than in the system image: the profile of a run with the chip found more NEON in it."""
 import collections, os, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_fixes, neon_translate, neon_patch_image as image
 
-SYSTEM = ("/system/lib/libhwui.so", "/system/bin/surfaceflinger")
+SYSTEM = ("/system/lib/libhwui.so", "/system/bin/surfaceflinger", "/system/lib/libjpeg.so")
 
 
 def main():
