@@ -200,6 +200,8 @@ static void live_aperture(struct live *l, int aperture)
 /* The photographer changed something. */
 static void live_wishes(struct live *l, const struct live_wish *w)
 {
+	struct white before = live_gains(l), after;
+
 	l->wish = *w;
 	weights_make(l->meter.weight, w);
 	zones_place(&l->meter.zones, w);
@@ -209,8 +211,11 @@ static void live_wishes(struct live *l, const struct live_wish *w)
 		l->meter.tries = w->white_measure ? 12 : 0;
 		l->meter.number = w->white_measure;
 	}
-	l->c.white = live_gains(l);
-	l->meter.since = l->corrected;	/* the pictures that are on their way have the old gains */
+	after = live_gains(l);
+	if (after.red != before.red || after.blue != before.blue) {
+		l->c.white = after;
+		l->meter.since = l->corrected;	/* the pictures that are on their way have the old gains */
+	}
 	if (l->meter.need)
 		live_follow(l);
 }
@@ -264,6 +269,7 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 		int part = l->copy && l->wish.closer >= 2;	/* it says nothing about the light of all of the picture */
 
 		m->measure = l->corrected - m->since >= 5 && !part;
+		m->hue = white_hue(live_gains(l));
 		if (part)
 			convert_look = look_closer(l->wish.closer < 8 ? l->wish.closer : 8, l->wish.closer_x, l->wish.closer_y);
 		convert_start(ready, SCALER_B, 0);
@@ -284,7 +290,6 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 		m->line = m->sum = m->weights = 0;
 		m->tint = m->card = (struct tint){ 0 };
 		m->lights = white_lights(m->need ? m->need : 10 * STOP);
-		m->hue = white_hue(live_gains(l));
 		memset(m->counting, 0, sizeof(m->counting));
 		memset(m->zones.sum, 0, sizeof(m->zones.sum));
 	} else if (m->doing == READING) {
