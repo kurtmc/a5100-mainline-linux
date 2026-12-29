@@ -4,20 +4,58 @@
  *   photo.jpg  the last photo. The camera program writes another file and renames it.
  */
 #pragma once
-#define LIVE_MAGIC 0x4576694c
+#define LIVE_MAGIC 0x4676694c
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
+#define LIVE_BARS 64
+
+enum { METER_ALL, METER_CENTRE, METER_SPOT };
+enum { HOLD_EXPOSURE = 1, HOLD_WHITE = 2 };
+enum { FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND };
+enum { FOCUS_RESTS, FOCUS_SEARCHES, FOCUS_SHARP, FOCUS_NOT_FOUND };
+enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS };
+enum { ABLE_APERTURE = 1, ABLE_FOCUS = 2, ABLE_ZOOM = 4, ABLE_FLASH = 8, ABLE_SHUTTER = 16 };	/* what this camera program can do. SHUTTER: times below 1/70 s */
+
+/* What the photographer set. */
+struct live_wish {
+	unsigned int time_us, iso, aperture;	/* 0: the camera decides. The aperture is 100 times the f-number */
+	int brighter;				/* thirds of a stop, for what the camera decides */
+	unsigned int kelvin;			/* white balance, 0: the camera decides */
+	unsigned int hold;			/* HOLD_: stays as it is now */
+	unsigned int metering, spot_x, spot_y;	/* METER_SPOT: where, in thousandths of the picture */
+	unsigned int focus, distance;		/* FOCUS_BY_HAND: distance in thousandths of a dioptre, 0 is far away */
+	unsigned int focus_x, focus_y, focus_size;	/* what to look at, in thousandths. Size 0: the camera decides */
+	unsigned int focus_start, focus_stop;	/* one more each time */
+	unsigned int flash;
+	int zoom;				/* the speed of the lens motor. Above 0: closer */
+	unsigned int quality;			/* of the photo's JPEG file */
+};
+
+/* What the camera does. */
+struct live_state {
+	unsigned int exposure_us, iso, aperture;		/* of the last picture of live view */
+	unsigned int photo_us, photo_iso, photo_aperture;	/* what a photo would get now */
+	int off, settled;					/* how much brighter than metered it would become, thirds of a stop. settled: it stays like this */
+	unsigned int focus, focus_number, distance;		/* FOCUS_RESTS and so on, and the last focus_start that this is about */
+	unsigned int focal, flash_ready;			/* focal: tenths of a millimetre */
+	unsigned int bars[LIVE_BARS];				/* how many points of the picture are how bright */
+};
 
 struct live_shared {
 	unsigned int magic, width, height;	/* pictures are U Y V Y, full range, without gaps */
 	unsigned int shape_width, shape_height;	/* what they look like: the hardware squeezes 3:2 into 640x360 */
+	unsigned int photo_width, photo_height;
+	unsigned int able, time_least, time_most;	/* us */
+	unsigned int widest, narrowest;			/* the lens, as above */
+	unsigned int focal_least, focal_most, closest;	/* closest: thousandths of a dioptre */
 	volatile unsigned int newest;		/* counts pictures. The last complete one is number newest % LIVE_PICTURES. 0: none yet */
-	volatile unsigned int exposure_us, iso;	/* of the last picture */
+	volatile struct live_state state;
 	/* The service writes these. */
 	volatile unsigned int wanted;		/* counts up while somebody looks at live view */
-	volatile unsigned int photo_wanted;	/* one more for each photo */
+	volatile unsigned int wishes;		/* one more before and after each change of "wish": odd while it is not complete */
+	volatile struct live_wish wish, photo;	/* for live view, and for the photo that is wanted next */
+	volatile unsigned int photo_wanted;	/* one more for each photo, after "photo" was filled in */
 	/* The camera program answers here. */
 	volatile unsigned int photo_done;	/* photo_wanted of the photo that is finished */
 	volatile unsigned int photo_error;	/* the same, if it did not work */
-	volatile unsigned int photo_width, photo_height;
 };

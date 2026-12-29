@@ -2,16 +2,17 @@
  * serve LISTS: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
  * Live view runs while somebody asks for pictures. LISTS is a directory with the files of tools/still_replay.py, for full-size photos.
  *
- * Three processes: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, and a third one makes each photo's file.
+ * Four processes: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), and one more makes each photo's file.
  */
 #include "photo.h"
-#include "../android/camera/shared.h"
+#include "glass.h"
 
 #define FOLDER "/dev/a5100"
 
 static volatile struct live_shared *shared;
+static volatile struct glass *glass;
 
-static void folder_prepare(void)
+static void folder_prepare(int shutter)
 {
 	unsigned int size = (LIVE_START + COLOUR_SIZE * LIVE_PICTURES + 4095) & ~4095u;
 	int fd;
@@ -27,12 +28,17 @@ static void folder_prepare(void)
 	memset((void *)shared, 0, sizeof(*shared));
 	shared->width = 640; shared->height = 360;
 	shared->shape_width = shared->photo_width = WIDTH; shared->shape_height = shared->photo_height = HEIGHT;
+	shared->time_least = shutter ? SHUTTER_LEAST : PHOTO_LEAST; shared->time_most = PHOTO_MOST;
+	shared->widest = shared->narrowest = 350;	/* until the lens says something else */
+	shared->able = shutter ? ABLE_SHUTTER : 0;
+	shared->focal_least = shared->focal_most = 160;
 	__sync_synchronize();
 	shared->magic = LIVE_MAGIC;
 }
 
 static void copier(volatile int *copy)
 {
+	unsigned int *to, ready;
 	const volatile unsigned int *cached = picture_cached(COLOUR, COLOUR_SIZE);
 
 	use_cores(7);
@@ -42,21 +48,27 @@ static void copier(volatile int *copy)
 		if (!*copy)
 			continue;
 		__sync_synchronize();
-		copy_lines((unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE), cached && !picture_fresh(COLOUR, COLOUR_SIZE) ? cached : small_picture, COLOUR_SIZE);
+		ready = now_us();
+		to = (unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE);
+		copy_lines(to, cached && !picture_fresh(COLOUR, COLOUR_SIZE) ? cached : small_picture, COLOUR_SIZE);
 		__sync_synchronize();
 		shared->newest = next;
 		*copy = 0;
+		glass->sharp = sharpness(to, &shared->wish);
+		glass->picture_at = ready;
+		__sync_synchronize();
+		glass->picture = next;
 	}
 }
 
-static int deliver(const struct exif *e)
+static int deliver(const struct exif *e, unsigned int quality)
 {
 	unsigned char *file = room(JPEG_ROOM);
 	unsigned int begin = now_us(), size, at = 0;
 	int fd;
 
 	use_cores(7);
-	size = picture_jpeg(file, JPEG_ROOM, 95, e);
+	size = picture_jpeg(file, JPEG_ROOM, quality ? quality : 95, e);
 	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	for (int n; at < size && (n = write(fd, file + at, size - at)) > 0;)
 		at += n;
@@ -96,31 +108,90 @@ static void keep_alive(struct live *l, const struct photo_lists *lists, int begi
 	       rd(START), rd(SETUP_DONE), rd(CAPTURE), rd(OUTPUT), rd(FE_REQUEST), rd(HALF));
 	tried++;
 	live_stop(l);
-	printf("photo mode and back: %d\n", photo_take_automatic(l, lists, &unused));	/* sets everything. Setting up the engine again, or a new start of live view, did not help */
+	printf("photo mode and back: %d\n", photo_take_automatic(l, lists, &l->wish, &unused));	/* sets everything. Setting up the engine again, or a new start of live view, did not help */
 	live_begin(l);
 	since = now_us();
 }
 
+/* The lens gets the aperture of the photo in live view, too, but not one that would make live view too dark. */
+static void aperture_follow(struct exposure photo, int at_once)
+{
+	int most = stops(LIVE_MOST) + GAIN_STOPS * STOP - light_of(photo), open = photo.aperture < most ? photo.aperture : most;
+
+	open = open < glass->widest ? glass->widest : open;
+	if (at_once || !glass->open || open - glass->open > THIRD || glass->open - open > THIRD)	/* the light always changes a little */
+		glass->open = open;
+}
+
+/* Before a photo: live view goes on until the lens has the photo's aperture. */
+static void aperture_wait(struct live *l, const struct live_wish *w)
+{
+	unsigned int begin = now_us();
+	int off, open;
+
+	if (!(shared->able & ABLE_APERTURE))
+		return;
+	open = live_decide(l, w, &off).aperture;
+	glass->open = open < glass->widest ? glass->widest : open;
+	while (glass->steady != glass->open && now_us() - begin < 500000)
+		live_step(l);
+	l->aperture = glass->aperture;
+	if (glass->steady != glass->open)
+		printf("the lens is not ready: %d of %d\n", glass->aperture, glass->open);
+}
+
+static void tell(struct live *l)
+{
+	volatile struct live_state *s = &shared->state;
+	struct exposure e = live_decide(l, &l->wish, &l->meter.off);
+
+	aperture_follow(e, 0);
+	s->exposure_us = l->meter.sensor.time;
+	s->iso = ISO(l->meter.light - stops(l->meter.sensor.time));
+	s->aperture = aperture_name(l->aperture);
+	s->photo_us = amount(e.time);
+	s->photo_iso = ISO(e.gain);
+	s->photo_aperture = aperture_name(e.aperture);
+	s->off = thirds(l->meter.off);
+	s->settled = l->meter.settled;
+	for (int i = 0; i < LIVE_BARS; i++)
+		s->bars[i] = l->meter.bars[i];
+}
+
 int main(int argc, char **argv)
 {
-	unsigned int seen = 0, asked = 0, number = 0;
+	unsigned int heard = 0, seen = 0, asked = 0, number = 0;
 	static struct photo_lists lists;
 	static struct exif details;
 	static struct live l;
+	static struct live_wish wish, photo;
 	int running = 0, saving = 0, status;
 
 	if (argc != 2 || strlen(argv[1]) > 150)
 		return 2;
 	photo_prepare(&lists, argv[1]);
 	live_prepare(0);
-	folder_prepare();
+	folder_prepare(!!lists.shutter.count);
 	l.automatic = 1;
+	l.lens = (const struct live_shared *)shared;
+	l.aperture = aperture_stops(shared->widest);
 	l.copy = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	glass = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	glass->resting = 1;
 	if (!fork())
 		copier(l.copy);
+	if (!fork())
+		glass_work((struct glass *)glass, shared);
 	use_cores(8);
 	follow_first();
 	for (;;) {
+		if (glass->aperture && glass->aperture != l.aperture)
+			live_aperture(&l, glass->aperture);
+		l.hold_light = glass->searching;
+		if (wishes_read(shared, &wish, &heard)) {
+			live_wishes(&l, &wish);
+			aperture_follow(live_decide(&l, &wish, &l.meter.off), 1);
+		}
 		if (shared->wanted != seen) {
 			seen = shared->wanted;
 			asked = now_us();
@@ -128,8 +199,10 @@ int main(int argc, char **argv)
 				live_begin(&l);
 				keep_alive(&l, &lists, 1);
 			}
+			glass->resting = 0;
 			running = 1;
 		}
+		shutter_release();
 		if (saving && waitpid(saving, &status, WNOHANG)) {
 			if (status)
 				shared->photo_error = number;
@@ -142,18 +215,15 @@ int main(int argc, char **argv)
 			continue;
 		}
 		if (now_us() - asked > 2000000 && !saving) {
+			glass->resting = 1;
 			live_stop(&l);
 			running = 0;
 			printf("rests: %u pictures taken, %u corrected, %u not converted\n", l.taken, l.corrected, l.meter.failed);
 			continue;
 		}
 		keep_alive(&l, &lists, 0);
-		if (live_step(&l)) {
-			struct light now = light_split(l.meter.light, 14, STEADY, LIVE_MOST);
-
-			shared->exposure_us = now.time;
-			shared->iso = now.gain * 100 / GAIN_1;
-		}
+		if (live_step(&l))
+			tell(&l);
 		if (shared->photo_wanted == number || saving || l.corrected < 20) {
 			unsigned int rest = cycle_free(&l.c);
 
@@ -162,13 +232,19 @@ int main(int argc, char **argv)
 			continue;
 		}
 		number = shared->photo_wanted;
+		__sync_synchronize();
+		for (unsigned int i = 0; i < sizeof(photo) / 4; i++)
+			((unsigned int *)&photo)[i] = ((const volatile unsigned int *)&shared->photo)[i];
+		aperture_wait(&l, &photo);
+		glass->resting = 1;
 		live_stop(&l);
-		status = photo_take_automatic(&l, &lists, &details);
+		status = photo_take_automatic(&l, &lists, &photo, &details);
 		if (status & 3)
 			shared->photo_error = number;
 		else if (use_cores(15), !(saving = fork()))	/* on this core the new process would never get a turn */
-			exit(deliver(&details));
+			exit(deliver(&details, photo.quality));
 		use_cores(8);
 		live_begin(&l);
+		glass->resting = 0;
 	}
 }

@@ -20,6 +20,6 @@ int main(int argc, char **argv)
 	while ((now_us() - begin) / 1000 < seconds * 1000)
 		live_step(&l);
 	live_stop(&l);
-	printf("%u seconds: %u pictures taken, %u corrected, %u screen frames, busy %u, late %u, jammed %u, light %u us, white balance %u %u, not measured %u\n", seconds, l.taken, l.corrected, l.frames, l.busy + l.c.busy, l.c.late, l.c.jammed, l.meter.light, l.meter.white.red, l.meter.white.blue, l.meter.failed);
+	printf("%u seconds: %u pictures taken, %u corrected, %u screen frames, busy %u, late %u, jammed %u, light %u us at gain %u/256, white balance %u %u, not measured %u\n", seconds, l.taken, l.corrected, l.frames, l.busy + l.c.busy, l.c.late, l.c.jammed, l.meter.sensor.time, l.meter.sensor.gain, l.meter.white.red, l.meter.white.blue, l.meter.failed);
 	return l.taken && l.corrected ? 0 : 3;
 }

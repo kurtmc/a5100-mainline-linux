@@ -1,6 +1,8 @@
 /*
- * Plays the camera program in the emulator, where there is no camera: stand_in PHOTO.jpg WIDTH HEIGHT [PICTURES-A-SECOND [SECONDS-FOR-A-PHOTO]]
+ * Plays the camera program in the emulator, where there is no camera: stand_in PHOTO.jpg WIDTH HEIGHT [PICTURES-A-SECOND [SECONDS-FOR-A-PHOTO [LIGHT [ABLE]]]]
  * Live view is a grey ramp with coloured bars below it and a white bar that moves one step to the right with every picture. The steps are 16 pixels.
+ * The scene looks as described if the sensor gets LIGHT us of light at ISO 100 and f/1, and brighter or darker with more or less. Its lamp has 5200 K. Everything is 1 m away, so the picture is only sharp if the lens is set to that.
+ * The focus is found, but not in the upper left quarter. Every photo's settings are printed. ABLE: what the camera can do, the ABLE_ bits of shared.h.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -10,9 +12,12 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
-#include "shared.h"
+#include "decide.h"
+#include "../../initramfs/white.h"
 
+enum { W = 640, H = 360, HERE = 1000 };
 static const uint8_t bars[8][3] = { {235, 128, 128}, {210, 16, 146}, {170, 166, 16}, {145, 54, 34}, {106, 202, 222}, {81, 90, 240}, {41, 240, 110}, {16, 128, 128} };	/* Y U V of white, yellow, cyan, green, magenta, red, blue, black */
 
 static int give(const char *photo)
@@ -27,41 +32,116 @@ static int give(const char *photo)
 	return from < 0 || to < 0 || n || rename("/dev/a5100/new", "/dev/a5100/photo.jpg");
 }
 
+static unsigned now_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static uint8_t limit(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+static void draw(uint8_t *p, unsigned at, unsigned bright, struct white white, int blur)
+{
+	static uint8_t line[2][W * 2];	/* the upper half is the same in all lines, and so is the lower one */
+	const struct white right = white_kelvin(5200);
+	int red = ((int)white.red - (int)right.red) / 6, blue = ((int)white.blue - (int)right.blue) / 6;
+
+	for (int half = 0; half < 2; half++) {
+		int y[W], sum = 0;
+
+		for (int x = 0; x < W; x++) {
+			int v = (unsigned)x - at < 16 ? 255 : !half ? x * 255 / W : bars[x * 8 / W][0];
+
+			y[x] = limit(v * (int)bright / 256);
+		}
+		for (int x = 0; x < W; x++) {	/* the average of the last "blur" points */
+			const uint8_t *c = bars[x * 8 / W];
+			int grey = !half || (unsigned)x - at < 16;
+
+			sum += y[x] - (x >= blur ? y[x - blur] : 0);
+			line[half][x * 2 + 1] = sum / (x < blur ? x + 1 : blur);
+			line[half][x * 2] = limit((x & 1 ? grey ? 128 : c[2] : grey ? 128 : c[1]) + (x & 1 ? red : blue));
+		}
+	}
+	for (int y = 0; y < H; y++, p += W * 2)
+		memcpy(p, line[y >= H / 2], W * 2);
+}
+
 int main(int n, char **a)
 {
-	unsigned w = 640, h = 360, x, y, count = 0, seen = 0, size = LIVE_START + w * h * 2 * LIVE_PICTURES;
-	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2;
+	unsigned count = 0, seen = 0, heard = 0, size = LIVE_START + W * H * 2 * LIVE_PICTURES, focus_from = 0, focus_seen = 0, focus_stop = 0, flash_from = 0;
+	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2, need = stops(n > 6 ? atoi(a[6]) : 8000), off, distance = 300;
+	struct live_wish wish = { 0 };
 	struct live_shared *l;
 
 	if (n < 4)
 		return 2;
+	setlinebuf(stdout);
 	mkdir("/dev/a5100", 0755);	/* a RAM disk */
 	fd = open("/dev/a5100/live", O_RDWR | O_CREAT | O_TRUNC, 0666);
 	if (fd < 0 || fchmod(fd, 0666) || ftruncate(fd, size) || (l = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED)
 		return printf("cannot make the shared file: %s\n", strerror(errno)), 1;
-	l->width = w; l->height = h; l->exposure_us = 20000; l->iso = 400; l->shape_width = l->photo_width = atoi(a[2]); l->shape_height = l->photo_height = atoi(a[3]);
+	l->width = W; l->height = H; l->shape_width = l->photo_width = atoi(a[2]); l->shape_height = l->photo_height = atoi(a[3]);
+	l->able = n > 7 ? atoi(a[7]) : ABLE_APERTURE | ABLE_FOCUS | ABLE_ZOOM | ABLE_FLASH | ABLE_SHUTTER;
+	l->time_least = l->able & ABLE_SHUTTER ? 250 : 13760; l->time_most = 30000000;
+	l->widest = 350; l->narrowest = l->able & ABLE_APERTURE ? 2200 : 350; l->focal_least = 160; l->focal_most = l->able & ABLE_ZOOM ? 500 : 160; l->closest = l->able & ABLE_FOCUS ? 4000 : 0;
+	l->state.focal = 160;
 	l->magic = LIVE_MAGIC;
 	for (;; usleep(1000000 / rate)) {
-		uint8_t *p = (uint8_t *)l + LIVE_START + w * h * 2 * ((count + 1) % LIVE_PICTURES);
-		unsigned at = count * 16 % w;
+		struct exposure e;
+		int focal;
 
 		if (l->photo_wanted != l->photo_done && l->photo_wanted != l->photo_error) {
 			unsigned number = l->photo_wanted;
+			struct live_wish photo;
 
-			sleep(wait);
+			memcpy(&photo, (void *)&l->photo, sizeof(photo));
+			e = decide(&photo, need, l, &off);
+			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance);
+			if (photo.flash == FLASH_ALWAYS)
+				flash_from = now_ms();
+			usleep(wait * 1000000 + amount(e.time));
 			if (give(a[1])) l->photo_error = number; else l->photo_done = number;
 		}
+		wishes_read(l, &wish, &heard);
 		if (l->wanted == seen)
 			continue;
 		seen = l->wanted;
-		for (y = 0; y < h; y++)
-			for (x = 0; x < w; x += 2, p += 4) {
-				const uint8_t *c = bars[x * 8 / w];
-				int ramp = y < h / 2, line = x >= at && x < at + 16;
+		if (wish.focus_start != focus_seen) {
+			focus_seen = wish.focus_start;
+			focus_from = now_ms();
+			l->state.focus = FOCUS_SEARCHES;
+		}
+		if (wish.focus_stop != focus_stop) {
+			focus_stop = wish.focus_stop;
+			l->state.focus = FOCUS_RESTS;
+		}
+		if (l->state.focus == FOCUS_SEARCHES && now_ms() - focus_from > 600) {
+			int found = wish.focus_x >= 500 || wish.focus_y >= 500;
 
-				p[0] = ramp || line ? 128 : c[1]; p[2] = ramp || line ? 128 : c[2];
-				p[1] = p[3] = line ? 255 : ramp ? x * 255 / w : c[0];
-			}
+			distance = found ? HERE : 0;
+			l->state.focus = found ? FOCUS_SHARP : FOCUS_NOT_FOUND;
+		}
+		if (wish.focus == FOCUS_BY_HAND)
+			distance = wish.distance;
+		else if (wish.focus == FOCUS_FOLLOW && l->state.focus == FOCUS_RESTS) {
+			distance = HERE;
+			l->state.focus = FOCUS_SHARP;
+		}
+		focal = l->state.focal + wish.zoom * 5;
+		l->state.focal = focal < (int)l->focal_least ? (int)l->focal_least : focal > (int)l->focal_most ? (int)l->focal_most : focal;
+		e = decide(&wish, need, l, &off);
+		l->state.photo_us = amount(e.time); l->state.photo_iso = ISO(e.gain); l->state.photo_aperture = aperture_name(e.aperture);
+		l->state.exposure_us = 10000; l->state.iso = 400; l->state.aperture = 350;
+		l->state.off = thirds(off); l->state.settled = 1; l->state.distance = distance; l->state.flash_ready = !flash_from || now_ms() - flash_from > 3000;
+		l->state.focus_number = focus_seen;
+		off = off < -8 * STOP ? -8 * STOP : off > 6 * STOP ? 6 * STOP : off;
+		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), count * 16 % W, amount(off / 2 + 8 * STOP), wish.kelvin ? white_kelvin(wish.kelvin) : white_kelvin(5200), 1 + abs(distance - HERE) / 100);
+		memset((void *)l->state.bars, 0, sizeof(l->state.bars));
+		for (unsigned i = 0; i < W * H; i += 97)
+			l->state.bars[((uint8_t *)l)[LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES) + i * 2 + 1] / 4]++;
 		__sync_synchronize();
 		l->newest = ++count;
 	}

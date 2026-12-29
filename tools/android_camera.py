@@ -6,7 +6,9 @@ android_camera.py touch [SECONDS]  start the touch panel and print what it repor
 android_camera.py kernel         replace the kernel with the one for Android, 768 MB. PAYLOAD=FILE takes another one
 android_camera.py gpu            load the driver of the graphics chip. Android draws with it if gpu.erofs is on the card (tools/android_gpu_files.py)
 android_camera.py check          what the new kernel found
-android_camera.py files [CARD]   send the files of a folder of tools/android_card.sh to the memory card, into A5100/ANDROID. Files that are there already stay
+android_camera.py front            load the driver of the control wheel, the centre and playback buttons, the lens supply and the battery
+android_camera.py files [CARD [NAME ..]]   send the files of a folder of tools/android_card.sh (or only those named) to the memory card, into A5100/ANDROID. Files that are there already stay
+android_camera.py install FILE.apk   install an app in the running Android, or a newer version of one
 android_camera.py data [CARD]    the same for data.img, which replaces Android's data on the card
 android_camera.py start [words]  start the camera program and Android
 android_camera.py stop           stop Android and take the memory card out of use, so that nothing on it is half written
@@ -23,7 +25,7 @@ from android_shell import ENVIRONMENT, INIT
 
 UPPER, QUARTER, SEED = 0xA0000000, 0x08000000, 0x5EED
 PICTURE, PICTURE_SIZE = 0xA9800000, 0x02E00000  # as in tools/build_reload.sh
-LISTS, LIST_FILES = P + "/build/fullphoto", ("capture.ops", "develop.ops", "back.ops", "table.bin")
+LISTS, LIST_FILES = P + "/build/fullphoto", ("capture.ops", "shutter.ops", "develop.ops", "back.ops", "table.bin")
 ANDROID = "/mnt/A5100/ANDROID"
 
 
@@ -103,15 +105,22 @@ class Session:
         self.check()
 
     def gpu(self):
-        folder = P + "/build/modules-android/lib/modules/7.4.0-android/kernel/drivers/gpu/drm/"
-        for module in ("drm_dma_helper", "scheduler/gpu-sched", "sugilite/sugilite"):
+        self.modules("gpu/drm/drm_dma_helper", "gpu/drm/scheduler/gpu-sched", "gpu/drm/sugilite/sugilite")
+        verdict("sugilite" in self.run("cat /sys/class/drm/renderD*/device/uevent"), "the driver of the graphics chip")
+
+    def front(self):
+        self.modules("input/misc/front-cxd90014")
+        verdict(self.run("cat /sys/bus/platform/devices/f2405600.front/lens_supply; cat /sys/bus/platform/devices/f2405600.front/lens_supply").split()[-1:] == ["1"], "the driver of the wheel, the centre and playback buttons and the battery")
+
+    def modules(self, *names):
+        folder = P + "/build/modules-android/lib/modules/7.4.0-android/kernel/drivers/"
+        for module in names:
             name = os.path.basename(module)
             if name.replace("-", "_") + " " in self.run("cat /proc/modules"):
                 continue
             with open(f"{folder}{module}.ko", "rb") as f:
                 verdict(self.cam.push(f.read(), f"/tmp/{name}.ko"), f"{name} arrived whole")
             say(self.run(f"insmod /tmp/{name}.ko; rm /tmp/{name}.ko"))
-        verdict("sugilite" in self.run("cat /sys/class/drm/renderD*/device/uevent"), "the driver of the graphics chip")
 
     def clock(self):
         """Android refuses secure connections if the date is wrong."""
@@ -132,7 +141,8 @@ class Session:
         say(out)
         verdict("/mnt " in self.run("cat /proc/mounts"), "card mounted")
 
-    def files(self, folder=P + "/build/android/card", names=("card.sh", "boot.sh", "watch.sh", "android.prop", "host.erofs", "vendor.erofs", "system.erofs", "gpu.erofs", "wifi.erofs")):
+    def files(self, folder=P + "/build/android/card", *names):
+        names = names or ("card.sh", "boot.sh", "watch.sh", "android.prop", "host.erofs", "vendor.erofs", "system.erofs", "gpu.erofs", "wifi.erofs")
         self.card()
         self.program("take", "serve")
         for name in names:
@@ -150,7 +160,7 @@ class Session:
             say(f"OK  {name}: {os.path.getsize(path) >> 20} MB in {time.time() - start:.0f} s")
 
     def data(self, folder=P + "/build/android/card"):
-        self.files(folder, ("data.img",))
+        self.files(folder, "data.img")
 
     def start(self, *words):
         self.card()
@@ -183,6 +193,13 @@ class Session:
         quoted = command.replace("'", "'\\''")
         return self.run(f"nsenter -t {INIT} -r -m -p -i -u -S {user} -G {user} /system/bin/sh -c '{ENVIRONMENT} {quoted}'", seconds)
 
+    def install(self, path):
+        with open(path, "rb") as f:
+            verdict(self.cam.push(f.read(), "/tmp/new.apk"), "the app arrived whole")
+        self.run(f"cp /tmp/new.apk /proc/$(echo {INIT})/root/data/local/tmp/new.apk; rm /tmp/new.apk; chmod 644 /proc/$(echo {INIT})/root/data/local/tmp/new.apk")
+        out = self.inside("pm install -r -g /data/local/tmp/new.apk; rm /data/local/tmp/new.apk", 120, 2000)
+        verdict("Success" in out, "installed" if "Success" in out else out)
+
     def screen(self, path):
         say(self.inside("screencap -p /data/local/tmp/screen.png", 60))
         with open(path, "wb") as f:
@@ -190,7 +207,7 @@ class Session:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "gpu", "check", "files", "data", "start", "stop", "log", "in", "screen"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "gpu", "front", "check", "files", "data", "start", "stop", "log", "in", "install", "screen"):
         sys.exit(__doc__)
     if sys.argv[1] == "in":
         sys.exit(print(Session().inside(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 30)))

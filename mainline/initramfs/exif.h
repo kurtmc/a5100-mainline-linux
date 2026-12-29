@@ -1,7 +1,7 @@
 #pragma once
 /* What a photo's file says about it: camera, time, light, and the photo itself in small (exif_small). The time is UTC and says so. It is left out if the clock was never set. */
 struct exif {
-	unsigned char byte[512];
+	unsigned char byte[1024];
 	unsigned int size;		/* 0: no details */
 	unsigned int entry, data;	/* where the next ones go */
 	unsigned int next;		/* where the place of the second list goes, the one about the small picture */
@@ -57,11 +57,31 @@ static void exif_date(char *to, unsigned int seconds)
 	exif_digits(to + 17, rest % 60, 2);
 }
 
-/* seconds: the clock. us, iso: 0 if they are not known. */
-static void exif_make(struct exif *e, unsigned int seconds, unsigned int us, unsigned int iso)
+/* What a photo was taken with. 0 means not known, and then the file does not say anything about it. */
+struct facts {
+	unsigned int us, iso, aperture, focal;	/* aperture: 100 times the f-number. focal: tenths of a millimetre */
+	unsigned int program;			/* 1 manual, 2 automatic, 3 aperture chosen, 4 time chosen */
+	int brighter;				/* thirds of a stop */
+	unsigned int metering;			/* 5 all, 2 centre, 3 spot */
+	unsigned int flash;			/* 1 fired, 16 did not */
+	unsigned int white_chosen;
+	const char *lens;
+};
+
+static void exif_ratio(struct exif *e, unsigned int tag, unsigned int type, int above, unsigned int below)
+{
+	exif_add(e, tag, type, 1, e->data);
+	exif_put(e->byte + e->data, above, 4);
+	exif_put(e->byte + e->data + 4, below, 4);
+	e->data += 8;
+}
+
+/* seconds: the clock */
+static void exif_make(struct exif *e, unsigned int seconds, const struct facts *f)
 {
 	int dated = seconds > 1600000000;
-	unsigned int first = 4 + dated, second = 1 + !!us + !!iso + 2 * dated, at = 8 + 2 + 12 * first + 4;
+	unsigned int first = 4 + dated, at = 8 + 2 + 12 * first + 4;
+	unsigned int second = 2 + 2 * dated + !!f->us + !!f->aperture + !!f->program + !!f->iso + !!f->metering + !!f->flash + 2 * !!f->focal + !!f->program + !!f->lens;
 	char date[20];
 
 	memset(e, 0, sizeof(*e));
@@ -79,19 +99,32 @@ static void exif_make(struct exif *e, unsigned int seconds, unsigned int us, uns
 		exif_text(e, 0x132, date);
 	exif_add(e, 0x8769, 4, 1, at);
 	e->entry = at + 2;
-	if (us) {
-		exif_add(e, 0x829a, 5, 1, e->data);
-		exif_put(e->byte + e->data, us, 4);
-		exif_put(e->byte + e->data + 4, 1000000, 4);
-		e->data += 8;
-	}
-	if (iso)
-		exif_add(e, 0x8827, 3, 1, iso);
+	if (f->us)
+		exif_ratio(e, 0x829a, 5, f->us, 1000000);
+	if (f->aperture)
+		exif_ratio(e, 0x829d, 5, f->aperture, 100);
+	if (f->program)
+		exif_add(e, 0x8822, 3, 1, f->program);
+	if (f->iso)
+		exif_add(e, 0x8827, 3, 1, f->iso);
 	exif_add(e, 0x9000, 7, 4, 0x30333230);
 	if (dated) {
 		exif_text(e, 0x9003, date);
 		exif_text(e, 0x9011, "+00:00");
 	}
+	exif_ratio(e, 0x9204, 10, f->brighter, 3);
+	if (f->metering)
+		exif_add(e, 0x9207, 3, 1, f->metering);
+	if (f->flash)
+		exif_add(e, 0x9209, 3, 1, f->flash);
+	if (f->focal)
+		exif_ratio(e, 0x920a, 5, f->focal, 10);
+	if (f->program)
+		exif_add(e, 0xa403, 3, 1, f->white_chosen);
+	if (f->focal)
+		exif_add(e, 0xa405, 3, 1, (f->focal * 3 + 10) / 20);	/* what looks the same on 36x24 mm film */
+	if (f->lens)
+		exif_text(e, 0xa434, f->lens);
 	e->size = e->data;
 }
 

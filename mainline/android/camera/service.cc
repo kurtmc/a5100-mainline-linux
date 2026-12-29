@@ -16,8 +16,11 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <system/camera_metadata.h>
+#include <system/camera_vendor_tags.h>
+extern "C" int set_camera_metadata_vendor_ops(const vendor_tag_ops_t*);  // in camera_metadata.c, but only in a private header
 #include <system/graphics.h>
 #include <unistd.h>
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -53,9 +56,31 @@ static int64_t now() {
 
 static const int PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000, PHOTO_BYTES = 24 << 20;
 static const int64_t FRAME_NS = 1000000000 / 15, PHOTO_NS = 10000000000;
+static const int STEP = 3, MOST_STEPS = 9;  // exposure compensation: thirds of a stop, up to three stops
 static const struct { int width, height; } SIZES[] = {{624, 416}, {540, 360}, {480, 320}, {240, 160}};  // the photo's shape: with another one, CameraX cuts every photo and encodes it again
 
+static const int ISO_MOST = 1600;
+static const float APERTURES[] = {1.4, 1.6, 1.8, 2, 2.2, 2.5, 2.8, 3.2, 3.5, 4, 4.5, 5, 5.6, 6.3, 7.1, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22};
+static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AWB_MODE_INCANDESCENT, 2850}, {ANDROID_CONTROL_AWB_MODE_WARM_FLUORESCENT, 3000}, {ANDROID_CONTROL_AWB_MODE_FLUORESCENT, 4200},
+    {ANDROID_CONTROL_AWB_MODE_DAYLIGHT, 5200}, {ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, 6000}, {ANDROID_CONTROL_AWB_MODE_SHADE, 7500}, {ANDROID_CONTROL_AWB_MODE_TWILIGHT, 9900}};
+
 // Settings and properties, in Android's own form
+
+// What a photographer sets on this camera and Android has no words for. With automatic exposure on, a time, ISO or aperture that is not 0 stays, and the camera decides about the others.
+enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
+static const struct { const char* name; int type; char use; } OWN[] = {  // use: q in requests, r in results, c a property of the camera
+    {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'},
+    {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
+    {"able", TYPE_INT32, 'c'}};
+static_assert(sizeof OWN / sizeof *OWN == OWN_END - OWN_TIME);
+static const char OWN_SECTION[] = "local.a5100";
+
+static const vendor_tag_ops_t own_tags = {
+    [](const vendor_tag_ops_t*) { return int(OWN_END - OWN_TIME); },
+    [](const vendor_tag_ops_t*, uint32_t* all) { for (uint32_t t = OWN_TIME; t < OWN_END; t++) *all++ = t; },
+    [](const vendor_tag_ops_t*, uint32_t) { return OWN_SECTION; },
+    [](const vendor_tag_ops_t*, uint32_t t) { return t < OWN_END ? OWN[t - OWN_TIME].name : nullptr; },
+    [](const vendor_tag_ops_t*, uint32_t t) { return t < OWN_END ? OWN[t - OWN_TIME].type : -1; }, {}};
 
 struct Metadata {
     camera_metadata_t* m = allocate_camera_metadata(120, 4096);
@@ -87,10 +112,13 @@ struct Metadata {
     }
 };
 
-static CameraMetadata properties() {
+static float dioptres(unsigned int thousandths) { return thousandths / 1000.f; }
+
+static CameraMetadata properties(const live_shared& about) {
     Metadata p;
+    bool lens = about.able & ABLE_APERTURE, focus = about.able & ABLE_FOCUS, flash = about.able & ABLE_FLASH;
     p.bytes(ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL, {ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED});
-    p.bytes(ANDROID_REQUEST_AVAILABLE_CAPABILITIES, {ANDROID_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE});
+    p.bytes(ANDROID_REQUEST_AVAILABLE_CAPABILITIES, {ANDROID_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE, ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR});
     p.set<int32_t>(ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS, {0, 2, 1});
     p.set<int32_t>(ANDROID_REQUEST_MAX_NUM_INPUT_STREAMS, {0});
     p.set<int32_t>(ANDROID_REQUEST_PARTIAL_RESULT_COUNT, {1});
@@ -98,35 +126,43 @@ static CameraMetadata properties() {
 
     p.bytes(ANDROID_COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES, {ANDROID_COLOR_CORRECTION_ABERRATION_MODE_OFF});
     p.bytes(ANDROID_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES, {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
-    p.bytes(ANDROID_CONTROL_AE_AVAILABLE_MODES, {ANDROID_CONTROL_AE_MODE_ON});
+    if (flash) p.bytes(ANDROID_CONTROL_AE_AVAILABLE_MODES, {ANDROID_CONTROL_AE_MODE_OFF, ANDROID_CONTROL_AE_MODE_ON, ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH, ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH});
+    else p.bytes(ANDROID_CONTROL_AE_AVAILABLE_MODES, {ANDROID_CONTROL_AE_MODE_OFF, ANDROID_CONTROL_AE_MODE_ON});
     p.set<int32_t>(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, {5, 15, 15, 15});
-    p.set<int32_t>(ANDROID_CONTROL_AE_COMPENSATION_RANGE, {0, 0});
-    p.set<camera_metadata_rational_t>(ANDROID_CONTROL_AE_COMPENSATION_STEP, {{0, 1}});
-    p.bytes(ANDROID_CONTROL_AE_LOCK_AVAILABLE, {0});
-    p.bytes(ANDROID_CONTROL_AF_AVAILABLE_MODES, {ANDROID_CONTROL_AF_MODE_OFF});
+    p.set<int32_t>(ANDROID_CONTROL_AE_COMPENSATION_RANGE, {-MOST_STEPS, MOST_STEPS});
+    p.set<camera_metadata_rational_t>(ANDROID_CONTROL_AE_COMPENSATION_STEP, {{1, STEP}});
+    p.bytes(ANDROID_CONTROL_AE_LOCK_AVAILABLE, {1});
+    if (focus) p.bytes(ANDROID_CONTROL_AF_AVAILABLE_MODES, {ANDROID_CONTROL_AF_MODE_OFF, ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE});
+    else p.bytes(ANDROID_CONTROL_AF_AVAILABLE_MODES, {ANDROID_CONTROL_AF_MODE_OFF});
     p.bytes(ANDROID_CONTROL_AVAILABLE_EFFECTS, {ANDROID_CONTROL_EFFECT_MODE_OFF});
-    p.bytes(ANDROID_CONTROL_AVAILABLE_MODES, {ANDROID_CONTROL_MODE_AUTO});
+    p.bytes(ANDROID_CONTROL_AVAILABLE_MODES, {ANDROID_CONTROL_MODE_OFF, ANDROID_CONTROL_MODE_AUTO});
     p.bytes(ANDROID_CONTROL_AVAILABLE_SCENE_MODES, {ANDROID_CONTROL_SCENE_MODE_DISABLED});
     p.bytes(ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES, {ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
-    p.bytes(ANDROID_CONTROL_AWB_AVAILABLE_MODES, {ANDROID_CONTROL_AWB_MODE_AUTO});
-    p.bytes(ANDROID_CONTROL_AWB_LOCK_AVAILABLE, {0});
-    p.set<int32_t>(ANDROID_CONTROL_MAX_REGIONS, {0, 0, 0});
+    std::vector<uint8_t> lamps = {ANDROID_CONTROL_AWB_MODE_OFF, ANDROID_CONTROL_AWB_MODE_AUTO};
+    for (auto& l : LAMPS) lamps.push_back(l.mode);
+    p.put(ANDROID_CONTROL_AWB_AVAILABLE_MODES, lamps.data(), lamps.size());
+    p.bytes(ANDROID_CONTROL_AWB_LOCK_AVAILABLE, {1});
+    p.set<int32_t>(ANDROID_CONTROL_MAX_REGIONS, {1, 0, focus});
     p.set<float>(ANDROID_CONTROL_ZOOM_RATIO_RANGE, {1, 1});
     p.bytes(ANDROID_EDGE_AVAILABLE_EDGE_MODES, {ANDROID_EDGE_MODE_OFF});
-    p.bytes(ANDROID_FLASH_INFO_AVAILABLE, {0});
+    p.bytes(ANDROID_FLASH_INFO_AVAILABLE, {flash});
     p.bytes(ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES, {ANDROID_HOT_PIXEL_MODE_OFF});
     p.bytes(ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, {ANDROID_NOISE_REDUCTION_MODE_OFF});
     p.set<int32_t>(ANDROID_JPEG_AVAILABLE_THUMBNAIL_SIZES, {0, 0});
     p.set<int32_t>(ANDROID_JPEG_MAX_SIZE, {PHOTO_BYTES});
 
     p.bytes(ANDROID_LENS_FACING, {ANDROID_LENS_FACING_BACK});
-    p.set<float>(ANDROID_LENS_INFO_AVAILABLE_APERTURES, {3.5});
+    std::vector<float> apertures, focals = {about.focal_least / 10.f};
+    for (float a : APERTURES) if (lens && a * 100 >= about.widest && a * 100 <= about.narrowest) apertures.push_back(a);
+    if (!lens) apertures.push_back(about.widest / 100.f);
+    if (about.focal_most > about.focal_least) focals.push_back(about.focal_most / 10.f);
+    p.put(ANDROID_LENS_INFO_AVAILABLE_APERTURES, apertures.data(), apertures.size());
     p.set<float>(ANDROID_LENS_INFO_AVAILABLE_FILTER_DENSITIES, {0});
-    p.set<float>(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, {16});
+    p.put(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, focals.data(), focals.size());
     p.bytes(ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION, {ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
     p.set<float>(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, {0});
-    p.set<float>(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, {0});
-    p.bytes(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION, {ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED});
+    p.set<float>(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, {focus ? dioptres(about.closest) : 0});
+    p.bytes(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION, {ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE});
 
     p.set<float>(ANDROID_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM, {1});
     p.bytes(ANDROID_SCALER_CROPPING_TYPE, {ANDROID_SCALER_CROPPING_TYPE_CENTER_ONLY});
@@ -148,7 +184,11 @@ static CameraMetadata properties() {
     p.set<int32_t>(ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, {0, 0, PHOTO_WIDTH, PHOTO_HEIGHT});
     p.set<int32_t>(ANDROID_SENSOR_INFO_PIXEL_ARRAY_SIZE, {PHOTO_WIDTH, PHOTO_HEIGHT});
     p.set<float>(ANDROID_SENSOR_INFO_PHYSICAL_SIZE, {23.5, 15.6});
-    p.set<int64_t>(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, {1000000000});
+    p.set<int64_t>(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, {std::max<int64_t>(1000000000, about.time_most * 1000ll)});
+    p.set<int64_t>(ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE, {about.time_least * 1000ll, about.time_most * 1000ll});
+    p.set<int32_t>(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE, {100, ISO_MOST});
+    p.set<int32_t>(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, {ISO_MOST});
+    p.set<int32_t>(OWN_ABLE, {int32_t(about.able)});
     p.bytes(ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE, {ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN});
     p.set<int32_t>(ANDROID_SENSOR_AVAILABLE_TEST_PATTERN_MODES, {ANDROID_SENSOR_TEST_PATTERN_MODE_OFF});
     p.set<int32_t>(ANDROID_SENSOR_ORIENTATION, {0});
@@ -159,17 +199,21 @@ static CameraMetadata properties() {
     p.set<int32_t>(ANDROID_STATISTICS_INFO_MAX_FACE_COUNT, {0});
     p.set<int32_t>(ANDROID_SYNC_MAX_LATENCY, {ANDROID_SYNC_MAX_LATENCY_UNKNOWN});
 
-    static const int32_t requests[] = {ANDROID_COLOR_CORRECTION_ABERRATION_MODE, ANDROID_CONTROL_AE_ANTIBANDING_MODE, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, ANDROID_CONTROL_AE_LOCK,
+    std::vector<int32_t> requests = {ANDROID_COLOR_CORRECTION_ABERRATION_MODE, ANDROID_CONTROL_AE_ANTIBANDING_MODE, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, ANDROID_CONTROL_AE_LOCK,
         ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, ANDROID_CONTROL_AE_TARGET_FPS_RANGE, ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_TRIGGER, ANDROID_CONTROL_AWB_LOCK,
         ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_CAPTURE_INTENT, ANDROID_CONTROL_EFFECT_MODE, ANDROID_CONTROL_MODE, ANDROID_CONTROL_SCENE_MODE, ANDROID_CONTROL_VIDEO_STABILIZATION_MODE,
         ANDROID_CONTROL_ZOOM_RATIO, ANDROID_FLASH_MODE, ANDROID_JPEG_ORIENTATION, ANDROID_JPEG_QUALITY, ANDROID_JPEG_THUMBNAIL_QUALITY, ANDROID_JPEG_THUMBNAIL_SIZE, ANDROID_LENS_FOCAL_LENGTH,
         ANDROID_LENS_OPTICAL_STABILIZATION_MODE, ANDROID_NOISE_REDUCTION_MODE, ANDROID_SCALER_CROP_REGION, ANDROID_SENSOR_TEST_PATTERN_MODE, ANDROID_STATISTICS_FACE_DETECT_MODE,
-        ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE};
-    std::vector<int32_t> results(requests, requests + sizeof requests / 4);
-    for (int32_t k : {ANDROID_CONTROL_AE_STATE, ANDROID_CONTROL_AF_STATE, ANDROID_CONTROL_AWB_STATE, ANDROID_FLASH_STATE, ANDROID_LENS_APERTURE, ANDROID_LENS_STATE, ANDROID_REQUEST_PIPELINE_DEPTH,
-             ANDROID_SENSOR_EXPOSURE_TIME, ANDROID_SENSOR_SENSITIVITY, ANDROID_SENSOR_TIMESTAMP, ANDROID_STATISTICS_LENS_SHADING_MAP_MODE, ANDROID_STATISTICS_SCENE_FLICKER})
+        ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE, ANDROID_SENSOR_EXPOSURE_TIME, ANDROID_SENSOR_SENSITIVITY, ANDROID_SENSOR_FRAME_DURATION, ANDROID_CONTROL_AE_REGIONS};
+    if (lens) requests.push_back(ANDROID_LENS_APERTURE);
+    if (focus) requests.insert(requests.end(), {ANDROID_LENS_FOCUS_DISTANCE, ANDROID_CONTROL_AF_REGIONS});
+    for (uint32_t t = OWN_TIME; t < OWN_END; t++) if (OWN[t - OWN_TIME].use == 'q') requests.push_back(t);
+    std::vector<int32_t> results = requests;
+    for (uint32_t t = OWN_TIME; t < OWN_END; t++) if (OWN[t - OWN_TIME].use == 'r') results.push_back(t);
+    if (!lens) results.push_back(ANDROID_LENS_APERTURE);
+    for (int32_t k : {ANDROID_CONTROL_AE_STATE, ANDROID_CONTROL_AF_STATE, ANDROID_CONTROL_AWB_STATE, ANDROID_FLASH_STATE, ANDROID_LENS_STATE, ANDROID_REQUEST_PIPELINE_DEPTH, ANDROID_SENSOR_TIMESTAMP, ANDROID_STATISTICS_LENS_SHADING_MAP_MODE, ANDROID_STATISTICS_SCENE_FLICKER})
         results.push_back(k);
-    p.put(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, requests, sizeof requests / 4);
+    p.put(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, requests.data(), requests.size());
     p.put(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, results.data(), results.size());
     std::vector<int32_t> own;
     for (size_t i = 0; i < get_camera_metadata_entry_count(p.m); i++) {
@@ -182,22 +226,31 @@ static CameraMetadata properties() {
     return p.out();
 }
 
-static CameraMetadata defaults(RequestTemplate type) {
+static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     Metadata p;
     int intent = type == RequestTemplate::STILL_CAPTURE ? ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE
                : type == RequestTemplate::VIDEO_RECORD ? ANDROID_CONTROL_CAPTURE_INTENT_VIDEO_RECORD
+               : type == RequestTemplate::MANUAL ? ANDROID_CONTROL_CAPTURE_INTENT_MANUAL
                : type == RequestTemplate::VIDEO_SNAPSHOT ? ANDROID_CONTROL_CAPTURE_INTENT_VIDEO_SNAPSHOT
                                                          : ANDROID_CONTROL_CAPTURE_INTENT_PREVIEW;
     p.bytes(ANDROID_CONTROL_CAPTURE_INTENT, {intent});
     p.bytes(ANDROID_COLOR_CORRECTION_ABERRATION_MODE, {ANDROID_COLOR_CORRECTION_ABERRATION_MODE_OFF});
     p.bytes(ANDROID_CONTROL_MODE, {ANDROID_CONTROL_MODE_AUTO});
-    p.bytes(ANDROID_CONTROL_AE_MODE, {ANDROID_CONTROL_AE_MODE_ON});
+    p.bytes(ANDROID_CONTROL_AE_MODE, {type == RequestTemplate::MANUAL ? ANDROID_CONTROL_AE_MODE_OFF : ANDROID_CONTROL_AE_MODE_ON});
+    p.set<int64_t>(ANDROID_SENSOR_EXPOSURE_TIME, {20000000});
+    p.set<int32_t>(ANDROID_SENSOR_SENSITIVITY, {400});
+    p.set<int64_t>(ANDROID_SENSOR_FRAME_DURATION, {FRAME_NS});
+    p.set<float>(ANDROID_LENS_APERTURE, {about.widest / 100.f});
+    if (about.able & ABLE_FOCUS) p.set<float>(ANDROID_LENS_FOCUS_DISTANCE, {0});
+    p.set<int64_t>(OWN_TIME, {0});
+    for (uint32_t t : {OWN_ISO, OWN_KELVIN, OWN_METERING, OWN_ZOOM}) p.set<int32_t>(t, {0});
+    p.set<float>(OWN_APERTURE, {0});
     p.bytes(ANDROID_CONTROL_AE_LOCK, {0});
     p.bytes(ANDROID_CONTROL_AE_ANTIBANDING_MODE, {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
     p.bytes(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, {ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE});
     p.set<int32_t>(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, {0});
     p.set<int32_t>(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, {5, 15});
-    p.bytes(ANDROID_CONTROL_AF_MODE, {ANDROID_CONTROL_AF_MODE_OFF});
+    p.bytes(ANDROID_CONTROL_AF_MODE, {!(about.able & ABLE_FOCUS) || type == RequestTemplate::MANUAL ? ANDROID_CONTROL_AF_MODE_OFF : ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE});
     p.bytes(ANDROID_CONTROL_AF_TRIGGER, {ANDROID_CONTROL_AF_TRIGGER_IDLE});
     p.bytes(ANDROID_CONTROL_AWB_MODE, {ANDROID_CONTROL_AWB_MODE_AUTO});
     p.bytes(ANDROID_CONTROL_AWB_LOCK, {0});
@@ -210,7 +263,7 @@ static CameraMetadata defaults(RequestTemplate type) {
     p.bytes(ANDROID_JPEG_QUALITY, {95});
     p.bytes(ANDROID_JPEG_THUMBNAIL_QUALITY, {90});
     p.set<int32_t>(ANDROID_JPEG_THUMBNAIL_SIZE, {0, 0});
-    p.set<float>(ANDROID_LENS_FOCAL_LENGTH, {16});
+    p.set<float>(ANDROID_LENS_FOCAL_LENGTH, {about.focal_least / 10.f});
     p.bytes(ANDROID_LENS_OPTICAL_STABILIZATION_MODE, {ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
     p.bytes(ANDROID_NOISE_REDUCTION_MODE, {ANDROID_NOISE_REDUCTION_MODE_OFF});
     p.set<int32_t>(ANDROID_SCALER_CROP_REGION, {0, 0, PHOTO_WIDTH, PHOTO_HEIGHT});
@@ -249,19 +302,38 @@ class Hardware {
         size = s.st_size;
         return true;
     }
+    void wish(const live_wish& w) {
+        if (!memcmp(&w, const_cast<live_wish*>(&shared->wish), sizeof w)) return;
+        unsigned number = shared->wishes;
+        shared->wishes = ++number | 1;
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        memcpy(const_cast<live_wish*>(&shared->wish), &w, sizeof w);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        shared->wishes = (number | 1) + 1;
+    }
+    live_wish wished() {
+        live_wish w;
+        memcpy(&w, const_cast<live_wish*>(&shared->wish), sizeof w);
+        return w;
+    }
+    live_state state() {
+        live_state s;
+        memcpy(&s, const_cast<live_state*>(&shared->state), sizeof s);
+        return s;
+    }
     // Waits for a picture that is newer than "last". Gives up after a while and returns the one there is.
-    const uint8_t* picture(unsigned& last, unsigned& exposure_us, unsigned& iso) {
+    const uint8_t* picture(unsigned& last) {
         shared->wanted++;
         for (int ms = 0; shared->newest == last && ms < 500; ms += 5) usleep(5000);
         last = shared->newest;
         std::atomic_thread_fence(std::memory_order_acquire);
-        exposure_us = shared->exposure_us;
-        iso = shared->iso;
         return last ? reinterpret_cast<uint8_t*>(shared) + LIVE_START + size_t(shared->width) * shared->height * 2 * (last % LIVE_PICTURES) : nullptr;
     }
     // Takes a photo. Returns the size of the JPEG, or a negative number.
-    int photo(uint8_t* to, int room, const std::atomic<bool>& stop) {
+    int photo(uint8_t* to, int room, const live_wish& w, const std::atomic<bool>& stop) {
         unsigned number = shared->photo_wanted + 1;
+        memcpy(const_cast<live_wish*>(&shared->photo), &w, sizeof w);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
         shared->photo_wanted = number;
         for (int64_t end = now() + 60000000000ll; shared->photo_done != number;) {
             if (shared->photo_error == number || stop || now() > end) return -1;
@@ -276,6 +348,63 @@ class Hardware {
     }
 };
 static Hardware hardware;
+
+// What an app asks for, in the camera program's words
+
+struct Settings {
+    const camera_metadata_t* m;
+    template <class T> const T* all(uint32_t tag, size_t least = 1) const {
+        camera_metadata_ro_entry_t e;
+        return find_camera_metadata_ro_entry(m, tag, &e) || e.count < least ? nullptr : reinterpret_cast<const T*>(e.data.u8);
+    }
+    template <class T> T get(uint32_t tag, T otherwise) const {
+        const T* v = all<T>(tag);
+        return v ? *v : otherwise;
+    }
+};
+
+struct Region { bool given = false; unsigned x = 500, y = 500, size = 0; };
+static Region region(const Settings& s, uint32_t tag) {
+    const int32_t* r = s.all<int32_t>(tag, 5);
+    if (!r || !r[4] || r[2] <= r[0] || r[3] <= r[1]) return {};
+    auto part = [](int64_t v, int of) { return unsigned(std::min<int64_t>(std::max<int64_t>(v * 1000 / of, 0), 1000)); };
+    return {true, part((int64_t(r[0]) + r[2]) / 2, PHOTO_WIDTH), part((int64_t(r[1]) + r[3]) / 2, PHOTO_HEIGHT), part(r[2] - r[0], PHOTO_WIDTH)};
+}
+
+static live_wish wish_of(const Settings& s, const live_wish& before) {
+    live_wish w = {};
+    int all = s.get<uint8_t>(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_AUTO), light = s.get<uint8_t>(ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON), white = s.get<uint8_t>(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_AUTO);
+    int focus = s.get<uint8_t>(ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_MODE_OFF), trigger = s.get<uint8_t>(ANDROID_CONTROL_AF_TRIGGER, ANDROID_CONTROL_AF_TRIGGER_IDLE);
+    if (all == ANDROID_CONTROL_MODE_OFF || light == ANDROID_CONTROL_AE_MODE_OFF) {
+        w.time_us = std::max<int64_t>(s.get<int64_t>(ANDROID_SENSOR_EXPOSURE_TIME, 20000000) / 1000, 1);
+        w.iso = std::max(s.get<int32_t>(ANDROID_SENSOR_SENSITIVITY, 400), 100);
+        w.aperture = s.get<float>(ANDROID_LENS_APERTURE, 0) * 100 + .5f;
+    } else {
+        w.time_us = s.get<int64_t>(OWN_TIME, 0) / 1000;
+        w.iso = s.get<int32_t>(OWN_ISO, 0);
+        w.aperture = s.get<float>(OWN_APERTURE, 0) * 100 + .5f;
+        w.brighter = std::min(std::max(s.get<int32_t>(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0), -MOST_STEPS), +MOST_STEPS);
+        if (s.get<uint8_t>(ANDROID_CONTROL_AE_LOCK, 0)) w.hold |= HOLD_EXPOSURE;
+    }
+    bool single = s.get<uint8_t>(ANDROID_FLASH_MODE, ANDROID_FLASH_MODE_OFF) == ANDROID_FLASH_MODE_SINGLE;
+    w.flash = single || light == ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH ? FLASH_ALWAYS : light == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH ? FLASH_IF_DARK : FLASH_NEVER;
+
+    for (auto& l : LAMPS) if (l.mode == white) w.kelvin = l.kelvin;
+    if (int k = s.get<int32_t>(OWN_KELVIN, 0)) w.kelvin = k;
+    if (s.get<uint8_t>(ANDROID_CONTROL_AWB_LOCK, 0) || white == ANDROID_CONTROL_AWB_MODE_OFF) w.hold |= HOLD_WHITE;
+
+    Region light_at = region(s, ANDROID_CONTROL_AE_REGIONS), focus_at = region(s, ANDROID_CONTROL_AF_REGIONS);
+    w.metering = light_at.given ? int(METER_SPOT) : s.get<int32_t>(OWN_METERING, METER_ALL);
+    w.spot_x = light_at.x, w.spot_y = light_at.y;
+    w.focus = all == ANDROID_CONTROL_MODE_OFF || focus == ANDROID_CONTROL_AF_MODE_OFF ? FOCUS_BY_HAND : focus == ANDROID_CONTROL_AF_MODE_AUTO ? FOCUS_ONCE : FOCUS_FOLLOW;
+    w.distance = std::max(s.get<float>(ANDROID_LENS_FOCUS_DISTANCE, 0), 0.f) * 1000 + .5f;
+    w.focus_x = focus_at.x, w.focus_y = focus_at.y, w.focus_size = focus_at.size;
+    w.focus_start = before.focus_start + (trigger == ANDROID_CONTROL_AF_TRIGGER_START);
+    w.focus_stop = before.focus_stop + (trigger == ANDROID_CONTROL_AF_TRIGGER_CANCEL);
+    w.zoom = s.get<int32_t>(OWN_ZOOM, 0);
+    w.quality = s.get<uint8_t>(ANDROID_JPEG_QUALITY, 95);
+    return w;
+}
 
 // Pictures
 
@@ -356,6 +485,7 @@ class Session : public BnCameraDeviceSession {
         std::vector<uint8_t> settings;
         struct Out { int stream; int64_t id; std::shared_ptr<Mapped> to; ndk::ScopedFileDescriptor fence; };
         std::vector<Out> outs;
+        live_wish wish;
     };
     std::shared_ptr<ICameraDeviceCallback> android;
     std::mutex lock;
@@ -365,8 +495,10 @@ class Session : public BnCameraDeviceSession {
     std::atomic<bool> ended{false}, flushing{false};
     std::map<std::pair<int, int64_t>, std::shared_ptr<Mapped>> buffers;
     std::vector<uint8_t> settings;
+    live_wish wished;
     std::thread worker, saver;
     unsigned last = 0;
+    bool finger = false;
 
     void error(int frame, int stream, ErrorCode code) {
         NotifyMsg m;
@@ -400,27 +532,55 @@ class Session : public BnCameraDeviceSession {
         all.push_back(std::move(r));
         android->processCaptureResult(all);
     }
+    // Android's words for the focus depend on who started it: the camera by itself, or somebody's finger.
+    int focus_state(const live_wish& w, const live_state& is) {
+        if (w.focus == FOCUS_BY_HAND) return ANDROID_CONTROL_AF_STATE_INACTIVE;
+        if (finger) {
+            if (is.focus_number != w.focus_start || is.focus == FOCUS_SEARCHES) return ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN;
+            return is.focus == FOCUS_SHARP ? ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED : ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
+        }
+        if (w.focus == FOCUS_ONCE) return ANDROID_CONTROL_AF_STATE_INACTIVE;
+        return is.focus == FOCUS_SEARCHES ? ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN : is.focus == FOCUS_SHARP ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED : ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED;
+    }
     void serve(Work& w) {
-        unsigned exposure = 0, iso = 0;
-        const uint8_t* picture = hardware.picture(last, exposure, iso);
+        const camera_metadata_t* asked = reinterpret_cast<const camera_metadata_t*>(w.settings.data());
+        Settings settings{asked};
+        live_wish wish = wish_of(settings, wished);
+        bool only_photo = std::all_of(w.outs.begin(), w.outs.end(), [](auto& o) { return o.to && o.to->format == HAL_PIXEL_FORMAT_BLOB; });
+        if (!only_photo) {  // the photo has settings of its own, and live view keeps the ones it has
+            if (wish.focus_start != wished.focus_start) finger = true;
+            else if (wish.focus_stop != wished.focus_stop || wish.focus != wished.focus) finger = false;
+            hardware.wish(wished = wish);
+        }
+        const uint8_t* picture = only_photo ? nullptr : hardware.picture(last);
+        live_state is = hardware.state();
         int64_t time = now();
         NotifyMsg shutter;
         shutter.set<NotifyMsg::shutter>(ShutterMsg{w.number, time, time});
         android->notify({shutter});
 
         Metadata m;
-        camera_metadata_t* old = reinterpret_cast<camera_metadata_t*>(w.settings.data());
-        if (!w.settings.empty()) append_camera_metadata(m.m, old);
-        m.bytes(ANDROID_CONTROL_AE_STATE, {ANDROID_CONTROL_AE_STATE_CONVERGED});
-        m.bytes(ANDROID_CONTROL_AF_STATE, {ANDROID_CONTROL_AF_STATE_INACTIVE});
-        m.bytes(ANDROID_CONTROL_AWB_STATE, {ANDROID_CONTROL_AWB_STATE_CONVERGED});
-        m.bytes(ANDROID_FLASH_STATE, {ANDROID_FLASH_STATE_UNAVAILABLE});
-        m.set<float>(ANDROID_LENS_APERTURE, {3.5});
-        m.bytes(ANDROID_LENS_STATE, {ANDROID_LENS_STATE_STATIONARY});
+        append_camera_metadata(m.m, asked);
+        bool manual = wish.time_us && wish.iso, dark = wish.flash == FLASH_IF_DARK && is.photo_iso >= 800;
+        m.bytes(ANDROID_CONTROL_AE_STATE, {manual ? ANDROID_CONTROL_AE_STATE_INACTIVE : wish.hold & HOLD_EXPOSURE ? ANDROID_CONTROL_AE_STATE_LOCKED : !is.settled ? ANDROID_CONTROL_AE_STATE_SEARCHING
+                                         : dark ? ANDROID_CONTROL_AE_STATE_FLASH_REQUIRED : ANDROID_CONTROL_AE_STATE_CONVERGED});
+        m.bytes(ANDROID_CONTROL_AF_STATE, {focus_state(wish, is)});
+        m.bytes(ANDROID_CONTROL_AWB_STATE, {wish.hold & HOLD_WHITE ? ANDROID_CONTROL_AWB_STATE_LOCKED : wish.kelvin ? ANDROID_CONTROL_AWB_STATE_INACTIVE : ANDROID_CONTROL_AWB_STATE_CONVERGED});
+        m.bytes(ANDROID_FLASH_STATE, {!(hardware.about().able & ABLE_FLASH) ? ANDROID_FLASH_STATE_UNAVAILABLE : is.flash_ready ? ANDROID_FLASH_STATE_READY : ANDROID_FLASH_STATE_CHARGING});
+        m.set<float>(ANDROID_LENS_APERTURE, {is.aperture / 100.f});
+        m.set<float>(ANDROID_LENS_FOCUS_DISTANCE, {dioptres(is.distance)});
+        m.bytes(ANDROID_LENS_STATE, {is.focus == FOCUS_SEARCHES ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY});
+        m.set<int64_t>(OWN_PHOTO_TIME, {is.photo_us * 1000ll});
+        m.set<int32_t>(OWN_PHOTO_ISO, {int32_t(is.photo_iso)});
+        m.set<float>(OWN_PHOTO_APERTURE, {is.photo_aperture / 100.f});
+        m.set<int32_t>(OWN_OFF, {is.off});
+        m.set<float>(OWN_FOCAL, {is.focal / 10.f});
+        m.set<int32_t>(OWN_FLASH_READY, {int32_t(is.flash_ready)});
+        m.put(OWN_BARS, is.bars, LIVE_BARS);
         m.bytes(ANDROID_REQUEST_PIPELINE_DEPTH, {4});
         m.set<int64_t>(ANDROID_SENSOR_TIMESTAMP, {time});
-        m.set<int64_t>(ANDROID_SENSOR_EXPOSURE_TIME, {exposure * 1000ll});
-        m.set<int32_t>(ANDROID_SENSOR_SENSITIVITY, {int32_t(iso)});
+        m.set<int64_t>(ANDROID_SENSOR_EXPOSURE_TIME, {is.exposure_us * 1000ll});
+        m.set<int32_t>(ANDROID_SENSOR_SENSITIVITY, {int32_t(is.iso)});
         m.bytes(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE, {ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF});
         m.bytes(ANDROID_STATISTICS_SCENE_FLICKER, {ANDROID_STATISTICS_SCENE_FLICKER_NONE});
 
@@ -435,7 +595,7 @@ class Session : public BnCameraDeviceSession {
             }
             if (good && o.to->format == HAL_PIXEL_FORMAT_BLOB) {
                 std::lock_guard<std::mutex> l(lock);
-                Work photo{w.number, {}, {}};
+                Work photo{w.number, {}, {}, wish};
                 photo.outs.push_back(std::move(o));
                 photos.push_back(std::move(photo));
                 news.notify_all();
@@ -457,7 +617,7 @@ class Session : public BnCameraDeviceSession {
     void save(Work& w) {
         const Work::Out& o = w.outs[0];
         int64_t start = now();
-        CameraBlob end{CameraBlobId::JPEG, flushing ? -1 : hardware.photo(o.to->at, o.to->size - int(sizeof(CameraBlob)), flushing)};
+        CameraBlob end{CameraBlobId::JPEG, flushing ? -1 : hardware.photo(o.to->at, o.to->size - int(sizeof(CameraBlob)), w.wish, flushing)};
         bool good = end.blobSizeBytes > 0;
         if (good) memcpy(o.to->at + o.to->width - sizeof end, &end, sizeof end);  // Android looks for it at the end of the width it asked for
         else error(w.number, o.stream, ErrorCode::ERROR_BUFFER);
@@ -499,7 +659,7 @@ class Session : public BnCameraDeviceSession {
     }
 
   public:
-    explicit Session(std::shared_ptr<ICameraDeviceCallback> callback) : android(std::move(callback)), worker([this] { run(); }), saver([this] { run_photos(); }) {}
+    explicit Session(std::shared_ptr<ICameraDeviceCallback> callback) : android(std::move(callback)), wished(hardware.wished()), worker([this] { run(); }), saver([this] { run_photos(); }) {}
     ~Session() { end(); }
     void end() {
         {
@@ -545,8 +705,8 @@ class Session : public BnCameraDeviceSession {
         return ok();
     }
     ScopedAStatus constructDefaultRequestSettings(RequestTemplate type, CameraMetadata* out) override {
-        if (type == RequestTemplate::MANUAL || type == RequestTemplate::ZERO_SHUTTER_LAG) return refuse(Status::ILLEGAL_ARGUMENT);
-        *out = defaults(type);
+        if (type == RequestTemplate::ZERO_SHUTTER_LAG) return refuse(Status::ILLEGAL_ARGUMENT);
+        *out = defaults(type, hardware.about());
         return ok();
     }
     ScopedAStatus flush() override {
@@ -570,7 +730,7 @@ class Session : public BnCameraDeviceSession {
         for (auto& r : requests) {
             if (!r.settings.metadata.empty()) settings = r.settings.metadata;
             if (settings.empty() || r.outputBuffers.empty() || r.inputBuffer.streamId >= 0) return refuse(Status::ILLEGAL_ARGUMENT);
-            Work w{r.frameNumber, settings, {}};
+            Work w{r.frameNumber, settings, {}, {}};
             for (auto& b : r.outputBuffers) {
                 auto& known = buffers[{b.streamId, b.bufferId}];
                 if (!b.buffer.fds.empty()) known = std::make_shared<Mapped>(b.buffer);
@@ -593,7 +753,9 @@ class Device : public BnCameraDevice {
 
   public:
     ScopedAStatus getCameraCharacteristics(CameraMetadata* out) override {
-        *out = properties();
+        for (int s = 0; !hardware.open() && s < 20; s++) sleep(1);  // Android asks once, when it starts, and keeps the answer
+        if (!hardware.open()) return refuse(Status::INTERNAL_ERROR);
+        *out = properties(hardware.about());
         return ok();
     }
     ScopedAStatus getPhysicalCameraCharacteristics(const std::string&, CameraMetadata*) override { return refuse(Status::ILLEGAL_ARGUMENT); }
@@ -629,7 +791,17 @@ class Provider : public BnCameraProvider {
 
   public:
     ScopedAStatus setCallback(const std::shared_ptr<ICameraProviderCallback>&) override { return ok(); }  // nothing ever changes
-    ScopedAStatus getVendorTags(std::vector<VendorTagSection>*) override { return ok(); }
+    ScopedAStatus getVendorTags(std::vector<VendorTagSection>* out) override {
+        VendorTagSection s;
+        s.sectionName = OWN_SECTION;
+        for (uint32_t t = OWN_TIME; t < OWN_END; t++) {
+            VendorTag v;
+            v.tagId = int32_t(t), v.tagName = OWN[t - OWN_TIME].name, v.tagType = CameraMetadataType(OWN[t - OWN_TIME].type);
+            s.tags.push_back(v);
+        }
+        out->push_back(s);
+        return ok();
+    }
     ScopedAStatus getCameraIdList(std::vector<std::string>* out) override {
         out->push_back(NAME);
         return ok();
@@ -648,6 +820,7 @@ class Provider : public BnCameraProvider {
 };
 
 int main() {
+    set_camera_metadata_vendor_ops(&own_tags);
     ABinderProcess_setThreadPoolMaxThreadCount(4);
     ABinderProcess_startThreadPool();
     auto provider = ndk::SharedRefBase::make<Provider>();

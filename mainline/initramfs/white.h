@@ -6,7 +6,7 @@
 #include "divide.h"
 
 #define WHITE_1		256
-#define WHITE_LEAST	300	/* daylight has much red, a light bulb much blue: Sony's gains were red 646 to 665 and blue 479 to 481 in a room with both lamps and a window */
+#define WHITE_LEAST	280	/* daylight has much red, a light bulb much blue: Sony's gains were red 646 to 665 and blue 479 to 481 in a room with both lamps and a window */
 #define WHITE_MOST	1000
 #define PHOTO_UNIT	0x100000
 
@@ -47,4 +47,16 @@ static inline unsigned int white_step(unsigned int gain, int off, const struct t
 	change = change > gain / 4 ? gain / 4 : change;
 	gain = off > 0 ? gain - change : gain + change;
 	return gain < WHITE_LEAST ? WHITE_LEAST : gain > WHITE_MOST ? WHITE_MOST : gain;
+}
+
+/* The gains for light of a colour temperature: 2500 K, 3000 K and so on. From the public matrix of this sensor family (dcraw's, for the ILCE-6000) and the colour of daylight, below 4000 K of a hot body. tools/white_table.py makes the numbers. */
+static inline struct white white_kelvin(unsigned int kelvin)
+{
+	static const struct white at[] = { { 358, 797 }, { 432, 633 }, { 495, 535 }, { 556, 490 }, { 606, 443 }, { 649, 408 }, { 685, 382 }, { 716, 362 }, { 742, 345 }, { 765, 332 }, { 785, 322 }, { 802, 313 }, { 817, 305 }, { 830, 299 }, { 842, 294 }, { 852, 289 } };
+	unsigned int i, part;
+
+	kelvin = kelvin < 2500 ? 2500 : kelvin > 9999 ? 9999 : kelvin;
+	i = (kelvin - 2500) / 500;
+	part = kelvin - 2500 - i * 500;
+	return (struct white){ (at[i].red * (500 - part) + at[i + 1].red * part) / 500, (at[i].blue * (500 - part) + at[i + 1].blue * part) / 500 };
 }

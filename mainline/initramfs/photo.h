@@ -2,8 +2,9 @@
 /* A full-size photo in the middle of live view: which lists of register writes it needs, and the order of the steps. */
 #include "liveview.h"
 #include "still.h"
+#include "shutter.h"
 
-struct photo_lists { struct list capture, develop, back; };
+struct photo_lists { struct list capture, shutter, develop, back; };	/* shutter: capture with the mechanical shutter. Without that file there are no times below PHOTO_LEAST */
 
 static struct list list_from(const char *dir, const char *name)
 {
@@ -19,6 +20,9 @@ static void photo_prepare(struct photo_lists *p, const char *dir)
 	char path[200];
 
 	p->capture = list_from(dir, "capture.ops");
+	snprintf(path, sizeof(path), "%s/shutter.ops", dir);
+	if (!access(path, 0))
+		p->shutter = list_load(path);
 	p->develop = list_from(dir, "develop.ops");
 	p->back = list_from(dir, "back.ops");
 	snprintf(path, sizeof(path), "%s/table.bin", dir);
@@ -26,8 +30,41 @@ static void photo_prepare(struct photo_lists *p, const char *dir)
 		stop("the table for the development is not complete", 0, 0);
 }
 
-/* Take a photo and develop it, while live view rests. A second process keeps the last picture on the screen. Then live view can begin again, also after an error. Returns 0, or which step failed: 1 capture, 2 develop, 4 back. */
-static int photo_take(struct live *l, const struct photo_lists *p)
+static struct shutter shutter;
+static int shutter_holds;	/* the driver of the buttons (drivers/front-cxd90014.c) is silent, the same port talks about a photo */
+
+static void shutter_hold(int on)
+{
+	int fd = open("/sys/bus/platform/devices/f2405600.front/hold", O_WRONLY);
+
+	if (fd >= 0 && write(fd, on ? "1" : "0", 1) == 1)
+		shutter_holds = on;
+	close(fd);
+}
+
+/* Call this now and then: the buttons can be read again as soon as the power chip has finished with a photo. */
+static void shutter_release(void)
+{
+	if (shutter_holds && shutter_rested())
+		shutter_hold(0);
+}
+
+/* The marks in shutter.ops */
+static int shutter_call(unsigned int what)
+{
+	static int (*const calls[])(struct shutter *) = { shutter_begin, shutter_light, shutter_read, shutter_end };
+	unsigned int begin = now_us();
+
+	if (what == CALLS) {
+		shutter_hold(1);
+		while (!shutter_rested() && now_us() - begin < 50000)
+			;
+	}
+	return what - CALLS >= 4 || calls[what - CALLS](&shutter);
+}
+
+/* Take a photo and develop it, while live view rests. capture: one of the two lists for that. A second process keeps the last picture on the screen. Then live view can begin again, also after an error. Returns 0, or which step failed: 1 capture, 2 develop, 4 back. */
+static int photo_take(struct live *l, const struct photo_lists *p, const struct list *capture)
 {
 	static volatile int *busy;
 	int child, status, failed;
@@ -43,7 +80,7 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 		_exit(0);
 	}
 	request();
-	failed = play(&p->capture) ? 1 : play(&p->develop) ? 2 : 0;
+	failed = play(capture) ? 1 : play(&p->develop) ? 2 : 0;
 	if (play(&p->back))
 		failed |= 4;
 	*busy = 0;
@@ -52,18 +89,38 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 	return failed;
 }
 
-/* Set the lists to the light and the white balance that live view found, then take the photo. */
-static int photo_take_automatic(struct live *l, const struct photo_lists *p, struct exif *e)
+/* Set the lists to what the photographer wants, and to the light and the white balance that live view found, then take the photo. */
+static int photo_take_automatic(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
 {
-	struct light light = photo_light(&p->capture, l->meter.wanted ? l->meter.wanted : l->meter.light);
+	int off, status;
+	struct exposure x = live_decide(l, w, &off);
+	const struct list *capture = &p->capture;
+	struct light light = { amount(x.time), amount(x.gain + 8 * STOP) };
+	struct white white = w->kelvin ? white_kelvin(w->kelvin) : l->meter.white;
+	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = 16, .white_chosen = !!w->kelvin };
 	unsigned int begin = now_us();
-	int status;
 
-	exif_make(e, time(0), light.time, light.gain * 100 / GAIN_1);
-	photo_white(&p->capture, l->meter.white);
-	photo_white(&p->develop, l->meter.white);
+	if (light.time < PHOTO_LEAST && p->shutter.count && !shutter_set(&shutter, light.time, l->lens && l->lens->able & ABLE_APERTURE ? x.aperture : 4 * STOP)) {
+		capture = &p->shutter;
+		play_call = shutter_call;
+	} else if (light.time < PHOTO_LEAST) {
+		light.time = PHOTO_LEAST;
+	}
+	photo_light(capture, light);
+	facts.us = light.time;
+	facts.program = w->time_us && (w->aperture || w->iso) ? 1 : w->time_us ? 4 : w->aperture ? 3 : 2;
+	facts.metering = w->metering == METER_CENTRE ? 2 : w->metering == METER_SPOT ? 3 : 5;
+	if (l->lens && l->lens->able & ABLE_APERTURE)
+		facts.aperture = aperture_name(x.aperture);
+	if (l->lens && l->lens->state.focal)
+		facts.focal = l->lens->state.focal;
+	if (l->lens && l->lens->focal_least == 160 && l->lens->focal_most == 500)
+		facts.lens = "E PZ 16-50mm F3.5-5.6 OSS";
+	exif_make(e, time(0), &facts);
+	photo_white(capture, white);
+	photo_white(&p->develop, white);
 	photo_white(&p->back, l->meter.white);
-	status = photo_take(l, p);
-	printf("photo taken in %u ms, %d: %u us of light, ISO %u, white balance %u %u\n", (now_us() - begin) / 1000, status, light.time, light.gain * 100 / GAIN_1, l->meter.white.red, l->meter.white.blue);
+	status = photo_take(l, p, capture);
+	printf("photo taken in %u ms, %d: %u us of light, ISO %u, %d thirds off, white balance %u %u\n", (now_us() - begin) / 1000, status, light.time, ISO(x.gain), thirds(off), white.red, white.blue);
 	return status;
 }

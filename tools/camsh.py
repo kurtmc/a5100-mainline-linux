@@ -130,6 +130,19 @@ class Camera:
         os.close(fd); say('%d MB in %.0f s, %s' % (sent >> 20, time.time() - start, took.strip().replace('\n', ', ')))
         return took.split('\n')[0] == expected
 
+    def fetch(self, remote, seconds=20):
+        """Get a large file through the second serial port. The console is a poor way for that: its text gets damaged or stops when the camera is busy."""
+        size, right = int(self.run('wc -c < ' + remote)[1]), self.run('md5sum ' + remote)[1][:32].decode()
+        fd = os.open(ports()[1], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); tty.setraw(fd, termios.TCSANOW); termios.tcflush(fd, termios.TCIFLUSH)
+        self.run('stty raw -echo < /dev/ttyGS1; (cat "%s" > /dev/ttyGS1 2>/dev/null &) ' % remote)
+        data, end = bytearray(), time.time() + seconds
+        while len(data) < size and time.time() < end:
+            if select.select([fd], [], [], .3)[0]: data += os.read(fd, 1 << 16)
+        os.close(fd)
+        if len(data) != size or hashlib.md5(data).hexdigest() != right:
+            raise ValueError('%d of %d bytes arrived%s' % (len(data), size, '' if len(data) != size else ', damaged'))
+        return bytes(data)
+
     @alone
     def pull(self, remote):
         text = self.run('md5sum %s; base64 %s' % (remote, remote), 120)[1]

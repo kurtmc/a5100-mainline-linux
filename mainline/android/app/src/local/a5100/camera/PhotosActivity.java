@@ -40,6 +40,7 @@ import java.util.concurrent.Executors;
 /**
  * Looks at photos: all of them small, or one on the whole screen. The small pictures come out of the files (exif_small in mainline/initramfs/exif.h), so no photo is decoded for them.
  * A whole photo first appears as its small picture, and sharp as soon as it is decoded.
+ * Buttons: the arrows go from photo to photo. Up shows how a photo was taken. The zoom lever makes it larger, then the arrows move it, and smaller up to all photos. Menu deletes, after a question.
  */
 public class PhotosActivity extends Activity {
     private Photos photos;
@@ -72,17 +73,24 @@ public class PhotosActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (photos.back()) return;
         if (photos.isGrid() || getIntent().getData() != null) finish();
         else photos.show(-1);
     }
 
     @Override
     public boolean onKeyDown(int key, KeyEvent event) {
-        if (key == KeyEvent.KEYCODE_CAMERA) {
-            startActivity(new Intent(this, CameraActivity.class));
+        if (key == KeyEvent.KEYCODE_CAMERA || key == KeyEvent.KEYCODE_FOCUS || key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+            if (event.getRepeatCount() == 0) startActivity(new Intent(this, CameraActivity.class));
             return true;
         }
         return photos.key(key) || super.onKeyDown(key, event);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        photos.load(); // Android has asked about a photo of another app
+        photos.show(-1);
     }
 
     @Override
@@ -105,7 +113,10 @@ public class PhotosActivity extends Activity {
         private volatile Uri wanted; // the one on the whole screen
         private int open = -1, chosen = -1, top, bottom, scroll, from, dragged;
         private float downX, downY;
-        private boolean moved;
+        private boolean moved, details, asking;
+        private int larger = 1, middleX, middleY; // larger: 1, 2, 4 or 8 times. The middle of the part on the screen, in thousandths of the photo
+        private Bitmap part;
+        private String partOf = "", facts = "";
 
         Photos(Context c) {
             super(c);
@@ -144,9 +155,82 @@ public class PhotosActivity extends Activity {
         void show(int i) {
             open = i;
             dragged = 0;
+            larger = 1;
+            part = null;
+            asking = false;
+            facts = "";
             wanted = i < 0 ? null : all.get(i);
             setSystemUiVisibility(i < 0 ? SYSTEM_UI_FLAG_FULLSCREEN : SYSTEM_UI_FLAG_FULLSCREEN | SYSTEM_UI_FLAG_HIDE_NAVIGATION | SYSTEM_UI_FLAG_IMMERSIVE_STICKY | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
             invalidate();
+        }
+
+        /** Closes what is open over the photo. Returns whether there was something. */
+        boolean back() {
+            boolean something = asking || larger > 1;
+            asking = false;
+            larger = 1;
+            part = null;
+            invalidate();
+            return something;
+        }
+
+        private void delete() {
+            asking = false;
+            Uri uri = all.get(open);
+            try {
+                files.delete(uri, null, null);
+                int next = Math.min(open, all.size() - 2);
+                load();
+                show(next);
+            } catch (SecurityException e) { // a photo of another app: Android asks
+                try {
+                    ((Activity) getContext()).startIntentSenderForResult(MediaStore.createDeleteRequest(files, Collections.singletonList(uri)).getIntentSender(), 1, null, 0, 0, 0);
+                } catch (android.content.IntentSender.SendIntentException f) {
+                    Log.w(CameraActivity.TAG, "cannot delete " + uri, f);
+                }
+            }
+        }
+
+        private void askFacts(Uri uri) {
+            facts = " ";
+            smallWork.execute(() -> {
+                String s;
+                try (ParcelFileDescriptor f = files.openFileDescriptor(uri, "r")) {
+                    ExifInterface e = new ExifInterface(f.getFileDescriptor());
+                    double time = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0), aperture = e.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0), focal = e.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0), more = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_BIAS_VALUE, 0);
+                    int iso = e.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, 0);
+                    String date = e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
+                    s = (time > 0 ? Settings.timeName(Math.round(time * 1e9)) + "   " : "") + (aperture > 0 ? "F" + Settings.apertureName((float) aperture) + "   " : "") + (iso > 0 ? "ISO " + iso + "   " : "") + (more != 0 ? Settings.thirds((int) Math.round(more * 3)) + "   " : "")
+                            + (focal > 0 ? Math.round(focal) + " mm   " : "") + (date == null ? "" : date.substring(0, Math.min(16, date.length())).replaceFirst(":", "-").replaceFirst(":", "-"));
+                } catch (IOException | RuntimeException e) {
+                    s = "no details";
+                }
+                facts = s;
+                postInvalidate();
+            });
+        }
+
+        /** The part of a photo that the screen shows, out of the file. */
+        private void askPart(Uri uri) {
+            String key = uri + " " + larger + " " + middleX + " " + middleY;
+            if (key.equals(partOf)) return;
+            partOf = key;
+            int width = getWidth(), height = getHeight(), times = larger, mx = middleX, my = middleY;
+            bigWork.execute(() -> {
+                if (!key.equals(partOf)) return;
+                try (ParcelFileDescriptor f = files.openFileDescriptor(uri, "r")) {
+                    android.graphics.BitmapRegionDecoder d = android.graphics.BitmapRegionDecoder.newInstance(f);
+                    int h = d.getHeight() / times, w = h * width / height, x = Math.max(0, Math.min(d.getWidth() - w, d.getWidth() * mx / 1000 - w / 2)), y = Math.max(0, Math.min(d.getHeight() - h, d.getHeight() * my / 1000 - h / 2));
+                    BitmapFactory.Options o = new BitmapFactory.Options();
+                    for (o.inSampleSize = 1; h / (o.inSampleSize * 2) >= height; ) o.inSampleSize *= 2;
+                    Bitmap b = d.decodeRegion(new android.graphics.Rect(x, y, Math.min(d.getWidth(), x + w), y + h), o);
+                    d.recycle();
+                    if (key.equals(partOf)) part = b;
+                } catch (IOException | RuntimeException e) {
+                    Log.w(CameraActivity.TAG, "no part of " + uri, e);
+                }
+                postInvalidate();
+            });
         }
 
         void close() {
@@ -260,10 +344,21 @@ public class PhotosActivity extends Activity {
 
         @Override
         protected void onDraw(Canvas c) {
+            if (open >= all.size()) open = -1;
+            if (open >= 0 && larger > 1) {
+                askPart(all.get(open));
+                Bitmap b = part == null ? big.get(all.get(open)) : part;
+                if (b != null) picture(c, b, 0, 0, getWidth(), getHeight());
+                c.drawText(larger + "x", getWidth() - 24, getHeight() - 10, text);
+                return;
+            }
             if (open >= 0) {
                 one(c, open, dragged, true);
                 if (dragged < 0 && open + 1 < all.size()) one(c, open + 1, dragged + getWidth(), false);
                 if (dragged > 0 && open > 0) one(c, open - 1, dragged - getWidth(), false);
+                if (details && facts.isEmpty()) askFacts(all.get(open));
+                if (details) line(c, facts, 0);
+                if (asking) line(c, "Delete this photo?    Centre: yes    ?: no", getHeight() / 2 - 24);
                 return;
             }
             if (all.isEmpty()) c.drawText("no photos yet", getWidth() / 2f, getHeight() / 2f, text);
@@ -275,6 +370,13 @@ public class PhotosActivity extends Activity {
                 if (i == chosen) c.drawRect(x, y, x + w, y + h, text);
                 if (b != null) picture(c, b, x + GAP, y + GAP, w - 2 * GAP, h - 2 * GAP);
             }
+        }
+
+        private void line(Canvas c, String s, int y) {
+            Paint shade = new Paint();
+            shade.setColor(0xc0000000);
+            c.drawRect(0, y, getWidth(), y + (y == 0 ? 30 : 48), shade);
+            c.drawText(s, getWidth() / 2f, y + (y == 0 ? 20 : 30), text);
         }
 
         private void one(Canvas c, int i, int x, boolean sharp) {
@@ -305,12 +407,35 @@ public class PhotosActivity extends Activity {
         boolean key(int key) {
             int x = key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0, y = key == KeyEvent.KEYCODE_DPAD_UP ? -1 : key == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
             boolean centre = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER;
-            if (x == 0 && y == 0 && !centre) return false;
-            if (open >= 0) {
-                if (centre) show(-1);
-                else step(x + y);
+            int zoom = key == KeyEvent.KEYCODE_ZOOM_IN ? 1 : key == KeyEvent.KEYCODE_ZOOM_OUT ? -1 : 0;
+            if (key == KeyEvent.KEYCODE_MENU) {
+                asking = open >= 0 && !asking;
+                invalidate();
                 return true;
             }
+            if (x == 0 && y == 0 && zoom == 0 && !centre) return false;
+            if (asking) {
+                if (centre) delete();
+                return true;
+            }
+            if (open >= 0) {
+                if (zoom < 0 && larger == 1 || centre && larger == 1) show(-1);
+                else if (centre) back();
+                else if (zoom != 0) {
+                    if (larger == 1) middleX = middleY = 500;
+                    larger = zoom > 0 ? Math.min(8, larger * 2) : larger / 2;
+                    part = null;
+                } else if (larger > 1) {
+                    int half = 500 / larger;
+                    middleX = Math.max(half, Math.min(1000 - half, middleX + x * half));
+                    middleY = Math.max(half, Math.min(1000 - half, middleY + y * half));
+                } else if (y < 0) details = !details;
+                else step(x + y);
+                invalidate();
+                return true;
+            }
+            if (zoom < 0) return true;
+            centre |= zoom > 0;
             if (centre) {
                 if (chosen >= 0 && chosen < all.size()) show(chosen);
                 return true;
@@ -345,7 +470,10 @@ public class PhotosActivity extends Activity {
                     break;
                 case MotionEvent.ACTION_UP:
                     speed.computeCurrentVelocity(1000);
-                    if (open >= 0) {
+                    if (asking && open >= 0) {
+                        if (Math.abs(e.getY() - getHeight() / 2f) < 40 && e.getX() < getWidth() * .75f) delete();
+                        else back();
+                    } else if (open >= 0) {
                         if (moved) step(Math.abs(x) < 60 ? 0 : x < 0 ? 1 : -1);
                         else show(-1);
                     } else if (moved) {

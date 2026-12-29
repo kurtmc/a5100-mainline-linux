@@ -58,7 +58,7 @@ static int pressed(void)
 	return 0;
 }
 
-static void expose(void)
+static void sim_expose(void)
 {
 	static unsigned char *now, was[640 * 360 * 2];
 	unsigned int percent = 0;
@@ -99,7 +99,7 @@ static unsigned int rd(unsigned int a)
 	if (colour_until && t >= colour_until && !getenv("NOCOLOUR")) {
 		colour_until = 0;
 		*reg(0xf3040004) |= 2;
-		expose();
+		sim_expose();
 	}
 	if (reader_until && t >= reader_until) {
 		reader_until = 0;

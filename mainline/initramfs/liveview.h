@@ -6,6 +6,7 @@
  * A reader works through one picture and stops, so it is started again for every frame of the screen.
  * With l.copy set, somebody else gets a small copy of every picture (serve.c).
  * With l.automatic set, light time and gain follow the brightness of a small copy of every fifth picture (light.h), and the white balance makes its nearly grey parts grey (white.h).
+ * l.wish has what the photographer set, and live view shows what the photo will look like (android/camera/decide.h).
  */
 #ifdef SIMULATE
 #include "liveview_sim.h"
@@ -16,6 +17,7 @@
 #include "picture.h"
 #include "convert.h"
 #include "light.h"
+#include "../android/camera/decide.h"
 
 #define READER		0xf3441200
 #define READER_ON	3
@@ -30,8 +32,13 @@ enum { REST = 0, SCALING, COPYING, READING };
 struct meter {
 	int doing, measure;
 	unsigned int since, begin, line, sum, failed;
-	unsigned int light;	/* what the sensor gets, 0 if that is not known */
-	unsigned int wanted;	/* what would bring the brightness that light.h aims at. Can be more than live view is able to do */
+	int light;		/* time + gain of the sensor now (light.h), 0 if that is not known */
+	struct light sensor;	/* the same */
+	int need;		/* the light of a picture with the brightness that light.h aims at. Can be more than live view is able to do */
+	int off;		/* how much brighter than that the photo will be */
+	int settled;		/* the last measurement changed nothing */
+	unsigned char weight[WEIGHT_W * WEIGHT_H];	/* what counts how much for the brightness */
+	unsigned int bars[LIVE_BARS], counting[LIVE_BARS], weights;
 	struct tint tint[2];	/* of all points that are neither black nor white, and of the nearly grey ones */
 	struct white white;	/* what the picture gets */
 };
@@ -41,7 +48,11 @@ struct live {
 	const struct buffer *now;	/* the picture that is being corrected */
 	unsigned int shown;		/* the corrected picture on the screen */
 	unsigned int frame, taken, corrected, frames, busy;
-	int automatic;
+	int automatic, stopping;
+	struct live_wish wish;
+	const volatile struct live_shared *lens;	/* what the lens can do. 0: not known, like one fixed aperture */
+	int aperture;			/* of the lens now, in stops */
+	int hold_light;			/* the exposure stays, because the lens looks for the focus */
 	volatile int *copy;		/* 1: the small copy is complete, please take it. The other process sets it to 0 when it has it */
 	struct meter meter;
 };
@@ -91,15 +102,54 @@ static void live_show(struct live *l)
 	l->frames++;
 }
 
-static void live_light(struct live *l, unsigned int light)
+static void live_light(struct live *l, int light)
 {
-	struct light s = light_split(light, 14, STEADY, LIVE_MOST);
+	struct light s = live_split(light);
 
-	l->meter.light = s.time * s.gain / GAIN_1;
+	l->meter.sensor = s;
+	l->meter.light = stops(s.time) + stops(s.gain) - 8 * STOP;
 	l->meter.since = l->corrected;
 	l->c.shutter = LIVE_LINES - s.time * 3 / 40;
 	l->c.gain = SENSOR_GAIN(s.gain);
 	l->c.light = 1;
+}
+
+/* The exposure of the next photo */
+static struct exposure live_decide(struct live *l, const struct live_wish *w, int *off)
+{
+	static const struct live_shared fixed = { .widest = 350, .narrowest = 350, .time_least = 13760, .time_most = 500000 };
+
+	return decide(w, l->meter.need, l->lens ? l->lens : &fixed, off);
+}
+
+/* Live view becomes as bright as the photo will be, as far as it can. */
+static void live_follow(struct live *l)
+{
+	int light = light_of(live_decide(l, &l->wish, &l->meter.off)) + l->aperture, change = light - l->meter.light;
+
+	l->meter.settled = change > -STOP / 14 && change < STOP / 14;
+	if (!l->meter.settled)
+		live_light(l, light);
+}
+
+/* The aperture has changed. The pictures that are on their way still have the old one, so they do not count. */
+static void live_aperture(struct live *l, int aperture)
+{
+	l->aperture = aperture;
+	l->meter.since = l->corrected;
+	if (l->meter.need)
+		live_follow(l);
+}
+
+/* The photographer changed something. */
+static void live_wishes(struct live *l, const struct live_wish *w)
+{
+	l->wish = *w;
+	weights_make(l->meter.weight, w);
+	if (w->kelvin)
+		l->c.white = l->meter.white = white_kelvin(w->kelvin);
+	if (l->meter.need)
+		live_follow(l);
 }
 
 /* Make the picture's nearly grey points grey. If there are few of them, the average of all points. */
@@ -109,7 +159,7 @@ static void live_white(struct live *l)
 	const struct tint *t = &m->tint[m->tint[1].count > 360];
 	struct white w = m->white;
 
-	if (t->count < 360)
+	if (t->count < 360 || l->wish.kelvin || l->wish.hold & HOLD_WHITE)
 		return;
 	w.red = white_step(w.red, t->v, t, 6);	/* 2.2 for the gamma, times 1.4 for red and 1.8 for blue, times 2 */
 	w.blue = white_step(w.blue, t->u, t, 8);
@@ -125,7 +175,9 @@ static void live_begin(struct live *l)
 	l->frame = rd(FRAMES);
 	l->meter.doing = REST;
 	if (l->automatic)
-		live_light(l, l->meter.light ? l->meter.light : 5 * STEADY);
+		live_light(l, l->meter.light ? l->meter.light : stops(5 * STEADY));
+	if (!l->meter.weight[0] && !l->wish.metering)
+		weights_make(l->meter.weight, &l->wish);
 	if (l->automatic && !l->meter.white.red) {
 		l->meter.white = (struct white){ rd(0xf3014200) & 0xffff, rd(0xf3014204) >> 16 };	/* Sony's last choice */
 		if (!white_sane(l->meter.white))
@@ -140,9 +192,8 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 {
 	enum { STEP = 8, W = 640, H = 360, GREY = 24 };
 	struct meter *m = &l->meter;
-	unsigned int mean;
 
-	if (m->doing == REST && ready && (l->copy || l->corrected - m->since >= 5)) {
+	if (m->doing == REST && ready && !l->stopping && (l->copy || l->corrected - m->since >= 5)) {
 		convert_start(ready, SCALER_B, 0);
 		m->begin = now_us();
 		m->measure = l->corrected - m->since >= 5;
@@ -159,14 +210,19 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 		m->doing = small ? COPYING : REST;
 	} else if (m->doing == COPYING && !(l->copy && *l->copy)) {
 		m->doing = m->measure ? READING : REST;
-		m->line = m->sum = 0;
+		m->line = m->sum = m->weights = 0;
 		memset(m->tint, 0, sizeof(m->tint));
+		memset(m->counting, 0, sizeof(m->counting));
 	} else if (m->doing == READING) {
+		const unsigned char *weight = m->weight + m->line / STEP * WEIGHT_W;
+
 		for (unsigned int x = 0; x < W / 2; x += STEP / 2) {
 			unsigned int uyvy = small_picture[m->line * W / 2 + x], y = uyvy >> 8 & 255;
 			int u = (uyvy & 255) - 128, v = (uyvy >> 16 & 255) - 128;
 
-			m->sum += y * y;
+			m->sum += y * y * *weight;
+			m->weights += *weight++;
+			m->counting[y / (256 / LIVE_BARS)]++;
 			for (int i = 0; y >= 32 && y <= 220 && i <= (abs(u) <= GREY && abs(v) <= GREY); i++) {
 				m->tint[i].u += u;
 				m->tint[i].v += v;
@@ -179,14 +235,10 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 			return;
 		m->doing = REST;
 		live_white(l);
-		mean = m->sum / (W / STEP * (H / STEP)) + 1;
-		mean = divide(BRIGHTNESS * BRIGHTNESS * 64, mean);	/* 64: as bright as it should be */
-		mean = mean < 8 ? 8 : mean > 512 ? 512 : mean;
-		m->wanted = m->light * mean / 64;
-		if (m->wanted < 14)
-			m->wanted = 14;
-		if (mean < 61 || mean > 67)
-			live_light(l, m->wanted);
+		memcpy(m->bars, m->counting, sizeof(m->bars));
+		if (!(l->wish.hold & HOLD_EXPOSURE || l->hold_light) || !m->need)
+			m->need = m->light - l->aperture - brighter_than_wanted(divide(m->sum, m->weights + !m->weights));
+		live_follow(l);
 	}
 }
 
@@ -220,12 +272,17 @@ static unsigned int live_step(struct live *l)
 	return ready;
 }
 
-/* Finish the picture that is on its way, then stop the sensor's cycle. Gives up after 100 ms. */
+/* Finish the picture that is on its way, then stop the sensor's cycle. No measurement begins any more: one for each picture would cover the gap between two pictures, and a photo that does not begin
+ * in that gap often fails. Gives up after 100 ms. */
 static void live_stop(struct live *l)
 {
 	unsigned int begin = now_us();
 
+	l->stopping = 1;
 	while ((!cycle_rests(&l->c) || l->now || l->meter.doing == SCALING || l->meter.doing == COPYING) && now_us() - begin < 100000)
 		live_step(l);
+	if (now_us() - begin >= 100000)
+		printf("live view did not come to rest: half %u next %u armed %u at %u us, correcting %d, measuring %d\n", l->c.half, l->c.next, l->c.armed, (ticks() - l->c.sync_at) / 2, !!l->now, l->meter.doing);
+	l->stopping = 0;
 	cycle_end(&l->c);
 }

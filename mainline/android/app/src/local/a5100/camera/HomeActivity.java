@@ -45,6 +45,10 @@ public class HomeActivity extends Activity {
             startActivity(new Intent(this, CameraActivity.class));
             return true;
         }
+        if (key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+            startActivity(new Intent(this, PhotosActivity.class));
+            return true;
+        }
         return grid.key(key) || super.onKeyDown(key, event);
     }
 

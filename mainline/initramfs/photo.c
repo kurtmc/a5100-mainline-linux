@@ -98,7 +98,6 @@ int main(int argc, char **argv)
 	int was_pressed = 1, wanted = 0, full = argc > 4, saving = 0, status;	/* a button that is held from the start does not count */
 	static struct photo_lists lists;
 	static struct exif details;
-	struct light light;
 	static struct live l;
 
 	if (!seconds || seconds > 3600 || strlen(argv[1]) > 150 || (full && strlen(argv[4]) > 150))
@@ -129,7 +128,7 @@ int main(int argc, char **argv)
 		live_stop(&l);
 		last = now_us();
 		if (full) {
-			status = photo_take_automatic(&l, &lists, &details);
+			status = photo_take_automatic(&l, &lists, &l.wish, &details);
 			if (status & 3)
 				failed++;
 			else if (!(saving = fork()))
@@ -139,8 +138,7 @@ int main(int argc, char **argv)
 				saving = 0;
 			}
 		} else {
-			light = light_split(l.meter.light, 14, STEADY, LIVE_MOST);
-			exif_make(&details, time(0), light.time, light.gain * 100 / GAIN_1);
+			exif_make(&details, time(0), &(struct facts){ .us = l.meter.sensor.time, .iso = l.meter.sensor.gain * 100 / GAIN_1 });
 			status = take_small(&l, argv[1], &details);
 			photos += !status;
 			failed += !!status;

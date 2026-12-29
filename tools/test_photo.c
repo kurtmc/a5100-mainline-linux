@@ -17,7 +17,7 @@ int main(int argc, char **argv)
 
 	if (argc != 2 || !picture || !out || fread(picture, 1, IN, stdin) != IN)
 		return 1;
-	exif_make(&e, 1798500000, 20000, 400);
+	exif_make(&e, 1798500000, &(struct facts){ .us = 20000, .iso = 400, .aperture = 560, .focal = 350, .program = 3, .brighter = -2, .metering = 5, .flash = 16, .lens = "test lens" });
 	exif_small(&e, small, picture_small((unsigned int *)picture, small, sizeof(small)));
 	size = jpeg_write(out, ROOM, picture, WIDTH, HEIGHT, 95, &e);
 	f = fopen(argv[1], "wb");
