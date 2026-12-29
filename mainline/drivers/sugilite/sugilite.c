@@ -638,7 +638,23 @@ static const struct drm_ioctl_desc ioctls[] = {
 	DRM_IOCTL_DEF_DRV(SUGILITE_SUBMIT, submit_ioctl, DRM_RENDER_ALLOW),
 };
 
-DEFINE_DRM_GEM_DMA_FOPS(fops);
+/* /proc/PID/fdinfo says how much memory a program has */
+static void show_memory(struct drm_printer *p, struct drm_file *file) { drm_show_memory_stats(p, file); }
+
+static const struct file_operations fops = {
+	.owner = THIS_MODULE,
+	.open = drm_open,
+	.release = drm_release,
+	.unlocked_ioctl = drm_ioctl,
+	.compat_ioctl = drm_compat_ioctl,
+	.poll = drm_poll,
+	.read = drm_read,
+	.llseek = noop_llseek,
+	.mmap = drm_gem_mmap,
+	.show_fdinfo = drm_show_fdinfo,
+	.fop_flags = FOP_UNSIGNED_OFFSET,
+	DRM_GEM_DMA_UNMAPPED_AREA_FOPS
+};
 
 static const struct drm_driver driver = {
 	.driver_features = DRIVER_GEM | DRIVER_RENDER,
@@ -650,6 +666,7 @@ static const struct drm_driver driver = {
 	.ioctls = ioctls,
 	.num_ioctls = ARRAY_SIZE(ioctls),
 	.fops = &fops,
+	.show_fdinfo = show_memory,
 	.name = "sugilite",
 	.desc = "DMP SUGILITE graphics",
 	.major = 1,

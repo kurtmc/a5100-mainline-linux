@@ -49,7 +49,6 @@ struct compiler {
    struct cmp *cmp;             /* by value */
    int inputs[SUG_IO];          /* value for each input register, or -1 */
    struct part out[SUG_IO][4];
-   uint32_t care[SUG_TABLE];
 };
 
 #define INS(c, i) util_dynarray_element(&(c)->ins, struct ins, i)
@@ -691,21 +690,34 @@ word(struct writer *w, uint32_t lo, uint32_t hi)
    p->code[p->length++][1] = hi;
 }
 
-static unsigned
+unsigned
+sug_table_entry(uint32_t *table, uint32_t *care, unsigned *entries, uint32_t value, uint32_t bits)
+{
+   unsigned i;
+
+   for (i = 0; i < *entries; i++)
+      if (!((table[i] ^ value) & bits & care[i])) {
+         table[i] = (table[i] & ~bits) | (value & bits);
+         care[i] |= bits;
+         return i;
+      }
+   if (i == SUG_TABLE)
+      return i;
+   table[i] = value;
+   care[i] = bits;
+   return (*entries)++;
+}
+
+static uint32_t
 table_entry(struct writer *w, uint32_t value, uint32_t care)
 {
    struct sug_program *p = w->c->p;
-   for (unsigned i = 0; i < p->entries; i++) {
-      if ((p->table[i] ^ value) & care & w->c->care[i])
-         continue;
-      p->table[i] = (p->table[i] & ~care) | (value & care);
-      w->c->care[i] |= care;
+   unsigned i = sug_table_entry(p->table, p->care, &p->entries, value, care);
+
+   if (i < SUG_TABLE)
       return i;
-   }
-   if (p->entries == SUG_TABLE) { fail(w->c, "too many kinds of operands"); return 0; }
-   p->table[p->entries] = value;
-   w->c->care[p->entries] = care;
-   return p->entries++;
+   fail(w->c, "too many kinds of operands");
+   return 0;
 }
 
 struct coded { enum file file; unsigned number; uint32_t sel, sel_care; unsigned known, known_care; bool neg, neg_care, wait; uint8_t relative; };

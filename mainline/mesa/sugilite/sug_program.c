@@ -79,7 +79,7 @@ make(struct sug_context *ctx, struct sug_program *vs, struct sug_program *fs)
 {
    struct sug_linked *l = rzalloc(NULL, struct sug_linked);
    struct util_dynarray list;
-   uint32_t table[SUG_TABLE], (*code)[2];
+   uint32_t table[SUG_TABLE], care[SUG_TABLE], (*code)[2];
    uint8_t entry[SUG_TABLE];
    unsigned entries = vs->entries, length = vs->length + fs->length, in = MAX2(vs->inputs, 1), out = vs->outputs, n = 256 / (in + out + vs->kept + 4 * fs->kept);
 
@@ -90,11 +90,10 @@ make(struct sug_context *ctx, struct sug_program *vs, struct sug_program *fs)
       return l;
    if (vs->constants + fs->constants > SUG_CONSTANTS) { mesa_loge("sugilite: %u and %u constants are too many", vs->constants, fs->constants); return l; }
    memcpy(table, vs->table, sizeof table);
+   memcpy(care, vs->care, sizeof care);
    for (unsigned i = 0; i < fs->entries; i++) {
-      unsigned k;
-      for (k = 0; k < entries && table[k] != fs->table[i]; k++) {}
-      if (k == SUG_TABLE) { mesa_loge("sugilite: too many kinds of operands in two programs"); return l; }
-      if (k == entries) table[entries++] = fs->table[i];
+      unsigned k = sug_table_entry(table, care, &entries, fs->table[i], fs->care[i]);
+      if (k == SUG_TABLE) { mesa_loge("sugilite: too many kinds of operands: %u and %u, in %u and %u instructions", vs->entries, fs->entries, vs->length, fs->length); return l; }
       entry[i] = k;
    }
    code = ralloc_size(l, length * 8);
@@ -135,7 +134,7 @@ make(struct sug_context *ctx, struct sug_program *vs, struct sug_program *fs)
    sug_reg(&list, 0x410, 4 * n << 16 | n * (in + out + vs->kept));
 
    l->entries = list.size / 8;
-   l->bo = sug_bo_new(ctx->screen, list.size);
+   l->bo = sug_bo_new(ctx->screen, list.size, false);
    if (l->bo && sug_bo_map(l->bo))
       memcpy(sug_bo_map(l->bo), list.data, list.size);
    else

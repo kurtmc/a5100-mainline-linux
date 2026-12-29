@@ -10,6 +10,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#define MARK 0x5eee0000	/* bit 0 is not set: this is no start */
+
 static int mem;
 static volatile uint32_t *map(uint32_t at, uint32_t size)
 {
@@ -36,11 +38,14 @@ int main(int argc, char **argv)
 			__sync_synchronize();
 			reg[0x5000 / 4] = i + 1;	/* the other half sets it to 0, or to 9 if the chip hangs */
 			while (reg[0x5000 / 4] == (uint32_t)i + 1) usleep(50);
-			if (i == 2) { reg[0x1800 / 4] = 0; if (reg[0x5000 / 4] == 9) continue; reg[0x1000 / 4] = 1; }
+			if (i == 2) { reg[0x1800 / 4] = 0; if (reg[0x5000 / 4] == 9) continue; }
+			/* The driver writes 0 there when it has seen it, and perhaps the next start right after. Neither is this mark. */
+			reg[part[i].busy / 4] = MARK;
+			__sync_synchronize();
 			reg[0x34 / 4] = 1u << part[i].bit;
 			__sync_synchronize();
 			gic[0x200 / 4 + irq / 32] = 1u << irq % 32;
-			while (reg[part[i].busy / 4]) ;	/* until the driver has seen it */
+			while (reg[part[i].busy / 4] == MARK) ;
 			reg[0x34 / 4] = 0;
 		}
 }

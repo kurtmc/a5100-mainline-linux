@@ -41,7 +41,7 @@ sug_stream(struct sug_context *ctx, uint32_t size, uint32_t to, uint32_t *addres
 
    if (!ctx->stream.bo || at + size > ctx->stream.bo->size) {
       sug_bo_reference(&ctx->stream.bo, NULL);
-      ctx->stream.bo = sug_bo_new(ctx->screen, MAX2(size, STREAM));
+      ctx->stream.bo = sug_bo_new(ctx->screen, MAX2(size, STREAM), false);
       at = 0;
       if (!ctx->stream.bo || !sug_bo_map(ctx->stream.bo)) {
          sug_bo_reference(&ctx->stream.bo, NULL);
@@ -137,6 +137,7 @@ flush(struct pipe_context *pctx, struct pipe_fence_handle **fence, unsigned flag
    struct sug_context *ctx = sug_context(pctx);
 
    sug_flush(ctx);
+   sug_resource_hand_over(ctx);
    if (!fence)
       return;
    if (!ctx->last) {
@@ -270,7 +271,8 @@ static void
 write_state(struct sug_context *ctx, const struct sug_linked *linked)
 {
    struct util_dynarray *l = &ctx->batch.list;
-   const struct pipe_surface *color = ctx->fb.nr_cbufs && ctx->fb.cbufs[0].texture ? &ctx->fb.cbufs[0] : NULL, *depth = ctx->fb.zsbuf.texture ? &ctx->fb.zsbuf : NULL;
+   const struct pipe_surface *color = ctx->fb.nr_cbufs && ctx->fb.cbufs[0].texture ? &ctx->fb.cbufs[0] : NULL;
+   const struct pipe_surface *depth = ctx->fb.zsbuf.texture && sug_resource(ctx->fb.zsbuf.texture)->bo ? &ctx->fb.zsbuf : NULL;     /* without memory it is not used */
    const struct pipe_depth_stencil_alpha_state *d = ctx->dsa;
    const struct pipe_rt_blend_state *b = &ctx->blend->rt[0];
    bool swap = color && (color->format == PIPE_FORMAT_B8G8R8A8_UNORM || color->format == PIPE_FORMAT_B8G8R8X8_UNORM);
@@ -478,7 +480,7 @@ draw_one(struct sug_context *ctx, const struct pipe_draw_info *info, const struc
    struct sug_linked *linked;
    unsigned min = 0, max = 0;
    uint32_t numbers = 0;
-   bool wide = true, bounds = false;
+   bool wide = true, bounds = false, use_depth = ctx->fb.zsbuf.texture && (ctx->dsa->depth_enabled || ctx->dsa->stencil[0].enabled);
    int x0, y0, x1, y1, first = info->index_size ? draw->index_bias : (int)draw->start;
 
    if (draw->count < 3 || !drawn_part(ctx, &x0, &y0, &x1, &y1))
@@ -488,9 +490,10 @@ draw_one(struct sug_context *ctx, const struct pipe_draw_info *info, const struc
    if (!(linked = sug_link(ctx))) { skip(ctx, "no program"); return; }
    u_foreach_bit(u, linked->fs->units) {
       if (!ctx->views[u] || !ctx->samplers[u] || !sug_format(ctx->views[u]->format) || !sug_format(ctx->views[u]->format)->texture) { skip(ctx, "no texture"); return; }
-      sug_resource_tiles(ctx, sug_resource(ctx->views[u]->texture));
+      if (!sug_resource_tiles(ctx, sug_resource(ctx->views[u]->texture))) { skip(ctx, "no memory"); return; }
    }
-   if (ctx->fb.nr_cbufs && ctx->fb.cbufs[0].texture) sug_resource_tiles(ctx, sug_resource(ctx->fb.cbufs[0].texture));
+   if (ctx->fb.nr_cbufs && ctx->fb.cbufs[0].texture ? !sug_resource_tiles(ctx, sug_resource(ctx->fb.cbufs[0].texture)) : !use_depth) return;
+   if (use_depth && !sug_resource_tiles(ctx, sug_resource(ctx->fb.zsbuf.texture))) { skip(ctx, "no memory"); return; }
 
    write_state(ctx, linked);
    for (unsigned i = 0; i < ctx->elements->count; i++) bounds |= ctx->elements->e[i].src_stride > 256;
@@ -549,12 +552,12 @@ clear(struct pipe_context *pctx, unsigned buffers, uint32_t color_mask, uint8_t 
       util_pack_color(color->f, c->format, &v);
       if (!util_format_has_alpha(c->format)) { v.ui[0] |= 0xff000000; bytes |= 8; }
       if (sug_format(c->format)->swizzle[0] == PIPE_SWIZZLE_Z) bytes = (bytes & 10) | (bytes & 1) << 2 | (bytes >> 2 & 1);
-      if (bytes != 15) sug_resource_tiles(ctx, r);
-      r->tiles_old = false;
+      if (bytes == 15) r->tiles_old = false;
+      if (!sug_resource_tiles(ctx, r)) return;
       fill(ctx, c, v.ui[0], bytes);
       sug_resource_drawn(r);
    }
-   if ((buffers & PIPE_CLEAR_DEPTHSTENCIL) && z->texture)
+   if ((buffers & PIPE_CLEAR_DEPTHSTENCIL) && z->texture && sug_resource_tiles(ctx, sug_resource(z->texture)))
       fill(ctx, z, (uint32_t)(CLAMP(depth, 0, 1) * 0xffffff) | stencil << 24, (buffers & PIPE_CLEAR_DEPTH ? 7 : 0) | (buffers & PIPE_CLEAR_STENCIL ? 8 : 0));
 }
 
@@ -578,6 +581,7 @@ destroy(struct pipe_context *pctx)
    struct sug_context *ctx = sug_context(pctx);
 
    sug_flush(ctx);
+   sug_resource_hand_over(ctx);
    if (ctx->blitter) util_blitter_destroy(ctx->blitter);
    if (pctx->stream_uploader) u_upload_destroy(pctx->stream_uploader);
    sug_program_fini(ctx);
@@ -591,6 +595,7 @@ destroy(struct pipe_context *pctx)
    FREE(ctx->constants[1].data);
    util_dynarray_fini(&ctx->batch.list);
    _mesa_set_destroy(ctx->batch.bos, NULL);
+   _mesa_set_destroy(ctx->seen_by_others, NULL);
    slab_destroy_child(&ctx->transfers);
    if (ctx->skipped > 1) mesa_logw("sugilite: %u draws were left out", ctx->skipped);
    FREE(ctx);
@@ -617,6 +622,7 @@ sug_context_create(struct pipe_screen *screen, void *priv, unsigned flags)
    p->fence_server_sync = fence_server_sync;
    util_dynarray_init(&ctx->batch.list, NULL);
    ctx->batch.bos = _mesa_pointer_set_create(NULL);
+   ctx->seen_by_others = _mesa_pointer_set_create(NULL);
    slab_create_child(&ctx->transfers, &ctx->screen->transfers);
    sug_state_init(ctx);
    sug_program_init(ctx);

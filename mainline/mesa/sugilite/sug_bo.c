@@ -12,7 +12,7 @@
 #include "util/u_inlines.h"
 #include "util/u_memory.h"
 
-enum { KEEP_BYTES = 24 << 20 };
+enum { KEEP_BYTES = 3 << 20 };   /* for each program: all of them share 64 MB */
 
 void
 sug_fence_reference(struct pipe_screen *screen, struct pipe_fence_handle **to, struct pipe_fence_handle *from)
@@ -69,21 +69,29 @@ sug_bo_free(struct sug_bo *bo)
    simple_mtx_unlock(&screen->lock);
 }
 
+static struct sug_bo *
+take_unused(struct sug_screen *screen, uint32_t size, bool busy)
+{
+   list_for_each_entry(struct sug_bo, bo, &screen->unused, link)
+      if (bo->size >= size && bo->size <= size + size / 4 && (sug_bo_wait(bo, 0) || busy)) {
+         list_del(&bo->link);
+         screen->unused_bytes -= bo->size;
+         return bo;
+      }
+   return NULL;
+}
+
+/* With busy, the chip may still use the memory for something older. For new jobs that does not matter, because the chip does all jobs in order. The processor has to wait for bo->fence. */
 struct sug_bo *
-sug_bo_new(struct sug_screen *screen, uint32_t size)
+sug_bo_new(struct sug_screen *screen, uint32_t size, bool busy)
 {
    struct drm_sugilite_gem_new args = { .size = align(MAX2(size, 1), 4096) };
    struct sug_bo *bo = NULL;
 
    simple_mtx_lock(&screen->lock);
-   list_for_each_entry(struct sug_bo, old, &screen->unused, link) {
-      if (old->size < args.size || old->size > args.size + args.size / 4 || !sug_bo_wait(old, 0))
-         continue;
-      bo = old;
-      list_del(&bo->link);
-      screen->unused_bytes -= bo->size;
-      break;
-   }
+   bo = take_unused(screen, args.size, false);
+   if (!bo && busy)
+      bo = take_unused(screen, args.size, true);
    simple_mtx_unlock(&screen->lock);
    if (bo) {
       pipe_reference_init(&bo->reference, 1);

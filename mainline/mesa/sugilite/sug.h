@@ -40,7 +40,7 @@ struct sug_bo {
    struct pipe_fence_handle *fence;     /* the last job that uses it */
 };
 
-struct sug_bo *sug_bo_new(struct sug_screen *screen, uint32_t size);
+struct sug_bo *sug_bo_new(struct sug_screen *screen, uint32_t size, bool busy);
 struct sug_bo *sug_bo_import(struct sug_screen *screen, int fd);
 void sug_bo_free(struct sug_bo *bo);
 uint8_t *sug_bo_map(struct sug_bo *bo);
@@ -86,7 +86,8 @@ bool sug_vertex_type(enum pipe_format format, unsigned *type, unsigned *componen
 /* A picture is kept in tiles of 8x8 points. One that is shared with others has lines of points in "lines" as well. */
 struct sug_resource {
    struct pipe_resource base;
-   struct sug_bo *bo;           /* tiles, or the bytes of a buffer */
+   struct sug_bo *bo;           /* tiles, or the bytes of a buffer. NULL for a picture that was not used yet */
+   uint32_t size;               /* of all tiles */
    struct { uint32_t offset, stride, layer; } level[SUG_LEVELS];        /* stride in points, layer in bytes */
    struct sug_bo *lines;
    uint32_t lines_offset, lines_stride;
@@ -96,8 +97,9 @@ struct sug_resource {
 static inline struct sug_resource *sug_resource(struct pipe_resource *p) { return (struct sug_resource *)p; }
 struct sug_context;
 void sug_resource_context_init(struct sug_context *ctx);
-/* Brings the tiles of a shared picture up to date before the chip reads or changes them */
-void sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res);
+/* Before the chip reads or changes the tiles: they get memory, and what a shared picture has. False if there is no memory. */
+bool sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res);
+void sug_resource_hand_over(struct sug_context *ctx);
 void sug_resource_drawn(struct sug_resource *res);
 
 /* --- Programs --- */
@@ -106,7 +108,7 @@ void sug_resource_drawn(struct sug_resource *res);
 struct sug_program {
    uint32_t (*code)[2];
    unsigned length;
-   uint32_t table[SUG_TABLE];
+   uint32_t table[SUG_TABLE], care[SUG_TABLE];  /* care: the bits of the entry that something uses */
    unsigned entries;
    unsigned uniforms, constants;        /* the first ones are the program's, the others are "fixed" */
    float (*fixed)[4];
@@ -129,6 +131,8 @@ struct sug_fs_key {
 
 const struct nir_shader_compiler_options *sug_compiler_options(void);
 void sug_nir_prepare(struct nir_shader *nir);
+/* The number of an entry with these bits, a new one if necessary. SUG_TABLE if there is no room. */
+unsigned sug_table_entry(uint32_t *table, uint32_t *care, unsigned *entries, uint32_t value, uint32_t bits);
 struct sug_program *sug_compile_vs(void *mem, const struct nir_shader *nir, const struct sug_vs_key *key);
 struct sug_program *sug_compile_fs(void *mem, const struct nir_shader *nir, const struct sug_fs_key *key);
 
@@ -199,6 +203,7 @@ struct sug_context {
    struct sug_shader *vs, *fs;
    struct hash_table *linked;
 
+   struct set *seen_by_others;  /* resources with lines that this context used since the last flush */
    struct sug_batch batch;
    struct { struct sug_bo *bo; uint32_t at; } stream;   /* room for lists and constant vertex values */
    int in_fence;                /* the next job waits for this sync file */

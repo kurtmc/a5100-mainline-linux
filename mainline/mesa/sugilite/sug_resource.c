@@ -2,6 +2,7 @@
 /*
  * Pictures are tiles of 8x8 points for the chip. The processor always gets lines of points: a copy that is put in order on the way.
  * A picture that others see (a window) has lines in shared memory, and the chip's copy engine goes between them and the tiles.
+ * Memory for tiles is only taken when something is drawn or read. A picture that others see gives it back at every flush, because all programs together have little.
  */
 #include "sug.h"
 
@@ -42,7 +43,17 @@ lay_out(struct sug_resource *res)
       res->level[l].layer = w * h * bytes;
       at += w * h * bytes * layers;
    }
-   res->bo = sug_bo_new(sug_screen(p->screen), at);
+   res->size = at;
+   return true;
+}
+
+static bool
+take_memory(struct sug_context *ctx, struct sug_resource *res)
+{
+   if (res->bo)
+      return true;
+   res->bo = sug_bo_new(ctx->screen, res->size, true);
+   ctx->dirty |= SUG_DIRTY_FB | SUG_DIRTY_TEX;
    return res->bo != NULL;
 }
 
@@ -75,7 +86,7 @@ make_lines(struct sug_resource *res)
       return false;
    res->lines_stride = align(p->width0, 8);
    res->lines_offset = 0;
-   res->lines = sug_bo_new(sug_screen(p->screen), res->lines_stride * align(p->height0, 8) * 4);
+   res->lines = sug_bo_new(sug_screen(p->screen), res->lines_stride * align(p->height0, 8) * 4, false);
    res->lines_old = true;
    return res->lines != NULL;
 }
@@ -87,7 +98,7 @@ create(struct pipe_screen *screen, const struct pipe_resource *template)
    bool ok;
 
    if (template->target == PIPE_BUFFER) {
-      res->bo = sug_bo_new(sug_screen(screen), align(template->width0, 16) + 16);
+      res->bo = sug_bo_new(sug_screen(screen), align(template->width0, 16) + 16, false);
       ok = res->bo != NULL;
    } else {
       ok = !(template->bind & (PIPE_BIND_SHARED | PIPE_BIND_SCANOUT | PIPE_BIND_DISPLAY_TARGET)) || make_lines(res);
@@ -193,13 +204,53 @@ convert(struct sug_context *ctx, struct sug_resource *res, bool to_tiles)
    sug_submit(ctx, &job, bos, 2);
 }
 
-void
+bool
 sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res)
 {
-   if (!res->tiles_old)
-      return;
+   bool found;
+
+   if (!take_memory(ctx, res))
+      return false;
+   if (res->lines) {
+      _mesa_set_search_or_add(ctx->seen_by_others, res, &found);
+      if (!found)
+         p_atomic_inc(&res->base.reference.count);
+   }
+   if (res->tiles_old)
+      convert(ctx, res, true);
    res->tiles_old = false;
-   convert(ctx, res, true);
+   return true;
+}
+
+/* Others may read their pictures now, or write new ones. Mesa does not say when a picture that came as an EGL image is finished. */
+void
+sug_resource_hand_over(struct sug_context *ctx)
+{
+   set_foreach_remove(ctx->seen_by_others, e) {
+      struct sug_resource *res = (struct sug_resource *)e->key;
+      struct pipe_resource *p = &res->base;
+
+      ctx->base.flush_resource(&ctx->base, p);
+      sug_bo_reference(&res->bo, NULL);
+      res->tiles_old = true;
+      ctx->dirty |= SUG_DIRTY_FB | SUG_DIRTY_TEX;
+      pipe_resource_reference(&p, NULL);
+   }
+}
+
+static void
+invalidate_resource(struct pipe_context *pctx, struct pipe_resource *p)
+{
+   struct sug_resource *res = sug_resource(p);
+
+   if (p->target == PIPE_BUFFER || p->last_level || p->array_size > 1)
+      return;
+   if (res->lines) {
+      res->tiles_old = false;   /* no need to bring them up to date */
+      return;
+   }
+   sug_bo_reference(&res->bo, NULL);
+   sug_context(pctx)->dirty |= SUG_DIRTY_FB | SUG_DIRTY_TEX;
 }
 
 void
@@ -215,7 +266,7 @@ flush_resource(struct pipe_context *pctx, struct pipe_resource *p)
    struct sug_context *ctx = sug_context(pctx);
    struct sug_resource *res = sug_resource(p);
 
-   if (!res->lines || !res->lines_old)
+   if (!res->lines || !res->lines_old || !res->bo)
       return;
    res->lines_old = false;
    sug_flush(ctx);
@@ -255,7 +306,7 @@ get_ready(struct sug_context *ctx, struct sug_resource *res, unsigned usage)
    if (usage & PIPE_MAP_UNSYNCHRONIZED)
       return true;
    if (usage & PIPE_MAP_DISCARD_WHOLE_RESOURCE && !res->lines && (in_batch(ctx, res->bo) || !sug_bo_wait(res->bo, 0))) {
-      struct sug_bo *bo = sug_bo_new(ctx->screen, res->bo->size);
+      struct sug_bo *bo = sug_bo_new(ctx->screen, res->bo->size, false);
       if (bo) {
          sug_bo_reference(&res->bo, NULL);
          res->bo = bo;
@@ -282,7 +333,8 @@ map(struct pipe_context *pctx, struct pipe_resource *p, unsigned level, unsigned
    if (p->target != PIPE_BUFFER) {
       if (usage & (PIPE_MAP_DIRECTLY | PIPE_MAP_PERSISTENT))
          return NULL;
-      sug_resource_tiles(ctx, res);
+      if (!sug_resource_tiles(ctx, res))
+         return NULL;
    }
    if (!get_ready(ctx, res, usage) || !(m = sug_bo_map(res->bo)))
       return NULL;
@@ -335,12 +387,9 @@ texture_subdata(struct pipe_context *pctx, struct pipe_resource *p, unsigned lev
    uint8_t *m;
 
    if (box->width == p->width0 && box->height == p->height0 && !p->last_level && p->array_size <= 1)
-      usage |= PIPE_MAP_DISCARD_WHOLE_RESOURCE;
-   else
-      sug_resource_tiles(ctx, res);
-   if (!get_ready(ctx, res, usage | PIPE_MAP_WRITE) || !(m = sug_bo_map(res->bo)))
+      usage |= PIPE_MAP_DISCARD_WHOLE_RESOURCE, res->tiles_old = false;
+   if (!sug_resource_tiles(ctx, res) || !get_ready(ctx, res, usage | PIPE_MAP_WRITE) || !(m = sug_bo_map(res->bo)))
       return;
-   res->tiles_old = false;
    for (int z = 0; z < box->depth; z++)
       tile(m + res->level[level].offset + (box->z + z) * res->level[level].layer, res->level[level].stride, (uint8_t *)data + z * layer_stride, stride, box, util_format_get_blocksize(p->format), true);
    sug_resource_drawn(res);
@@ -390,4 +439,5 @@ sug_resource_context_init(struct sug_context *ctx)
    ctx->base.resource_copy_region = copy_region;
    ctx->base.blit = blit;
    ctx->base.flush_resource = flush_resource;
+   ctx->base.invalidate_resource = invalidate_resource;
 }
