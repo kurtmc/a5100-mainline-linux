@@ -3,7 +3,7 @@
  * White balance: how much the red and the blue of the raw picture are multiplied, green stays as it is. Found by looking for the gains in the notes of Sony's own photos among the register writes of the same moment.
  * The unit that makes colours for live view (0xf3010000) and the one for photos (0xf3110000) have the same registers for it, and a change needs all of them: the gains, twice more for parts that work on corrected colours, and 0x4000 divided by them.
  */
-#include "divide.h"
+#include "light.h"
 
 #define WHITE_1		256
 #define WHITE_LEAST	280	/* daylight has much red, a light bulb much blue: Sony's gains were red 646 to 665 and blue 479 to 481 in a room with both lamps and a window */
@@ -33,26 +33,106 @@ static inline int white_sane(struct white w)
 	return w.red >= WHITE_LEAST && w.red <= WHITE_MOST && w.blue >= WHITE_LEAST && w.blue <= WHITE_MOST;
 }
 
-/* What part of a picture looks like: the sums of U - 128, V - 128 and the brightness of its points. */
+/* What some points of a picture look like: the sums of U - 128, V - 128 and the brightness. */
 struct tint { int u, v; unsigned int bright, count; };
 
-/* Half of the way to a gain that makes these points grey. The colour is off by slope / 2 of (U or V) / brightness, with the picture's gamma in it. */
-static inline unsigned int white_step(unsigned int gain, int off, const struct tint *t, unsigned int slope)
+static inline void tint_add(struct tint *t, int y, int u, int v)
 {
-	unsigned int size = off < 0 ? -off : off, change;
-
-	if (size < t->count)	/* less than 1 of 256 on average */
-		return gain;
-	change = divide(gain * (size / 4), divide(t->bright, slope) + 1);
-	change = change > gain / 4 ? gain / 4 : change;
-	gain = off > 0 ? gain - change : gain + change;
-	return gain < WHITE_LEAST ? WHITE_LEAST : gain > WHITE_MOST ? WHITE_MOST : gain;
+	t->u += u;
+	t->v += v;
+	t->bright += y;
+	t->count++;
 }
 
-/* The gains for light of a colour temperature: 2500 K, 3000 K and so on. From the public matrix of this sensor family (dcraw's, for the ILCE-6000) and the colour of daylight, below 4000 K of a hot body. tools/white_table.py makes the numbers. */
+/*
+ * The colour of a light, as the gains that it needs, in stops (light.h). warm: red against blue, from about -500 for a light bulb to 500 in the shade. off: how far from the colours of a hot body and of the sky, more for the green light of tubes.
+ * The gains of Sony's own white balances lie on a line to within 6 of these steps, from 2500 to 8500 K. Only its warm and cool white tubes are off it, by 80 and 126.
+ */
+struct hue { int warm, off; };
+#define WHITE_LINE	7015
+
+static inline struct hue white_hue(struct white w)
+{
+	int red = stops(w.red), blue = stops(w.blue);
+
+	return (struct hue){ red - blue, red + blue + (red - blue) / 8 - WHITE_LINE };
+}
+
+static inline int white_near(struct hue a, struct hue b)	/* 1.5%: nobody sees that */
+{
+	return a.warm - b.warm < 9 && b.warm - a.warm < 9 && a.off - b.off < 9 && b.off - a.off < 9;
+}
+
+static inline struct white white_limit(struct white w)
+{
+	return (struct white){ up_to(w.red, WHITE_LEAST, WHITE_MOST), up_to(w.blue, WHITE_LEAST, WHITE_MOST) };
+}
+
+static inline struct white white_gains(struct hue h)
+{
+	int both = h.off + WHITE_LINE - h.warm / 8;
+
+	return white_limit((struct white){ amount((both + h.warm) / 2), amount((both - h.warm) / 2) });
+}
+
+/* Fine tuning. A step to amber is as large as on Sony's cameras: red x 1.03, blue x 0.966, wherever it begins. That is about 10 mired. Sony's step to green is not known, this one looks as large as the other. */
+static inline struct white white_tuned(struct white w, int amber, int green)
+{
+	struct hue h = white_hue(w);
+
+	return amber || green ? white_gains((struct hue){ h.warm + 35 * amber, h.off - 32 * green }) : w;
+}
+
+/* What the hue of the gains has to change by, times the brightness, to make a point grey. From the matrix of this sensor and the curve of a screen (tools/white_test.c). */
+#define HUE_WARM(u, v)	(1379 * (u) - 853 * (v))
+#define HUE_OFF(u, v)	(-1039 * (u) - 1634 * (v))
+
+/* The lights that there are. In a part of the picture that needs no light of one of these colours to be grey, something has a colour of its own. */
+struct lights { struct hue least, most; };
+
+/* need: the light that the picture needs, in stops. In the brightest lamplight 9 or 10, in the open 8 and less: there the light comes from the sun and the sky. */
+static inline struct lights white_lights(int need)
+{
+	int day = up_to(10 * STOP - need, 0, 2 * STOP);
+
+	return (struct lights){ { -400 + day * 2 / 3, -58 }, { 480, 161 - day / 8 } };	/* 2700 K, and in the open 4500 K, to 7800 K. Bluer light is rare, and a blue wall is not */
+}
+
+/* Can this point be grey? The picture has gains with the hue "now". */
+static inline int white_grey(const struct lights *l, struct hue now, int y, int u, int v)
+{
+	int warm = HUE_WARM(u, v) + now.warm * y, off = HUE_OFF(u, v) + now.off * y;
+
+	return warm >= l->least.warm * y && warm <= l->most.warm * y && off >= l->least.off * y && off <= l->most.off * y;
+}
+
+/* The hue that makes these points grey */
+static inline struct hue white_of(const struct tint *t, struct hue now)
+{
+	unsigned int bright = (t->bright >> 3) + 1;
+	int warm = HUE_WARM(t->u / 8, t->v / 8), off = HUE_OFF(t->u / 8, t->v / 8);
+
+	return (struct hue){ now.warm + ratio(warm, bright), now.off + ratio(off, bright) };
+}
+
+/* The automatic white balance after one more measurement. t: the points that can be grey, of 3600. hue: of the gains that they had. If one colour fills the picture there are none, and what was found before is the best guess. */
+static inline struct white white_next(struct white w, const struct tint *t, struct hue hue, const struct lights *l)
+{
+	struct hue is = white_hue(w), to = { up_to(is.warm, l->least.warm, l->most.warm), up_to(is.off, l->least.off, l->most.off) };
+
+	if (__builtin_abs(to.warm - is.warm) > STOP / 2)	/* from a room into the sun: that light is not there any more, and it makes other colours so wrong that nothing looks grey */
+		return white_gains((struct hue){ (l->least.warm + l->most.warm) / 2, 0 });
+	if (t->count >= 72)
+		to = white_of(t, hue);
+	if (white_near(to, is))
+		return w;
+	return white_gains((struct hue){ is.warm + (to.warm - is.warm) * 3 / 4, is.off + (to.off - is.off) * 3 / 4 });
+}
+
+/* The gains for light of a colour temperature: 2500 K, 3000 K and so on. Sony's own at five temperatures, and what lies between them. tools/white_table.py makes the numbers. */
 static inline struct white white_kelvin(unsigned int kelvin)
 {
-	static const struct white at[] = { { 358, 797 }, { 432, 633 }, { 495, 535 }, { 556, 490 }, { 606, 443 }, { 649, 408 }, { 685, 382 }, { 716, 362 }, { 742, 345 }, { 765, 332 }, { 785, 322 }, { 802, 313 }, { 817, 305 }, { 830, 299 }, { 842, 294 }, { 852, 289 } };
+	static const struct white at[] = { { 383, 934 }, { 460, 726 }, { 522, 601 }, { 580, 541 }, { 627, 482 }, { 669, 445 }, { 705, 418 }, { 735, 396 }, { 765, 378 }, { 790, 364 }, { 812, 352 }, { 832, 342 }, { 849, 334 }, { 863, 327 }, { 875, 321 }, { 886, 316 } };
 	unsigned int i, part;
 
 	kelvin = kelvin < 2500 ? 2500 : kelvin > 9999 ? 9999 : kelvin;

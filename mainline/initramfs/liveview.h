@@ -5,7 +5,7 @@
  * The screen has two layers. The lower one, reader 0xf3441200, takes corrected pictures and scales them, as Sony's software set it up. The upper one has Linux's text, so it is made transparent.
  * A reader works through one picture and stops, so it is started again for every frame of the screen.
  * With l.copy set, somebody else gets a small copy of every picture (serve.c).
- * With l.automatic set, light time and gain follow the brightness of a small copy of every fifth picture (light.h), and the white balance makes its nearly grey parts grey (white.h).
+ * With l.automatic set, light time and gain follow the brightness of a small copy of every fifth picture (light.h), and the white balance makes those parts grey that can be grey (white.h).
  * l.wish has what the photographer set, and live view shows what the photo will look like (android/camera/decide.h).
  */
 #ifdef SIMULATE
@@ -41,8 +41,13 @@ struct meter {
 	unsigned char weight[WEIGHT_W * WEIGHT_H];	/* what counts how much for the brightness */
 	struct zones zones;	/* the same for METER_ALL */
 	unsigned int bars[LIVE_BARS], counting[LIVE_BARS], weights;
-	struct tint tint[2];	/* of all points that are neither black nor white, and of the nearly grey ones */
-	struct white white;	/* what the picture gets */
+	struct tint tint;	/* of all points that can be grey */
+	struct lights lights;	/* what they can be lit by */
+	struct hue hue;		/* of the gains of the picture that is measured */
+	struct white white;	/* what the camera found */
+	struct tint card;	/* of the middle of the picture, while the photographer has it measured */
+	struct white found;	/* the gains for that. They are tried on live view until the middle is grey. 0: no success */
+	unsigned int number, tries;	/* number: wish.white_measure that this is about. tries: measurements that are left, 0: done */
 };
 
 struct live {
@@ -125,6 +130,12 @@ static struct exposure live_decide(struct live *l, const struct live_wish *w, in
 	return decide(w, l->meter.need, l->lens ? l->lens : &fixed, off);
 }
 
+/* What the picture gets */
+static struct white live_gains(const struct live *l)
+{
+	return l->meter.tries ? l->meter.found : white_wished(&l->wish, l->meter.white);
+}
+
 /* Live view becomes as bright as the photo will be, as far as it can. */
 static void live_follow(struct live *l)
 {
@@ -164,25 +175,33 @@ static void live_wishes(struct live *l, const struct live_wish *w)
 	l->wish = *w;
 	weights_make(l->meter.weight, w);
 	zones_place(&l->meter.zones, w);
-	if (w->kelvin)
-		l->c.white = l->meter.white = white_kelvin(w->kelvin);
+	if (w->white_measure != l->meter.number) {
+		l->meter.tries = 0;
+		l->meter.found = live_gains(l);
+		l->meter.tries = w->white_measure ? 12 : 0;
+		l->meter.number = w->white_measure;
+	}
+	l->c.white = live_gains(l);
+	l->meter.since = l->corrected;	/* the pictures that are on their way have the old gains */
 	if (l->meter.need)
 		live_follow(l);
 }
 
-/* Make the picture's nearly grey points grey. If there are few of them, the average of all points. */
+/* A measurement of the colours is complete. */
 static void live_white(struct live *l)
 {
 	struct meter *m = &l->meter;
-	const struct tint *t = &m->tint[m->tint[1].count > 360];
-	struct white w = m->white;
 
-	if (t->count < 360 || l->wish.kelvin || l->wish.hold & HOLD_WHITE)
-		return;
-	w.red = white_step(w.red, t->v, t, 6);	/* 2.2 for the gamma, times 1.4 for red and 1.8 for blue, times 2 */
-	w.blue = white_step(w.blue, t->u, t, 8);
-	if (w.red != m->white.red || w.blue != m->white.blue)
-		l->c.white = m->white = w;
+	if (m->tries) {
+		struct hue to = m->card.count >= 50 ? white_of(&m->card, m->hue) : m->hue;
+		int grey = m->card.count >= 50 && white_near(to, m->hue);
+
+		m->tries = grey ? 0 : m->tries - 1;
+		m->found = grey || m->tries ? white_gains(to) : (struct white){ 0 };
+	} else if (!l->wish.kelvin && !l->wish.white_red && !(l->wish.hold & HOLD_WHITE)) {
+		m->white = white_next(m->white, &m->tint, m->hue, &m->lights);
+	}
+	l->c.white = live_gains(l);
 }
 
 /* Starts the sensor's cycle. The sensor may have other settings now. */
@@ -204,13 +223,13 @@ static void live_begin(struct live *l)
 			l->meter.white = (struct white){ 664, 479 };
 	}
 	if (l->automatic)
-		l->c.white = l->meter.white;
+		l->c.white = live_gains(l);
 }
 
 /* Measure brightness and colours in small steps, so that nothing else has to wait. ready: a picture that was just corrected, or 0. small: the small copy is complete. */
 static void live_meter(struct live *l, unsigned int ready, int small)
 {
-	enum { STEP = 8, W = 640, H = 360, GREY = 24 };
+	enum { STEP = 8, W = 640, H = 360, CARD = 48 };
 	struct meter *m = &l->meter;
 
 	if (m->doing == REST && ready && !l->stopping && (l->copy || l->corrected - m->since >= 5)) {
@@ -235,7 +254,9 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 	} else if (m->doing == COPYING && !(l->copy && *l->copy)) {
 		m->doing = m->measure ? READING : REST;
 		m->line = m->sum = m->weights = 0;
-		memset(m->tint, 0, sizeof(m->tint));
+		m->tint = m->card = (struct tint){ 0 };
+		m->lights = white_lights(m->need ? m->need : 10 * STOP);
+		m->hue = white_hue(live_gains(l));
 		memset(m->counting, 0, sizeof(m->counting));
 		memset(m->zones.sum, 0, sizeof(m->zones.sum));
 	} else if (m->doing == READING) {
@@ -249,12 +270,10 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 			m->weights += *weight++;
 			m->zones.sum[x / (STEP / 2 * ZONE)] += y * y;
 			m->counting[y / (256 / LIVE_BARS)]++;
-			for (int i = 0; y >= 32 && y <= 220 && i <= (abs(u) <= GREY && abs(v) <= GREY); i++) {
-				m->tint[i].u += u;
-				m->tint[i].v += v;
-				m->tint[i].bright += y;
-				m->tint[i].count++;
-			}
+			if (y >= 32 && y <= 220 && white_grey(&m->lights, m->hue, y, u, v))
+				tint_add(&m->tint, y, u, v);
+			if (m->tries && y >= 32 && y <= 220 && abs((int)m->line - H / 2) <= CARD && abs((int)x - W / 4) <= CARD / 2)
+				tint_add(&m->card, y, u, v);
 		}
 		m->line += STEP;
 		if (m->line % (STEP * ZONE) == 0)

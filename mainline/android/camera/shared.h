@@ -24,6 +24,10 @@ struct live_wish {
 	unsigned int kelvin;			/* white balance, 0: the camera decides */
 	unsigned int hold;			/* HOLD_: stays as it is now */
 	unsigned int metering, spot_x, spot_y;	/* METER_SPOT: where, in thousandths of the picture */
+	/* White balance, finer than kelvin */
+	unsigned int white_red, white_blue;	/* gains (initramfs/white.h), instead of kelvin. 0: none */
+	int white_amber, white_green;		/* fine tuning, in steps, on top of any white balance. Below 0: to blue and to magenta */
+	unsigned int white_measure;		/* another number: measure the middle of the picture. The answer is in the state, and nothing else changes */
 	unsigned int focus, distance;		/* FOCUS_BY_HAND: distance in thousandths of a dioptre, 0 is far away */
 	unsigned int focus_x, focus_y, focus_size;	/* what to look at, in thousandths. Size 0: the camera decides */
 	unsigned int focus_start, focus_stop;	/* one more each time */
@@ -42,6 +46,7 @@ struct live_state {
 	int off, settled;					/* how much brighter than metered it would become, thirds of a stop. settled: it stays like this */
 	unsigned int focus, focus_number, distance;		/* FOCUS_RESTS and so on, and the last focus_start that this is about */
 	unsigned int focal, flash_ready;			/* focal: tenths of a millimetre */
+	unsigned int white_measured, white_red, white_blue;	/* the last white_measure that is done, and the gains that make the middle grey. 0: it was too dark, too bright or too colourful */
 	unsigned int bars[LIVE_BARS];				/* how many points of the picture are how bright */
 };
 

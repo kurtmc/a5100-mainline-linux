@@ -156,6 +156,12 @@ static void tell(struct live *l)
 	s->photo_iso = ISO(e.gain);
 	s->photo_aperture = aperture_name(e.aperture);
 	s->off = thirds(l->meter.off);
+	if (!l->meter.tries) {
+		s->white_red = l->meter.found.red;
+		s->white_blue = l->meter.found.blue;
+		__sync_synchronize();
+		s->white_measured = l->meter.number;
+	}
 	s->settled = l->meter.settled;
 	for (int i = 0; i < LIVE_BARS; i++)
 		s->bars[i] = l->meter.bars[i];

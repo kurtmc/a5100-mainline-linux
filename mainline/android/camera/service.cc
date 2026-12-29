@@ -67,9 +67,13 @@ static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AW
 // Settings and properties, in Android's own form
 
 // What a photographer sets on this camera and Android has no words for. With automatic exposure on, a time, ISO or aperture that is not 0 stays, and the camera decides about the others.
-enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER, OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
+enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING,
+    OWN_WHITE, OWN_WHITE_MEASURED,
+    OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER, OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
 static const struct { const char* name; int type; char use; } OWN[] = {  // use: q in requests, r in results, c a property of the camera
-    {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'}, {"lines", TYPE_INT32, 'q'}, {"half", TYPE_INT32, 'q'}, {"peaking", TYPE_INT32, 'q'}, {"closer", TYPE_INT32, 'q'},
+    {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'},
+    {"white", TYPE_INT32, 'q'}, {"whiteMeasured", TYPE_INT32, 'r'},  // gains for red and blue, steps to amber and to green, a new number to measure. The answer: that number, red, blue
+    {"zoom", TYPE_INT32, 'q'}, {"lines", TYPE_INT32, 'q'}, {"half", TYPE_INT32, 'q'}, {"peaking", TYPE_INT32, 'q'}, {"closer", TYPE_INT32, 'q'},
     {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
     {"able", TYPE_INT32, 'c'}};
 static_assert(sizeof OWN / sizeof *OWN == OWN_END - OWN_TIME);
@@ -245,6 +249,7 @@ static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     p.set<int64_t>(OWN_TIME, {0});
     for (uint32_t t : {OWN_ISO, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER}) p.set<int32_t>(t, {0});
     p.set<float>(OWN_APERTURE, {0});
+    p.set<int32_t>(OWN_WHITE, {0, 0, 0, 0, 0});
     p.bytes(ANDROID_CONTROL_AE_LOCK, {0});
     p.bytes(ANDROID_CONTROL_AE_ANTIBANDING_MODE, {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
     p.bytes(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, {ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE});
@@ -393,6 +398,10 @@ static live_wish wish_of(const Settings& s, const live_wish& before, const live_
 
     for (auto& l : LAMPS) if (l.mode == white) w.kelvin = l.kelvin;
     if (int k = s.get<int32_t>(OWN_KELVIN, 0)) w.kelvin = k;
+    if (auto v = s.all<int32_t>(OWN_WHITE, 5)) {
+        if (v[0] > 0 && v[1] > 0) w.white_red = v[0], w.white_blue = v[1];
+        w.white_amber = std::clamp(v[2], -9, 9), w.white_green = std::clamp(v[3], -9, 9), w.white_measure = v[4];
+    }
     if (s.get<uint8_t>(ANDROID_CONTROL_AWB_LOCK, 0) || white == ANDROID_CONTROL_AWB_MODE_OFF) w.hold |= HOLD_WHITE;
 
     Region light_at = region(s, ANDROID_CONTROL_AE_REGIONS, live), focus_at = region(s, ANDROID_CONTROL_AF_REGIONS, live);
@@ -574,7 +583,7 @@ class Session : public BnCameraDeviceSession {
         m.bytes(ANDROID_CONTROL_AE_STATE, {manual ? ANDROID_CONTROL_AE_STATE_INACTIVE : wish.hold & HOLD_EXPOSURE ? ANDROID_CONTROL_AE_STATE_LOCKED : !is.settled ? ANDROID_CONTROL_AE_STATE_SEARCHING
                                          : dark ? ANDROID_CONTROL_AE_STATE_FLASH_REQUIRED : ANDROID_CONTROL_AE_STATE_CONVERGED});
         m.bytes(ANDROID_CONTROL_AF_STATE, {focus_state(wish, is)});
-        m.bytes(ANDROID_CONTROL_AWB_STATE, {wish.hold & HOLD_WHITE ? ANDROID_CONTROL_AWB_STATE_LOCKED : wish.kelvin ? ANDROID_CONTROL_AWB_STATE_INACTIVE : ANDROID_CONTROL_AWB_STATE_CONVERGED});
+        m.bytes(ANDROID_CONTROL_AWB_STATE, {wish.hold & HOLD_WHITE ? ANDROID_CONTROL_AWB_STATE_LOCKED : wish.kelvin || wish.white_red ? ANDROID_CONTROL_AWB_STATE_INACTIVE : ANDROID_CONTROL_AWB_STATE_CONVERGED});
         m.bytes(ANDROID_FLASH_STATE, {!(hardware.about().able & ABLE_FLASH) ? ANDROID_FLASH_STATE_UNAVAILABLE : is.flash_ready ? ANDROID_FLASH_STATE_READY : ANDROID_FLASH_STATE_CHARGING});
         m.set<float>(ANDROID_LENS_APERTURE, {is.aperture / 100.f});
         m.set<float>(ANDROID_LENS_FOCUS_DISTANCE, {dioptres(is.distance)});
@@ -583,6 +592,7 @@ class Session : public BnCameraDeviceSession {
         m.set<int32_t>(OWN_PHOTO_ISO, {int32_t(is.photo_iso)});
         m.set<float>(OWN_PHOTO_APERTURE, {is.photo_aperture / 100.f});
         m.set<int32_t>(OWN_OFF, {is.off});
+        m.set<int32_t>(OWN_WHITE_MEASURED, {int32_t(is.white_measured), int32_t(is.white_red), int32_t(is.white_blue)});
         m.set<float>(OWN_FOCAL, {is.focal / 10.f});
         m.set<int32_t>(OWN_FLASH_READY, {int32_t(is.flash_ready)});
         m.put(OWN_BARS, is.bars, LIVE_BARS);

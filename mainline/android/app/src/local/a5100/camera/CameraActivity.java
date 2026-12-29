@@ -53,6 +53,7 @@ import java.util.Locale;
  *   centre     where to focus. With the area "Spot" the arrows then move it. With focus by hand: a part of the picture 2 and 4 times larger, which the arrows move
  *   ?          the last dial. In a dial, up and down go to the next one. Closes whatever is open
  *   Menu       all settings
+ * In the dial of the white balance the centre button opens the field for its fine tuning (WhiteField).
  */
 public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "a5100";
@@ -69,6 +70,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private Views.Dial dial;
     private Views.Marks marks;
     private Views.Menu menu;
+    private WhiteField field;
     private String id;
     private CameraDevice camera;
     private CameraCaptureSession session;
@@ -124,6 +126,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         dial = new Views.Dial(this, this::changed);
         marks = new Views.Marks(this, settings);
         menu = new Views.Menu(this, settings, this::changed, new String[] {"Playback", "Android"}, this::playback, this::goHome);
+        field = new WhiteField(this, settings, this::changed);
         marks.setOnTouchListener(this::touchPicture);
         lastDial = settings.iso;
         FrameLayout all = new FrameLayout(this);
@@ -131,6 +134,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         put(all, live, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, marks, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, strip, FREE_WIDTH, Views.Strip.HEIGHT, 0, 0);
+        put(all, field, FREE_WIDTH, LIVE_HEIGHT - Views.Dial.HEIGHT, 0, 0);
         put(all, dial, FREE_WIDTH, Views.Dial.HEIGHT, 0, LIVE_HEIGHT - Views.Dial.HEIGHT);
         put(all, menu, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, column, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, FREE_WIDTH, 0);
@@ -328,6 +332,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 if (afterFocus != null && focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) focusIsDone();
             }
             frame();
+            field.look(result);
             if (result.getFrameNumber() % 5 != 0) return;
             Long time = result.get(Settings.PHOTO_TIME);
             Integer iso = result.get(Settings.PHOTO_ISO), off = result.get(Settings.OFF);
@@ -518,6 +523,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void pick(Setting s) {
+        field.close();
         menu.open(false);
         look(1);
         moving = false;
@@ -538,6 +544,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private boolean close() {
         boolean something = dial.of() != null || menu.isOpen() || moving || looking;
         look(1);
+        field.close();
         dial.open(null);
         menu.open(false);
         moving = false;
@@ -665,6 +672,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     public boolean onKeyDown(int key, KeyEvent event) {
         if (settings == null) return super.onKeyDown(key, event);
         boolean first = event.getRepeatCount() == 0;
+        if (field.key(key, first, dial.of())) return true;
         switch (key) {
             case KeyEvent.KEYCODE_FOCUS: if (first) half(true); return true;
             case KeyEvent.KEYCODE_CAMERA:

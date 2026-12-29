@@ -21,6 +21,8 @@ ORDER = [
     ("area", "Auto P A S M"),
     ("metering", "P A S M"),
     ("white", "P A S M"),
+    ("amber", "P A S M"),
+    ("green", "P A S M"),
     ("flash", "Auto P A S M"),
     ("info", "Auto P A S M"),
     ("grid", "Auto P A S M"),
@@ -42,9 +44,12 @@ def pick(mode, **steps):
     return keys + ["MENU"]
 
 
-def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, half=0, x=None, y=None):
-    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y)
+def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, half=0, x=None, y=None, **more):
+    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y, **more)
 
+
+WHITE = ["DPAD_RIGHT"] + ["DPAD_DOWN"] * 6  # from the dial of the button on the right, ISO, on to that of the white balance
+TUNED = 516, 648  # Sony's warm white tube, 3 steps to amber and 2 to green
 
 # The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be
 CASES = {
@@ -62,6 +67,10 @@ CASES = {
     "bracket": (pick("P", drive=6), [photo(20005, 510, 350, 0), photo(20005, 250, 350, -3), photo(20005, 1010, 350, 3)]),
     "timer": (pick("P", drive=3), [photo(20005, 510, 350, 0)]),
     "daylight": (pick("P", white=1), [photo(20005, 510, 350, 0, white=5200)]),
+    **{name: (pick("P", white=steps), [photo(red=red, blue=blue, amber=0, green=0)]) for name, steps, red, blue in [("warm tube", 5, 504, 764), ("cool tube", 6, 628, 633), ("day tube", 7, 665, 454), ("daylight tube", 8, 743, 410), ("white flash", 9, 778, 397)]},
+    "white field": (WHITE + ["DPAD_RIGHT"] * 5 + ["DPAD_CENTER"] + ["DPAD_RIGHT"] * 3 + ["DPAD_UP"] * 2 + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_LEFT"], [photo(red=TUNED[0], blue=TUNED[1], amber=3, green=2)]),  # each white balance keeps its own
+    "white next": (WHITE + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_CENTER", "DPAD_RIGHT"], [photo(white=5200, amber=0, green=0)]),  # the fine tuning of AWB does not count for daylight
+    "tuned": (pick("P", white=3, amber=2, green=-1), [photo(white=6000, red=798, blue=379, amber=2, green=-1)]),
     "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2)]),
     "end": (["NAVIGATE_PREVIOUS"] * 3 + ["NAVIGATE_NEXT"], [photo(20005, None, 400, 0)]),  # f/3.5 is the widest: clicks beyond it must not count
     "wide": (pick("P", shape=1), [photo(20005, 510, 350, 0, lines=3376)]),
@@ -89,6 +98,10 @@ class Machine:
 
     def printed(self):
         text = open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
+        more = [dict(zip("red blue amber green".split(), map(int, m))) for m in re.findall(r"photo \d+ measure: red (\d+), blue (\d+), amber (-?\d+), green (-?\d+)", text)]
+        return [{**w, **m} for w, m in zip(self.wishes(text), more)]
+
+    def wishes(self, text):
         return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m))) for m in
                 re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text)]
 
@@ -116,6 +129,19 @@ class Machine:
             wrong.append(self.red())
         good = right > 100 and not any(wrong[-3:])
         print("good" if good else "BAD ", "peaking", f"{right} points marked with the right distance, then {wrong[1:]}", flush=True)
+        return good
+
+    def custom(self):
+        """Measures the middle of the picture with the centre button, then takes a photo with that. The lamp of the stand-in has 5200 K."""
+        before, stop = len(self.printed()), time.time() + 25
+        self.start(WHITE + ["DPAD_RIGHT"] * 12 + ["DPAD_CENTER", "DPAD_CENTER"])
+        time.sleep(4)
+        self.shell("input keyevent KEYCODE_CAMERA")
+        while time.time() < stop and len(self.printed()) == before:
+            time.sleep(0.3)
+        got = self.printed()[before:]
+        good = len(got) == 1 and near(got[0]["red"], 684) and near(got[0]["blue"], 433) and got[0]["white"] == 0
+        print("good" if good else "BAD ", "custom", "" if good else f"\n   got  {got}", flush=True)
         return good
 
     def closer(self):
@@ -150,6 +176,6 @@ if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
     m.android(f"pm grant {APP} android.permission.CAMERA")
-    results = [getattr(m, c)() if c in ("closer", "peaking") else m.run(c) for c in sys.argv[2:] or [*CASES, "closer", "peaking"]]
+    results = [getattr(m, c)() if c in ("closer", "peaking", "custom") else m.run(c) for c in sys.argv[2:] or [*CASES, "closer", "custom", "peaking"]]
     print(f"{sum(results)} of {len(results)} good")
     sys.exit(not all(results))

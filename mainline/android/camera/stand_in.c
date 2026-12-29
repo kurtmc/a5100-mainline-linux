@@ -15,7 +15,6 @@
 #include <time.h>
 #include <unistd.h>
 #include "decide.h"
-#include "../../initramfs/white.h"
 
 enum { W = 640, H = 360, HERE = 1000 };
 static const uint8_t bars[8][3] = { {235, 128, 128}, {210, 16, 146}, {170, 166, 16}, {145, 54, 34}, {106, 202, 222}, {81, 90, 240}, {41, 240, 110}, {16, 128, 128} };	/* Y U V of white, yellow, cyan, green, magenta, red, blue, black */
@@ -73,6 +72,8 @@ int main(int n, char **a)
 {
 	unsigned count = 0, seen = 0, heard = 0, size = LIVE_START + W * H * 2 * LIVE_PICTURES, focus_from = 0, focus_seen = 0, focus_stop = 0, flash_from = 0;
 	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2, need = stops(n > 6 ? atoi(a[6]) : 8000), off, distance = 300;
+	unsigned white_from = 0;
+	const struct white found = white_kelvin(5200);	/* by the camera, which is always right here */
 	struct live_wish wish = { 0 };
 	struct live_shared *l;
 
@@ -100,6 +101,7 @@ int main(int n, char **a)
 			memcpy(&photo, (void *)&l->photo, sizeof(photo));
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
+			printf("photo %u measure: red %u, blue %u, amber %d, green %d\n", number, white_wished(&photo, found).red, white_wished(&photo, found).blue, photo.white_amber, photo.white_green);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
 			usleep(wait * 1000000 + amount(e.time));
@@ -111,6 +113,8 @@ int main(int n, char **a)
 			wishes_read(l, &wish, &heard);
 			if (wish.closer != old.closer || wish.closer && (wish.closer_x != old.closer_x || wish.closer_y != old.closer_y))
 				printf("closer %u at %u %u\n", wish.closer, wish.closer_x, wish.closer_y);
+			if (wish.white_measure != old.white_measure)
+				white_from = now_ms();
 		}
 		if (l->wanted == seen)
 			continue;
@@ -136,6 +140,11 @@ int main(int n, char **a)
 			distance = HERE;
 			l->state.focus = FOCUS_SHARP;
 		}
+		if (l->state.white_measured != wish.white_measure && now_ms() - white_from > 600) {
+			l->state.white_red = found.red;
+			l->state.white_blue = found.blue;
+			l->state.white_measured = wish.white_measure;
+		}
 		focal = l->state.focal + wish.zoom * 5;
 		l->state.focal = focal < (int)l->focal_least ? (int)l->focal_least : focal > (int)l->focal_most ? (int)l->focal_most : focal;
 		e = decide(&wish, need, l, &off);
@@ -144,7 +153,7 @@ int main(int n, char **a)
 		l->state.off = thirds(off); l->state.settled = 1; l->state.distance = distance; l->state.flash_ready = !flash_from || now_ms() - flash_from > 3000;
 		l->state.focus_number = focus_seen;
 		off = off < -8 * STOP ? -8 * STOP : off > 6 * STOP ? 6 * STOP : off;
-		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), count * 16 % W, amount(off / 2 + 8 * STOP), wish.kelvin ? white_kelvin(wish.kelvin) : white_kelvin(5200), 1 + abs(distance - HERE) / 100);
+		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), count * 16 % W, amount(off / 2 + 8 * STOP), white_wished(&wish, found), 1 + abs(distance - HERE) / 100);
 		memset((void *)l->state.bars, 0, sizeof(l->state.bars));
 		for (unsigned i = 0; i < W * H; i += 97)
 			l->state.bars[((uint8_t *)l)[LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES) + i * 2 + 1] / 4]++;

@@ -31,7 +31,6 @@ final class Settings {
     static final int WIDE = 0, CENTRE = 180, SPOT = 100; // the size of the focus area, in thousandths of the picture's width
     static final int FLASH_OFF = 0, FLASH_AUTO = 1, FLASH_ON = 2;
     static final int PLAIN = 0, DETAILS = 1, HISTOGRAM = 2;
-    private static final int KELVIN_BY_HAND = 1;
 
     /** Exact times are a third of a stop apart: 2 to the power of 15/3 seconds, 14/3 and so on. Everybody calls them by these names. */
     private static final String[] TIMES = {"30\"", "25\"", "20\"", "15\"", "13\"", "10\"", "8\"", "6\"", "5\"", "4\"", "3.2\"", "2.5\"", "2\"", "1.6\"", "1.3\"", "1\"", "0.8\"", "0.6\"", "0.5\"", "0.4\"", "1/3", "1/4", "1/5", "1/6",
@@ -41,6 +40,8 @@ final class Settings {
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
+    final Setting amber, green; // the fine tuning of the white balance
+    final WhiteBalance balance;
     final List<Setting> all = new ArrayList<>();
     final boolean canFocus, canZoom, canFlash, canAperture;
     private final SharedPreferences saved;
@@ -108,8 +109,10 @@ final class Settings {
         peakingColour = add("peakingColour", "Peaking colour", new int[] {0xffffff, 0x0000ff, 0x00ffff}, new String[] {"White", "Red", "Yellow"}, 0x0000ff); // blue, green, red
         assist = add("assist", "Focus magnifier", new int[] {0, 1}, new String[] {"Centre button", "With the wheel"}, 1);
         metering = add("metering", "Metering", new int[] {0, 1, 2}, new String[] {"Multi", "Centre", "Spot"}, 0);
-        white = add("white", "White balance", new int[] {CaptureRequest.CONTROL_AWB_MODE_AUTO, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
-                CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, -KELVIN_BY_HAND}, new String[] {"AWB", "Daylight", "Shade", "Cloudy", "Lamp", "Fluor.", "Kelvin"}, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+        white = add("white", "White balance", WhiteBalance.VALUES, WhiteBalance.NAMES, WhiteBalance.VALUES[0]);
+        this.all.add(amber = WhiteBalance.steps(saved, "amber", "White: blue - amber", 'B', 'A'));
+        this.all.add(green = WhiteBalance.steps(saved, "green", "White: magenta - green", 'M', 'G'));
+        balance = new WhiteBalance(saved, white, amber, green);
         v = new int[75];
         n = new String[75];
         for (int i = 0; i < 75; i++) n[i] = (v[i] = 2500 + 100 * i) + " K";
@@ -143,7 +146,8 @@ final class Settings {
         if (s == aperture) return canAperture && (m == A || m == M);
         if (s == iso || s == metering || s == white) return m != AUTO;
         if (s == brighter) return m == P || m == A || m == S || m == M && iso.value() == 0;
-        if (s == kelvin) return m != AUTO && white.value() == -KELVIN_BY_HAND;
+        if (s == amber || s == green) return m != AUTO;
+        if (s == kelvin) return m != AUTO && white.value() == WhiteBalance.KELVIN;
         if (s == focus) return canFocus;
         if (s == area) return canFocus && focus.value() != FOCUS_BY_HAND;
         if (s == distance || s == peaking || s == assist) return canFocus && focus.value() == FOCUS_BY_HAND;
@@ -179,9 +183,8 @@ final class Settings {
         b.set(PEAKING, counts(peakingColour) ? peaking.value() << 24 | peakingColour.value() : 0);
         b.set(CLOSER, closer > 1 ? closer << 24 | closerX << 12 | closerY : 0);
         b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-9, Math.min(9, (counts(brighter) ? brighter.value() : 0) + brighterBy)));
-        boolean byHand = counts(kelvin);
-        b.set(KELVIN, byHand ? kelvin.value() : 0);
-        b.set(CaptureRequest.CONTROL_AWB_MODE, byHand || !counts(white) ? CaptureRequest.CONTROL_AWB_MODE_AUTO : white.value());
+        b.set(KELVIN, counts(kelvin) ? kelvin.value() : 0);
+        balance.into(b, counts(white));
         if (!canFocus) return;
         int f = focus.value();
         b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_ONCE ? CaptureRequest.CONTROL_AF_MODE_AUTO : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_OFF);

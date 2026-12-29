@@ -19,9 +19,6 @@ struct zones {
 	short is[ZONES];		/* how much brighter than BRIGHTNESS, in stops */
 };
 
-static int up_to(int a, int least, int most) { return a < least ? least : a > most ? most : a; }
-static int ratio(int a, unsigned int b) { return a < 0 ? -(int)divide(-a, b) : (int)divide(a, b); }
-
 static void zones_place(struct zones *z, const struct live_wish *w)
 {
 	int chosen = w->focus_size && w->focus != FOCUS_BY_HAND, cx = (chosen ? w->focus_x : 500) * ZONES_W * 2 / 1000, cy = (chosen ? w->focus_y : 500) * ZONES_H * 2 / 1000;	/* in halves of a zone */

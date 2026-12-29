@@ -140,7 +140,7 @@ final class Views {
             float w = getWidth() / (float) now.size();
             for (int i = 0; i < now.size(); i++) {
                 Setting s = now.get(i);
-                String name = s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name();
+                String name = s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s == settings.white || s == settings.kelvin ? s.name() + settings.balance.tuning() : s.name();
                 c.drawText(name, w * (i + .5f), 22, text);
             }
         }
