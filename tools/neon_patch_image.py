@@ -6,7 +6,7 @@ Works without root: debugfs reads the files from the image and puts the new ones
 import collections, hashlib, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_hooks, android_memory, neon_translate
+import android_fixes, android_hooks, android_memory, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
@@ -68,6 +68,12 @@ def main():
             if os.path.exists(folder + "/tree" + path):
                 with open(folder + "/tree" + path, "rb") as f:
                     data = android_hooks.hooked(f.read(), f"{neon_translate.PROJECT}/mainline/android/{hooks}")
+                with open(folder + "/tree" + path, "wb") as f:
+                    f.write(data)
+        for path, fix in android_fixes.FIXES.items():
+            if os.path.exists(folder + "/tree" + path):
+                with open(folder + "/tree" + path, "rb") as f:
+                    data = fix(f.read())
                 with open(folder + "/tree" + path, "wb") as f:
                     f.write(data)
         for path in C_LIBRARIES:
