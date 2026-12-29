@@ -46,7 +46,7 @@ def hooked(data, source, report=print):
     writable = elf.ph[loads[-1]]
     variables = writable[2] + writable[5] + 15 & ~15  # behind the variables of the library
     with tempfile.TemporaryDirectory(prefix="hooks") as folder:
-        subprocess.run([f"{NDK}/clang++", *FLAGS, "-c", source, "-o", f"{folder}/hooks.o"], check=True)
+        subprocess.run([f"{NDK}/clang++", *FLAGS, *os.environ.get("HOOK_FLAGS", "").split(), "-c", source, "-o", f"{folder}/hooks.o"], check=True)
         said = [x.split() for x in subprocess.run(["llvm-nm", f"{folder}/hooks.o"], capture_output=True, text=True, check=True).stdout.splitlines()]
         missing = [x[1] for x in said if x[0] == "U"]
         ours = [x[2] for x in said if len(x) == 3 and re.match("(hook|virtual|calls)__", x[2])]

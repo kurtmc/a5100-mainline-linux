@@ -164,9 +164,10 @@ class Session:
     def log(self):
         say(self.run("tail -n 30 /tmp/android.log; tail -n 8 /tmp/serve.log; dmesg | tail -n 15; df -m /mnt | tail -1"))
 
-    def inside(self, command, seconds=30):
+    def inside(self, command, seconds=30, user=0):
+        """Runs a command in Android. am and settings do not work as root: they need user=2000, the shell."""
         quoted = command.replace("'", "'\\''")
-        return self.run(f"nsenter -t {INIT} -r -m -p -i -u /system/bin/sh -c '{ENVIRONMENT} {quoted}'", seconds)
+        return self.run(f"nsenter -t {INIT} -r -m -p -i -u -S {user} -G {user} /system/bin/sh -c '{ENVIRONMENT} {quoted}'", seconds)
 
     def screen(self, path):
         say(self.inside("screencap -p /data/local/tmp/screen.png", 60))
