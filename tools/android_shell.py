@@ -3,6 +3,7 @@
 
 android_shell.py NAME sh COMMAND [SECONDS]   run a command as root beside Android
 android_shell.py NAME in COMMAND [SECONDS]   run a command inside Android
+android_shell.py NAME as-shell "COMMAND"    the same as the user shell, for am and settings
 android_shell.py NAME screen FILE.png        save the screen
 android_shell.py NAME touch X,Y[-X,Y] [MS]   touch the emulated screen, or move the finger from one place to another (android_card.sh only)
 android_shell.py NAME wait REGEX SECONDS     wait until the log has a line that matches"""
@@ -98,9 +99,9 @@ if __name__ == "__main__":
             time.sleep(0.5)
         sys.exit(f"nothing matched {arg!r} in {seconds:.0f} s")
     else:
-        if what == "in":
+        if what in ("in", "as-shell"):  # am and settings do not work as root
             quoted = arg.replace("'", "'\\''")
-            arg = f"nsenter -t {INIT} -r -m -p -i -u /system/bin/sh -c '{ENVIRONMENT} {quoted}'"
+            arg = f"nsenter -t {INIT} -r -m -p -i -u {"-S 2000 -G 2000 " if what == "as-shell" else ""}/system/bin/sh -c '{ENVIRONMENT} {quoted}'"
         code, text = shell(name, arg, seconds)
         print(text, end="")
         sys.exit("no answer" if code is None else code)

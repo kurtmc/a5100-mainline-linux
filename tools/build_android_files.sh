@@ -47,5 +47,6 @@ put "$o/new/A5100Camera.apk" "$o/system-files/system/app/A5100Camera/A5100Camera
 # Files that are not built: mainline/android/vendor-files has the folders of the vendor image. The stand-in for the camera hardware goes into the system around Android.
 for x in $(cd "$m/vendor-files" && find . -type f); do put "$m/vendor-files/$x" "$o/vendor-files/$x"; done
 for x in $(cd "$m/system-files" && find . -type f); do put "$m/system-files/$x" "$o/system-files/$x"; done
+[ ! -d "$o/compiled" ] || for x in $(cd "$o/compiled" && find . -type f); do put "$o/compiled/$x" "$o/system-files/$x"; done  # android_compiled.py
 "$n/clang" $f -static -Wl,-s -o "$o/new/stand_in" "$m/camera/stand_in.c"; put "$o/new/stand_in" "$o/host-files/usr/share/camera/stand_in"
 [ -e "$o/host-files/usr/share/camera/test.jpg" ] || ffmpeg -loglevel error -f lavfi -i testsrc2=size=6000x4000 -frames:v 1 -q:v 3 -pix_fmt yuvj420p "$o/host-files/usr/share/camera/test.jpg"

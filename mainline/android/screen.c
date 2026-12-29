@@ -57,7 +57,8 @@ static struct {
 	int vsync_on;
 	pthread_cond_t vsync_wake;
 	unsigned int pictures, with_client, pixels;
-	uint64_t ns;
+	uint64_t ns, work_ns;	/* in present(): all, most of which is waiting for the screen, and only the processor's time */
+	int64_t since;
 } s = { .lock = PTHREAD_MUTEX_INITIALIZER, .vsync_wake = PTHREAD_COND_INITIALIZER };
 
 static void unlock(pthread_mutex_t **m) { pthread_mutex_unlock(*m); }
@@ -189,13 +190,15 @@ static void draw(struct rect d)
 	s.pixels += (d.x2 - d.x1) * (d.y2 - d.y1);
 }
 
-static int64_t now(void)
+static int64_t clock_ns(clockid_t which)
 {
 	struct timespec t;
 
-	clock_gettime(CLOCK_MONOTONIC, &t);
+	clock_gettime(which, &t);
 	return t.tv_sec * 1000000000ll + t.tv_nsec;
 }
+
+static int64_t now(void) { return clock_ns(CLOCK_MONOTONIC); }
 
 static void log_numbers(void);
 
@@ -349,7 +352,7 @@ static int32_t client_target(dev *device, display which, buffer_handle_t target,
 
 static int32_t present(dev *device, display which, int32_t *fence)
 {
-	int64_t begin = now();
+	int64_t begin = now(), work = clock_ns(CLOCK_THREAD_CPUTIME_ID);
 	int client = 0;
 	LOCKED;
 
@@ -382,6 +385,7 @@ static int32_t present(dev *device, display which, int32_t *fence)
 	s.with_client += client;
 	show();
 	s.ns += now() - begin;
+	s.work_ns += clock_ns(CLOCK_THREAD_CPUTIME_ID) - work;
 	if (s.pictures == 500)
 		log_numbers();
 	return 0;
@@ -477,14 +481,18 @@ static void dump(dev *device, uint32_t *size, char *out) { *size = 0; }	/* Surfa
 
 static void log_numbers(void)
 {
-	SAY("%u pictures, %u with parts from SurfaceFlinger, %u us and %u pixels each", s.pictures, s.with_client, (unsigned int)(s.ns / 1000 / s.pictures), s.pixels / s.pictures);
+	int64_t t = now();
+
+	SAY("%u pictures in %u ms, %u with parts from SurfaceFlinger, each %u us of work, %u us with waiting, %u pixels", s.pictures, (unsigned int)((t - s.since) / 1000000), s.with_client,
+	    (unsigned int)(s.work_ns / 1000 / s.pictures), (unsigned int)(s.ns / 1000 / s.pictures), s.pixels / s.pictures);
+	s.since = t;
 	for (int i = 0; i < s.count; i++) {
 		const struct layer *l = s.order[i];
 
 		SAY("  type %d blend %d alpha %.2f transform %d frame %d,%d-%d,%d crop %.1f,%.1f-%.1f,%.1f format %x, %d visible parts", l->type, l->blend, l->alpha, l->transform, l->frame.x1, l->frame.y1,
 		    l->frame.x2, l->frame.y2, l->crop.left, l->crop.top, l->crop.right, l->crop.bottom, usable(l->buffer) ? l->buffer->format : 0, l->visible.n);
 	}
-	s.pictures = s.with_client = s.pixels = s.ns = 0;
+	s.pictures = s.with_client = s.pixels = s.ns = s.work_ns = 0;
 }
 
 static hwc2_function_pointer_t function(dev *device, int32_t which)
