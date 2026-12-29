@@ -27,6 +27,9 @@ struct live_wish {
 	unsigned int focus, distance;		/* FOCUS_BY_HAND: distance in thousandths of a dioptre, 0 is far away */
 	unsigned int focus_x, focus_y, focus_size;	/* what to look at, in thousandths. Size 0: the camera decides */
 	unsigned int focus_start, focus_stop;	/* one more each time */
+	unsigned int focus_high;		/* the height of that place, in thousandths of the picture's height. 0: the same number as focus_size */
+	unsigned int focus_on;			/* 1: after focus_start it goes on following the subject, until focus_stop. 0: it stays where it was sharp */
+	int focus_by;				/* FOCUS_ONCE, after a search: the photographer corrects what was found, thousandths of a dioptre. 0 when a search begins */
 	unsigned int flash;
 	int zoom;				/* 1: closer, 2: closer and fast, -1 and -2: wider, 0: rests */
 	unsigned int quality;			/* of the photo's JPEG file */

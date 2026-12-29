@@ -67,11 +67,15 @@ static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AW
 // Settings and properties, in Android's own form
 
 // What a photographer sets on this camera and Android has no words for. With automatic exposure on, a time, ISO or aperture that is not 0 stays, and the camera decides about the others.
-enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER, OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
+enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER, OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE,
+    OWN_FOCUS_ON, OWN_FOCUS_BY,
+    OWN_END };
 static const struct { const char* name; int type; char use; } OWN[] = {  // use: q in requests, r in results, c a property of the camera
     {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'}, {"lines", TYPE_INT32, 'q'}, {"half", TYPE_INT32, 'q'}, {"peaking", TYPE_INT32, 'q'}, {"closer", TYPE_INT32, 'q'},
     {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
-    {"able", TYPE_INT32, 'c'}};
+    {"able", TYPE_INT32, 'c'},
+    {"focusOn", TYPE_INT32, 'q'}, {"focusBy", TYPE_INT32, 'q'},
+};
 static_assert(sizeof OWN / sizeof *OWN == OWN_END - OWN_TIME);
 static const char OWN_SECTION[] = "local.a5100";
 
@@ -245,6 +249,7 @@ static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     p.set<int64_t>(OWN_TIME, {0});
     for (uint32_t t : {OWN_ISO, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER}) p.set<int32_t>(t, {0});
     p.set<float>(OWN_APERTURE, {0});
+    for (uint32_t t : {OWN_FOCUS_ON, OWN_FOCUS_BY}) p.set<int32_t>(t, {0});
     p.bytes(ANDROID_CONTROL_AE_LOCK, {0});
     p.bytes(ANDROID_CONTROL_AE_ANTIBANDING_MODE, {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
     p.bytes(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, {ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE});
@@ -364,13 +369,13 @@ struct Settings {
 };
 
 // Android counts in pixels of the photo, the camera program in thousandths of live view, which shows less of the height.
-struct Region { bool given = false; unsigned x = 500, y = 500, size = 0; };
+struct Region { bool given = false; unsigned x = 500, y = 500, size = 0, high_size = 0; };
 static Region region(const Settings& s, uint32_t tag, const live_shared& live) {
     const int32_t* r = s.all<int32_t>(tag, 5);
     if (!r || !r[4] || r[2] <= r[0] || r[3] <= r[1]) return {};
     auto part = [](int64_t v, int of) { return unsigned(std::min<int64_t>(std::max<int64_t>(v * 1000 / of, 0), 1000)); };
     int high = PHOTO_WIDTH * live.shape_height / live.shape_width;
-    return {true, part((int64_t(r[0]) + r[2]) / 2, PHOTO_WIDTH), part((int64_t(r[1]) + r[3]) / 2 - (PHOTO_HEIGHT - high) / 2, high), part(r[2] - r[0], PHOTO_WIDTH)};
+    return {true, part((int64_t(r[0]) + r[2]) / 2, PHOTO_WIDTH), part((int64_t(r[1]) + r[3]) / 2 - (PHOTO_HEIGHT - high) / 2, high), part(r[2] - r[0], PHOTO_WIDTH), part(r[3] - r[1], high)};
 }
 
 static live_wish wish_of(const Settings& s, const live_wish& before, const live_shared& live) {
@@ -403,6 +408,9 @@ static live_wish wish_of(const Settings& s, const live_wish& before, const live_
     w.focus_x = focus_at.x, w.focus_y = focus_at.y, w.focus_size = focus_at.size;
     w.focus_start = before.focus_start + (trigger == ANDROID_CONTROL_AF_TRIGGER_START);
     w.focus_stop = before.focus_stop + (trigger == ANDROID_CONTROL_AF_TRIGGER_CANCEL);
+    w.focus_high = focus_at.high_size;
+    w.focus_on = s.get<int32_t>(OWN_FOCUS_ON, 0);
+    w.focus_by = s.get<int32_t>(OWN_FOCUS_BY, 0);
     w.zoom = s.get<int32_t>(OWN_ZOOM, 0);
     w.lines = s.get<int32_t>(OWN_LINES, 0);
     w.half = s.get<int32_t>(OWN_HALF, 0);

@@ -55,7 +55,7 @@ static void copier(volatile int *copy)
 		__sync_synchronize();
 		shared->newest = next;
 		*copy = 0;
-		glass->sharp = sharpness(to, &shared->wish);
+		glass->sharp = sharpness(to, place_wished(&shared->wish));
 		glass->picture_at = ready;
 		__sync_synchronize();
 		glass->picture = next;

@@ -9,6 +9,7 @@
 static int glass_supply(int on);
 #include "lens.h"
 #include "autofocus.h"
+#include "subject.h"
 
 #define SUPPLY		"/sys/bus/platform/devices/f2405600.front/lens_supply"	/* drivers/front-cxd90014.c */
 #define SYNC_AT		0xf3c30038	/* ticks() at the sensor's last sync, picture.h */
@@ -44,15 +45,10 @@ static int glass_supply(int on)
 }
 
 /* How much neighbouring points differ, in the part of the picture that the photographer wants to be sharp: 640x360 UYVY. In relation to the brightness, so that this does not count. */
-static unsigned int sharpness(const unsigned int *picture, const volatile struct live_wish *w)
+static unsigned int sharpness(const unsigned int *picture, struct place at)
 {
-	unsigned int size = w->focus_size && w->focus_size < 1000 ? w->focus_size : 400, wide = divide(size * 320, 1000), high = divide(size * 360, 1000), sum = 0, light = 0, x0, y0, step = high > 180 ? 2 : 1;
-	unsigned int cx = divide((w->focus_size ? w->focus_x : 500) * 320, 1000), cy = divide((w->focus_size ? w->focus_y : 500) * 360, 1000);
+	unsigned int wide, high, x0 = place_points(at.x, at.wide, 320, 16, &wide), y0 = place_points(at.y, at.high, 360, 24, &high), sum = 0, light = 0, step = high > 180 ? 2 : 1;
 
-	wide = wide < 16 ? 16 : wide;
-	high = high < 24 ? 24 : high;
-	x0 = cx < wide / 2 ? 0 : cx > 320 - wide / 2 ? 320 - wide : cx - wide / 2;
-	y0 = cy < high / 2 ? 0 : cy > 360 - high / 2 ? 360 - high : cy - high / 2;
 	for (unsigned int y = y0; y < y0 + high; y += step) {
 		const unsigned int *p = picture + y * 320 + x0;
 		int before = p[0] >> 8 & 255;
@@ -76,6 +72,14 @@ static int glass_place(const struct lens *l, unsigned int distance, unsigned int
 	return l->focus_far + divide((l->focus_near - l->focus_far) * (distance < closest ? distance : closest), closest);
 }
 
+/* The motor's position so many thousandths of a dioptre nearer than another one, or farther */
+static int glass_beside(const struct lens *l, int place, int by, unsigned int closest)
+{
+	int way = divide((l->focus_near - l->focus_far) * (by < 0 ? -by : by) + closest / 2, closest), to = by < 0 ? place - way : place + way;
+
+	return to < (int)l->focus_far ? (int)l->focus_far : to > (int)l->focus_near ? (int)l->focus_near : to;
+}
+
 /* The focus. Three things happen to it: the photographer wants something else, the lens arrives, and there is a new picture. */
 struct finder {
 	struct focus_search search;	/* .state: SEARCH_RESTS if there is nothing to find */
@@ -83,9 +87,10 @@ struct finder {
 	unsigned int sent, there;	/* when, and since when it is there. 0: it is on its way */
 	unsigned int begun;		/* the search */
 	unsigned int sharp, other;	/* how sharp it was after the search, and how many pictures in a row are very different from that */
-	int locked;			/* by the photographer, until focus_stop or another way to focus */
+	int locked;			/* by the photographer, until focus_stop or another way to focus. With focus_on it follows nevertheless */
 	unsigned int mode;
 	unsigned int started, stopped, distance, picture;
+	int by;				/* the photographer's correction, live_wish.focus_by */
 };
 
 static void finder_send(struct finder *f, struct lens *l, int to)
@@ -125,10 +130,16 @@ static void finder_wish(struct finder *f, struct lens *l, volatile struct live_s
 				state->focus = FOCUS_RESTS;
 		}
 		if (w->focus_start != f->started) {
+			int follows = w->focus == FOCUS_FOLLOW && w->focus_on && !f->locked && ((state->focus == FOCUS_SHARP && !f->other) || state->focus == FOCUS_SEARCHES);
+
 			f->locked = 1;
-			finder_search(f, l, state);
+			if (!follows)	/* it is sharp already, or will be soon */
+				finder_search(f, l, state);
+		} else if (w->focus_by != f->by && f->locked && f->search.state == SEARCH_RESTS) {
+			finder_send(f, l, glass_beside(l, f->search.target, w->focus_by, closest));
 		}
 	}
+	f->by = w->focus_by;
 	f->started = w->focus_start;
 	f->stopped = w->focus_stop;
 	__sync_synchronize();
@@ -157,7 +168,7 @@ static void finder_picture(struct finder *f, struct lens *l, volatile struct liv
 	int is;
 
 	if (f->search.state == SEARCH_RESTS) {
-		if (w->focus != FOCUS_FOLLOW || f->locked)
+		if (f->locked ? !w->focus_on : w->focus != FOCUS_FOLLOW)
 			return;
 		f->other = state->focus == FOCUS_RESTS || sharp * 3 < f->sharp * 2 || sharp * 2 > f->sharp * 3 ? f->other + 1 : 0;
 		if (f->other > 8)

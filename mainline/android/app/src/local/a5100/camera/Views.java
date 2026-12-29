@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -140,7 +141,7 @@ final class Views {
             float w = getWidth() / (float) now.size();
             for (int i = 0; i < now.size(); i++) {
                 Setting s = now.get(i);
-                String name = s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name();
+                String name = s == settings.area ? s.name().replace("Flexible ", "") : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name();
                 c.drawText(name, w * (i + .5f), 22, text);
             }
         }
@@ -254,6 +255,18 @@ final class Views {
             invalidate(BARS_RIGHT - BARS_W - 4, getHeight() - BARS_H - 90, BARS_RIGHT + 4, getHeight() - 80);
         }
 
+        /** The corners of a frame around this part of the picture, in thousandths. The lines are inside of it. */
+        private void corners(Canvas c, Rect p, int colour) {
+            float left = p.left * getWidth() / 1000f + 1.5f, right = p.right * getWidth() / 1000f - 1.5f, top = p.top * getHeight() / 1000f + 1.5f, bottom = p.bottom * getHeight() / 1000f - 1.5f, arm = Math.max(8, (bottom - top) / 6);
+            line.setStrokeWidth(3);
+            line.setColor(colour);
+            for (int i = 0; i < 4; i++) {
+                float x = i % 2 == 0 ? left : right, y = i < 2 ? top : bottom;
+                c.drawLine(x, y, x + (i % 2 == 0 ? arm : -arm), y, line);
+                c.drawLine(x, y, x, y + (i < 2 ? arm : -arm), line);
+            }
+        }
+
         @Override
         protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight(), parts = settings.grid.value() == 1 ? 3 : 6;
@@ -277,20 +290,7 @@ final class Views {
                     c.drawLine(0, y, w, y, line);
                 }
             }
-            int area = settings.area.value();
-            if (colour != 0) {
-                float half = (area == Settings.WIDE ? 240 : area) * w / 2000f, x = area == Settings.SPOT ? settings.spotX * w / 1000f : w / 2f, y = area == Settings.SPOT ? settings.spotY * h / 1000f : h / 2f;
-                line.setStrokeWidth(3);
-                line.setColor(colour);
-                x = Math.max(half + 2, Math.min(w - half - 2, x));
-                y = Math.max(half + 2, Math.min(h - half - 2, y));
-                for (int sx = -1; sx < 2; sx += 2)
-                    for (int sy = -1; sy < 2; sy += 2) {
-                        float cx = x + sx * half, cy = y + sy * half, arm = Math.max(8, half / 3);
-                        c.drawLine(cx, cy, cx - sx * arm, cy, line);
-                        c.drawLine(cx, cy, cx, cy - sy * arm, line);
-                    }
-            }
+            if (colour != 0) corners(c, settings.place.place(settings.area.value()), colour);
             line.setStyle(Paint.Style.FILL);
             if (seconds > 0) {
                 line.setColor(Color.WHITE);

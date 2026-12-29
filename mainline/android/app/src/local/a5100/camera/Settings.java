@@ -18,6 +18,7 @@ final class Settings {
     static final CaptureRequest.Key<Integer> ISO = new CaptureRequest.Key<>("local.a5100.iso", Integer.class), KELVIN = new CaptureRequest.Key<>("local.a5100.kelvin", Integer.class),
             METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
             PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
+    static final CaptureRequest.Key<Integer> FOCUS_ON = new CaptureRequest.Key<>("local.a5100.focusOn", Integer.class), FOCUS_BY = new CaptureRequest.Key<>("local.a5100.focusBy", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);
     static final CaptureResult.Key<Integer> PHOTO_ISO = new CaptureResult.Key<>("local.a5100.photoIso", Integer.class), OFF = new CaptureResult.Key<>("local.a5100.off", Integer.class);
@@ -28,7 +29,8 @@ final class Settings {
     static final int AUTO = 0, P = 1, A = 2, S = 3, M = 4;
     static final int ONE = 0, MANY = 1, TIMER_2 = 2, TIMER_10 = 10, BRACKET = 100; // BRACKET + n: three photos, n thirds of a stop apart
     static final int FOCUS_ONCE = 0, FOCUS_FOLLOW = 1, FOCUS_BY_HAND = 2;
-    static final int WIDE = 0, CENTRE = 180, SPOT = 100; // the size of the focus area, in thousandths of the picture's width
+    static final int FOCUS_AUTO = 3; // like FOCUS_ONCE, and follows the subject if it moves while the button is half pressed
+    static final int FOCUS_DMF = 4; // like FOCUS_ONCE, and the wheel corrects it while the button is half pressed
     static final int FLASH_OFF = 0, FLASH_AUTO = 1, FLASH_ON = 2;
     static final int PLAIN = 0, DETAILS = 1, HISTOGRAM = 2;
     private static final int KELVIN_BY_HAND = 1;
@@ -45,9 +47,11 @@ final class Settings {
     final boolean canFocus, canZoom, canFlash, canAperture;
     private final SharedPreferences saved;
     private final int width, height;
-    int spotX = 500, spotY = 500; // thousandths of the picture
+    final FocusArea place = new FocusArea();
     int closer = 1, closerX = 500, closerY = 500; // live view shows a part this many times larger, around this place in thousandths
     boolean wheelIsAperture; // mode M: the wheel turns the aperture, not the time
+    int focusBy; // DMF: how far the photographer moved the focus from what the camera found, thousandths of a dioptre
+    boolean correcting; // the photographer does that now
     int shift; // mode P: thirds of a stop that the aperture is away from the camera's choice
     private int shiftFrom; // the place of the camera's own aperture when that began
 
@@ -96,8 +100,8 @@ final class Settings {
         for (int i = 0; i < v.length; i++) n[i] = thirds(v[i] = i - far);
         brighter = add("brighter", "Exposure compensation", v, n, 0);
         drive = add("drive", "Drive", new int[] {ONE, MANY, TIMER_10, TIMER_2, BRACKET + 1, BRACKET + 2, BRACKET + 3, BRACKET + 6}, new String[] {"Single", "Continuous", "Timer 10 s", "Timer 2 s", "Bracket 0.3", "Bracket 0.7", "Bracket 1.0", "Bracket 2.0"}, ONE);
-        focus = add("focus", "Focus mode", new int[] {FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND}, new String[] {"AF-S", "AF-C", "MF"}, FOCUS_ONCE);
-        area = add("area", "Focus area", new int[] {WIDE, CENTRE, SPOT}, new String[] {"Wide", "Centre", "Spot"}, WIDE);
+        focus = add("focus", "Focus mode", new int[] {FOCUS_ONCE, FOCUS_AUTO, FOCUS_FOLLOW, FOCUS_DMF, FOCUS_BY_HAND}, new String[] {"AF-S", "AF-A", "AF-C", "DMF", "MF"}, FOCUS_ONCE);
+        area = add("area", "Focus area", new int[] {FocusArea.WIDE, FocusArea.ZONE, FocusArea.CENTRE, FocusArea.SPOT_S, FocusArea.SPOT_M, FocusArea.SPOT_L}, new String[] {"Wide", "Zone", "Center", "Flexible Spot S", "Flexible Spot M", "Flexible Spot L"}, FocusArea.WIDE);
         Float closest = about.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
         int near = closest == null ? 0 : Math.round(closest * 1000);
         v = new int[near / 50 + 1];
@@ -120,8 +124,9 @@ final class Settings {
         shape = add("shape", "Aspect ratio", new int[] {0, 3376}, new String[] {"3:2", "16:9"}, 0); // the lines of the photo, 0: all. Live view shows 16:9
         size = add("size", "Image size", new int[] {0, 1}, new String[] {"L 24M", "S 6M"}, 0);
         quality = add("quality", "Quality", new int[] {95, 85}, new String[] {"Fine", "Standard"}, 95);
-        spotX = saved.getInt("spotX", 500);
-        spotY = saved.getInt("spotY", 500);
+        place.x = saved.getInt("spotX", 500);
+        place.y = saved.getInt("spotY", 500);
+        place.zone = saved.getInt("zone", 4);
     }
 
     private Setting add(String key, String title, int[] values, String[] names, int first) {
@@ -130,10 +135,15 @@ final class Settings {
         return s;
     }
 
+    /** Thousandths of a dioptre */
+    int closest() {
+        return distance.value(distance.size() - 1);
+    }
+
     void save() {
         SharedPreferences.Editor e = saved.edit();
         for (Setting s : all) e.putInt(s.key, s.value());
-        e.putInt("spotX", spotX).putInt("spotY", spotY).apply();
+        e.putInt("spotX", place.x).putInt("spotY", place.y).putInt("zone", place.zone).apply();
     }
 
     /** Whether it makes a difference now, with this camera and in this mode. */
@@ -146,7 +156,8 @@ final class Settings {
         if (s == kelvin) return m != AUTO && white.value() == -KELVIN_BY_HAND;
         if (s == focus) return canFocus;
         if (s == area) return canFocus && focus.value() != FOCUS_BY_HAND;
-        if (s == distance || s == peaking || s == assist) return canFocus && focus.value() == FOCUS_BY_HAND;
+        if (s == distance) return canFocus && focus.value() == FOCUS_BY_HAND;
+        if (s == peaking || s == assist) return canFocus && (focus.value() == FOCUS_BY_HAND || focus.value() == FOCUS_DMF);
         if (s == peakingColour) return counts(peaking) && peaking.value() != 0;
         if (s == flash) return canFlash;
         return true;
@@ -176,7 +187,7 @@ final class Settings {
         b.set(LINES, shape.value());
         b.set(HALF, size.value());
         b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());
-        b.set(PEAKING, counts(peakingColour) ? peaking.value() << 24 | peakingColour.value() : 0);
+        b.set(PEAKING, counts(peakingColour) && (focus.value() == FOCUS_BY_HAND || correcting) ? peaking.value() << 24 | peakingColour.value() : 0);
         b.set(CLOSER, closer > 1 ? closer << 24 | closerX << 12 | closerY : 0);
         b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-9, Math.min(9, (counts(brighter) ? brighter.value() : 0) + brighterBy)));
         boolean byHand = counts(kelvin);
@@ -184,9 +195,11 @@ final class Settings {
         b.set(CaptureRequest.CONTROL_AWB_MODE, byHand || !counts(white) ? CaptureRequest.CONTROL_AWB_MODE_AUTO : white.value());
         if (!canFocus) return;
         int f = focus.value();
-        b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_ONCE ? CaptureRequest.CONTROL_AF_MODE_AUTO : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_OFF);
+        b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_BY_HAND ? CaptureRequest.CONTROL_AF_MODE_OFF : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_AUTO);
+        b.set(FOCUS_ON, f == FOCUS_FOLLOW || f == FOCUS_AUTO ? 1 : 0);
+        b.set(FOCUS_BY, focusBy);
         if (f == FOCUS_BY_HAND) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, distance.value() / 1000f);
-        b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[] {focusRegion()});
+        b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[] {place.region(area.value(), width, height)});
     }
 
     private float shifted() {
@@ -195,13 +208,6 @@ final class Settings {
 
     private static float parse(String s) {
         return Float.parseFloat(s);
-    }
-
-    private MeteringRectangle focusRegion() {
-        int size = area.value(), x = size == SPOT ? spotX : 500, y = size == SPOT ? spotY : 500, w = width * size / 1000;
-        if (size == WIDE) return new MeteringRectangle(0, 0, width, height, 0);
-        int left = Math.max(0, Math.min(width - w, width * x / 1000 - w / 2)), top = Math.max(0, Math.min(height - w, height / 2 + (y - 500) * (width * CameraActivity.LIVE_HEIGHT / CameraActivity.LIVE_WIDTH) / 1000 - w / 2));
-        return new MeteringRectangle(left, top, w, w, 1000);
     }
 
     // Names

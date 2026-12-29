@@ -9,6 +9,7 @@
 
 static const struct { const char *name; unsigned int at; } fields[] = {
 #define F(n) { #n, __builtin_offsetof(struct live_wish, n) / 4 }
+	F(focus_high), F(focus_on), F(focus_by),
 	F(time_us), F(iso), F(aperture), F(brighter), F(kelvin), F(hold), F(metering), F(spot_x), F(spot_y), F(focus), F(distance), F(focus_x), F(focus_y), F(focus_size), F(focus_start), F(focus_stop), F(flash), F(zoom), F(quality), F(lines), F(half), F(closer), F(closer_x), F(closer_y),
 };
 

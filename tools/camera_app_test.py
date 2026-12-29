@@ -2,8 +2,9 @@
 """Works the camera app in the emulator with its buttons, and compares what the stand-in for the camera (mainline/android/camera/stand_in.c) prints for each photo with what was set.
 
 camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, started with a.camera=test. The app starts from its first settings for each case, so the cases do not depend on each other.
-The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong."""
-import os, re, subprocess, sys, tempfile, time
+The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong.
+The case "dmf" holds the shutter button half way with mainline/initramfs/press.c, which "input keyevent" cannot do, and turns the wheel meanwhile."""
+import base64, os, re, subprocess, sys, tempfile, time
 from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
@@ -28,6 +29,7 @@ ORDER = [
     ("size", "Auto P A S M"),
     ("quality", "Auto P A S M"),
 ]
+AF_A, AF_C, DMF, MF = 1, 2, 3, 4  # steps from AF-S on
 MENU = {mode: [name for name, modes in ORDER if mode in modes.split()] for mode in ("Auto", "P", "A", "S", "M")}
 
 
@@ -67,8 +69,10 @@ CASES = {
     "wide": (pick("P", shape=1), [photo(20005, 510, 350, 0, lines=3376)]),
     "small": (pick("P", size=1, quality=1), [photo(20005, 510, 350, 0, quality=85, half=1)]),
     "touch": (["TAP 100 300"], [photo(20005, None, 350, 0, lines=0, x=156, y=833)]),  # comes back in thousandths of live view, by way of Android's pixels of the photo
-    "far": (pick("P", focus=2) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)]),
+    "far": (pick("P", focus=MF) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)]),
 }
+
+OTHERS = ["closer", "peaking", "dmf"]  # functions of Machine
 
 
 def near(got, want):
@@ -106,7 +110,7 @@ class Machine:
 
     def peaking(self):
         """The screen of the emulator is up to ten seconds late, so this waits for what has to come. The bar whose edges count is not always in sight, so nothing marked has to be seen three times."""
-        self.start(pick("P", focus=2))
+        self.start(pick("P", focus=MF))
         stop, right, wrong = time.time() + 20, 0, [1]
         while time.time() < stop and right <= 100:
             right = self.red()
@@ -121,7 +125,7 @@ class Machine:
     def closer(self):
         look = lambda: re.findall(r"closer (\d+ at \d+ \d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
         before = len(look())
-        self.start(pick("P", focus=2) + ["NAVIGATE_NEXT"])  # two times larger, and back after 2 s
+        self.start(pick("P", focus=MF) + ["NAVIGATE_NEXT"])  # two times larger, and back after 2 s
         time.sleep(6)
         self.shell("; sleep 1.5; ".join("input keyevent KEYCODE_" + k for k in ["DPAD_CENTER", "DPAD_CENTER", "DPAD_RIGHT", "DPAD_CENTER"]))  # the stand-in only sees what stays for a picture
         want, stop = ["2 at 500 500", "0 at 0 0", "2 at 500 500", "4 at 500 500", "4 at 550 500", "0 at 0 0"], time.time() + 15
@@ -130,6 +134,36 @@ class Machine:
         good = look()[before:] == want
         print("good" if good else "BAD ", "closer", "" if good else f"\n   got  {look()[before:]}\n   want {want}", flush=True)
         return good
+
+    def closers(self):
+        return re.findall(r"closer (\d+ at \d+ \d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
+
+    def half(self, ms):
+        """Holds the shutter button half way for so long, and returns when Android knows."""
+        if a.shell(self.name, "[ -x /run/press ]")[0]:
+            text = base64.b64encode(open(f"{a.ROOT}/../press", "rb").read()).decode()
+            for i in range(0, len(text), 3000):
+                a.shell(self.name, f"echo {text[i:i + 3000]} >> /run/press.64")
+            a.shell(self.name, "base64 -d /run/press.64 > /run/press; chmod 755 /run/press")
+        a.shell(self.name, f"(/run/press half:{ms} > /dev/null 2>&1 &); sleep 2.5")
+
+    def held(self, case, keys, ms, then, want, closer=None):
+        """The keys, then half a press for so long, more keys meanwhile, and the photo while it is still held. closer: what the magnifier has to do."""
+        before, looks = len(self.printed()), len(self.closers())
+        self.start(keys)
+        time.sleep(1)
+        self.half(ms)
+        self.shell(f"sleep 1; input keyevent {' '.join('KEYCODE_' + k for k in then)}; sleep 3; input keyevent KEYCODE_CAMERA", 60)
+        stop = time.time() + 15
+        while time.time() < stop and len(self.printed()) <= before:
+            time.sleep(0.3)
+        got = self.printed()[before:]
+        good = len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and closer in (None, self.closers()[looks:])
+        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got} {self.closers()[looks:]}\n   want {want} {closer}", flush=True)
+        return good
+
+    def dmf(self):
+        return self.held("dmf", pick("P", focus=DMF), 12000, ["NAVIGATE_NEXT"] * 8 + ["NAVIGATE_PREVIOUS"] * 2, photo(20005, 510, 350, distance=1120), ["2 at 500 500", "0 at 0 0"])
 
     def run(self, case):
         keys, want = CASES[case]
@@ -150,6 +184,6 @@ if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
     m.android(f"pm grant {APP} android.permission.CAMERA")
-    results = [getattr(m, c)() if c in ("closer", "peaking") else m.run(c) for c in sys.argv[2:] or [*CASES, "closer", "peaking"]]
+    results = [getattr(m, c)() if c in OTHERS else m.run(c) for c in sys.argv[2:] or [*CASES, *OTHERS]]
     print(f"{sum(results)} of {len(results)} good")
     sys.exit(not all(results))

@@ -72,7 +72,7 @@ static void draw(uint8_t *p, unsigned at, unsigned bright, struct white white, i
 int main(int n, char **a)
 {
 	unsigned count = 0, seen = 0, heard = 0, size = LIVE_START + W * H * 2 * LIVE_PICTURES, focus_from = 0, focus_seen = 0, focus_stop = 0, flash_from = 0;
-	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2, need = stops(n > 6 ? atoi(a[6]) : 8000), off, distance = 300;
+	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2, need = stops(n > 6 ? atoi(a[6]) : 8000), off, distance = 300, found_at = 0;
 	struct live_wish wish = { 0 };
 	struct live_shared *l;
 
@@ -100,6 +100,7 @@ int main(int n, char **a)
 			memcpy(&photo, (void *)&l->photo, sizeof(photo));
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
+			printf("photo %u focus: mode %u, size %u %u, on %u, by %d\n", number, photo.focus, photo.focus_size, photo.focus_high, photo.focus_on, photo.focus_by);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
 			usleep(wait * 1000000 + amount(e.time));
@@ -127,9 +128,11 @@ int main(int n, char **a)
 		if (l->state.focus == FOCUS_SEARCHES && now_ms() - focus_from > 600) {
 			int found = wish.focus_x >= 500 || wish.focus_y >= 500;
 
-			distance = found ? HERE : 0;
+			distance = found_at = found ? HERE : 0;
 			l->state.focus = found ? FOCUS_SHARP : FOCUS_NOT_FOUND;
 		}
+		if (wish.focus == FOCUS_ONCE && wish.focus_by && l->state.focus != FOCUS_SEARCHES)
+			distance = found_at + wish.focus_by;
 		if (wish.focus == FOCUS_BY_HAND)
 			distance = wish.distance;
 		else if (wish.focus == FOCUS_FOLLOW && l->state.focus == FOCUS_RESTS) {
