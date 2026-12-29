@@ -24,6 +24,8 @@ ORDER = [
     ("series", "Auto P A S M", lambda steps: steps.get("drive") == 3 or steps.get("drive") in (4, 5) and steps.get("step", 0) < 2),
     ("whiteStep", "Auto P A S M", lambda steps: steps.get("drive") == 6),
     ("order", "Auto P A S M", lambda steps: steps.get("drive") in (4, 5, 6)),
+    ("lock", "Auto P A S M"),
+    ("lockHalf", "Auto P A S M"),
     ("focus", "Auto P A S M"),
     ("area", "Auto P A S M"),
     ("metering", "P A S M"),

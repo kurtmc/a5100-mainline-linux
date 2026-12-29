@@ -91,6 +91,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private boolean going, leaving; // going: photos follow each other. leaving: the camera gets closed when all photos are saved
     private int single; // Single Bracket: the next photo's place in the series
     private Setting lastDial;
+    private boolean held; // the exposure, by hold()
     private final Recognition recognition = new Recognition();
 
     @Override
@@ -261,7 +262,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         halfPressed = pressed = letGo = asked = going = false;
         countdown = 0;
         single = 0;
+        held = false;
         if (marks != null) marks.seconds(0);
+        if (column != null) column.hold(false);
         leaving = session != null && unsaved > 0;
         if (!leaving) {
             shut();
@@ -322,13 +325,23 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (session == null || leaving) return;
         settings.into(preview, 0);
         boolean same = going && Drive.isBracket(settings); // the photos of a bracket only differ by what it changes
-        preview.set(CaptureRequest.CONTROL_AE_LOCK, same || halfPressed && settings.focus.value() != Settings.FOCUS_FOLLOW);
+        int half = settings.lockHalf.value();
+        preview.set(CaptureRequest.CONTROL_AE_LOCK, held || same || halfPressed && (half == Settings.HALF_ON || half == Settings.HALF_AUTO && settings.focus.value() != Settings.FOCUS_FOLLOW));
         preview.set(CaptureRequest.CONTROL_AWB_LOCK, same);
         try {
             session.setRepeatingRequest(preview.build(), new Watch(), main);
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.e(TAG, "the camera does not take these settings", e);
         }
+    }
+
+    /** AEL: the exposure stays as it is now, or follows the light again. If the setting says so, the camera focuses, and the focus stays as well. No button does this yet. */
+    void hold(boolean yes) {
+        if (held == yes) return;
+        held = yes;
+        column.hold(yes);
+        tell();
+        if (settings.lock.value() != 0 && !halfPressed) trigger(yes ? CaptureRequest.CONTROL_AF_TRIGGER_START : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
     }
 
     private void trigger(int what) {
@@ -653,6 +666,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         halfPressed = down;
         if (down) close();
         tell();
+        if (held && settings.lock.value() != 0) return; // the focus stays
         trigger(down ? CaptureRequest.CONTROL_AF_TRIGGER_START : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
         if (down && settings.canFocus && settings.focus.value() == Settings.FOCUS_ONCE) focusState = CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN; // until the camera says more
         frame();

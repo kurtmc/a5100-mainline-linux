@@ -40,6 +40,7 @@ final class Views {
         private final Runnable take, look;
         private String message = "";
         private int busy;
+        private boolean held;
         private Bitmap last;
 
         Column(Context c, Settings settings, Pick pick, Runnable take, Runnable look) {
@@ -68,6 +69,12 @@ final class Views {
             postInvalidate();
         }
 
+        /** The exposure is held (AEL). */
+        void hold(boolean yes) {
+            held = yes;
+            postInvalidate();
+        }
+
         /** So many photos are not saved yet. */
         void busy(int photos) {
             if (busy == photos) return;
@@ -87,6 +94,7 @@ final class Views {
             String mode = settings.mode.name() + (settings.shift == 0 ? "" : "*");
             big.setColor(ORANGE);
             c.drawText(mode, x, 32, big);
+            if (held) c.drawText("AEL", x, 48, small);
             for (int i = 0; i < rows.length; i++) {
                 text.setColor(settings.counts(rows[i]) && !(rows[i] == settings.iso && settings.iso.value() == 0) ? Color.WHITE : 0xffa0a0a0);
                 c.drawText(shown[i], x, TOP + ROW * i + 22, text);

@@ -33,6 +33,7 @@ final class Settings {
 
     static final int AUTO = 0, P = 1, A = 2, S = 3, M = 4;
     static final int SCENE = 5;
+    static final int HALF_AUTO = 0, HALF_ON = 1, HALF_OFF = 2; // the shutter button half pressed holds the exposure. Auto: not in AF-C
     static final int FOCUS_ONCE = 0, FOCUS_FOLLOW = 1, FOCUS_BY_HAND = 2;
     static final int WIDE = 0, CENTRE = 180, SPOT = 100; // the size of the focus area, in thousandths of the picture's width
     static final int FLASH_OFF = 0, FLASH_AUTO = 1, FLASH_ON = 2;
@@ -49,6 +50,7 @@ final class Settings {
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
     final Setting scene;
     Scene recognised; // in the mode Auto, null: nothing special
+    final Setting lock, lockHalf;
     final Setting timer, series, step, whiteStep, order;
     final List<Setting> all = new ArrayList<>();
     final boolean canFocus, canZoom, canFlash, canAperture;
@@ -120,6 +122,8 @@ final class Settings {
         series = add("series", "Number of images", new int[] {3, 5}, new String[] {"3", "5"}, 3);
         whiteStep = add("whiteStep", "WB bracket step", new int[] {10, 20}, new String[] {"Lo", "Hi"}, 10); // mired
         order = add("order", "Bracket order", new int[] {0, 1}, new String[] {"0 \u2192 \u2212 \u2192 +", "\u2212 \u2192 0 \u2192 +"}, 0);
+        lock = add("lock", "AEL", new int[] {0, 1}, new String[] {"Exposure", "Exposure and focus"}, 0);
+        lockHalf = add("lockHalf", "AEL w/ shutter", new int[] {HALF_AUTO, HALF_ON, HALF_OFF}, new String[] {"Auto", "On", "Off"}, HALF_AUTO);
         focus = add("focus", "Focus mode", new int[] {FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND}, new String[] {"AF-S", "AF-C", "MF"}, FOCUS_ONCE);
         area = add("area", "Focus area", new int[] {WIDE, CENTRE, SPOT}, new String[] {"Wide", "Centre", "Spot"}, WIDE);
         Float closest = about.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
@@ -182,6 +186,7 @@ final class Settings {
         if (s == series) return drive.value() == Drive.TIMER_MANY || counts(step) && step.value() <= Drive.MOST_OF_FIVE;
         if (s == whiteStep) return drive.value() == Drive.WHITE_BRACKET;
         if (s == order) return Drive.isBracket(this);
+        if (s == lock) return canFocus;
         if (s == time) return m == S || m == M;
         if (s == aperture) return canAperture && (m == A || m == M);
         if (s == iso || s == metering || s == white) return m != AUTO;
