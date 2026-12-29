@@ -30,6 +30,11 @@ static struct finder finder;
 static volatile struct live_state state;
 static struct live_wish wish;
 static double peak;	/* where the subject is sharp */
+static double behind;	/* 0, or where the background is sharp: then the picture has 15 windows, and the subject is only in the three of "front" */
+static const unsigned int front = 7 << 6;
+static int one;		/* there is a face, and only it counts */
+static double width = 110;	/* of the peak: half of the contrast */
+static double shake;	/* the camera moves, so every picture is different */
 static unsigned int target, begun;	/* of the lens; and when the last search did */
 static int searches, wrong;
 #define CHECK(ok, ...) do { if (!(ok)) { printf("line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); wrong++; } } while (0)
@@ -43,6 +48,7 @@ static void rig(int focus, double subject)
 	state = (struct live_state){ 0 };
 	wish = (struct live_wish){ .focus = focus };
 	peak = subject;
+	behind = shake = one = 0;
 	searches = target = begun = 0;
 	finder_wish(&finder, &glass, &state, &wish, CLOSEST);
 }
@@ -66,9 +72,14 @@ static void pass(int ms)
 		if (!finder.there && (abs((int)glass.focus - finder.goal) < 3 || now - finder.sent > ARRIVES))
 			finder.there = now | 1;
 		if (now / 1000 % 40 == 7) {
-			double d = (glass.focus - peak) / 110;
+			unsigned int sharp[WINDOWS], count = behind && !one ? 15 : 1;
 
-			finder_picture(&finder, &glass, &state, &wish, now, 40000 * (1 + 3 / (1 + d * d)) * (1 + 0.005 * noise()));
+			for (unsigned int i = 0; i < count; i++) {
+				double d = (glass.focus - (count > 1 && !(front >> i & 1) ? behind : peak)) / width;
+
+				sharp[i] = 40000 * (1 + (count > 1 && !(front >> i & 1) ? 5 : 3) / (1 + d * d)) * (1 + 0.005 * noise() + shake * sin(now / 1e5 * 7));
+			}
+			finder_picture(&finder, &glass, &state, &wish, now, sharp, one ? ONE : count);
 		}
 		searches += finder.begun && finder.begun != begun;
 		begun = finder.begun;
@@ -139,6 +150,148 @@ static void moving(void)
 	CHECK(state.focus == FOCUS_NOT_FOUND && searches == 1 && glass.focus == FAR + 300, "a wall: state %u, %d searches", state.focus, searches);
 }
 
+/* From half a press until it is sharp */
+static void how_long(int focal, int stop, int wide)
+{
+	double sum = 0, most = 0, lost = 0;
+	int runs = 0;
+
+	width = wide;
+	for (int subject = FAR; subject <= NEAR; subject += 37)
+		for (int from = FAR; from <= NEAR; from += 61, runs++) {
+			unsigned int begin;
+
+			rig(FOCUS_ONCE, subject);
+			glass.focus = finder.goal = from;
+			glass.focal = focal;
+			glass.aperture = stop;
+			finder.sent = now;
+			pass(200 + runs % 40);
+			begin = now;
+			wish.focus_start++; tell();
+			while (state.focus == FOCUS_SEARCHES)
+				pass(5);
+			sum += (now - begin) / 1000;
+			most = fmax(most, (now - begin) / 1000);
+			lost += state.focus != FOCUS_SHARP || off(peak) > wide / 2.5;
+		}
+	width = 110;
+	printf("half pressed, %d mm: sharp after %.0f ms, at most %.0f ms, %.1f%% missed\n", focal / 10, sum / runs, most, 100 * lost / runs);
+	CHECK(sum / runs < (focal > 250 ? 900 : 750) && lost <= runs * 0.01, "too slow or missed");
+}
+
+/* The camera chooses among several places: what is nearest. If the lens is where the background is sharp, and the subject is so far from that that nothing of it is to be seen, it stays with the background */
+static void several(void)
+{
+	int runs = 0, missed = 0;
+
+	for (int from = FAR; from <= NEAR; from += 23, runs++) {
+		rig(FOCUS_ONCE, FAR + 650);
+		behind = FAR + 100;
+		glass.focus = from;
+		pass(200);
+		wish.focus_start++; tell(); pass(3000);
+		CHECK(state.focus == FOCUS_SHARP && (off(peak) < 35 ? state.focus_windows == front : off(behind) < 35), "from %d: %d away from the subject, %d from what is behind it, windows %x", from - FAR, off(peak), off(behind), state.focus_windows);
+		missed += off(peak) >= 35;
+	}
+	printf("a subject before a background: %d of %d missed\n", missed, runs);
+	CHECK(missed <= runs / 10, "too often");
+}
+
+/* Pre-AF: the focus is right before the button is pressed */
+static void early(void)
+{
+	unsigned int begin;
+
+	rig(FOCUS_ONCE, FAR + 700);
+	wish.focus_early = 1; tell(); pass(2500);
+	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 1, "early: %d away, %d searches", off(peak), searches);
+	begin = now;
+	wish.focus_start++; tell(); pass(1);
+	CHECK(state.focus == FOCUS_SHARP && state.focus_number == wish.focus_start && searches == 1 && now - begin < 2000, "pressed: state %u, %d searches", state.focus, searches);
+	peak = FAR + 300; pass(3000);
+	CHECK(searches == 1, "AF-S keeps it while it is pressed: %d searches", searches);
+	wish.focus_stop++; tell(); pass(2500);
+	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 2, "early again: %d away, %d searches", off(peak), searches);
+	pass(60000);
+	CHECK(searches == 2, "nothing happens, but %d searches", searches);
+	peak = FAR + 800; shake = 0.4; pass(5000);
+	CHECK(searches == 2, "not while the camera moves: %d searches", searches);
+	shake = 0; pass(2500);
+	CHECK(off(peak) < 30 && searches == 3, "calm again: %d away, %d searches", off(peak), searches);
+	/* Pressed while it still searches: that search counts */
+	peak = FAR + 200;
+	while (searches < 4)
+		pass(5);
+	pass(200);
+	wish.focus_start++; tell(); pass(2000);
+	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 4, "in the middle: %d away, %d searches", off(peak), searches);
+	wish.focus_stop++; tell(); pass(100);
+	/* A little different, too little to begin by itself: the button wants it exactly */
+	peak += 45; pass(1000);
+	CHECK(searches == 4, "a little different: %d searches", searches);
+	wish.focus_start++; tell(); pass(2000);
+	CHECK(off(peak) < 30 && searches == 5, "a little different, pressed: %d away, %d searches", off(peak), searches);
+	/* Another place in the picture */
+	wish.focus_stop++; tell(); pass(500);
+	wish.focus_x = 700; tell(); pass(2500);
+	CHECK(searches == 6, "another place: %d searches", searches);
+	rig(FOCUS_ONCE, -100000);
+	wish.focus_early = 1; tell(); pass(20000);
+	CHECK(state.focus == FOCUS_NOT_FOUND && searches == 1, "early, a wall: state %u, %d searches", state.focus, searches);
+}
+
+/* A face comes and goes, in front of something that is nearer to where the lens is */
+static void with_face(void)
+{
+	rig(FOCUS_ONCE, FAR + 650);
+	wish.focus_early = 1; tell();
+	behind = FAR + 280;
+	pass(2500);
+	CHECK(searches == 1 && state.focus == FOCUS_SHARP && state.focus_windows != FOCUS_ON_ONE, "no face: %d searches, windows %x", searches, state.focus_windows);
+	one = 1; pass(2500);
+	CHECK(searches == 2 && off(peak) < 30 && state.focus_windows == FOCUS_ON_ONE, "a face: %d searches, %d away, windows %x", searches, off(peak), state.focus_windows);
+	one = 0; pass(5000);
+	CHECK(searches == 2, "it is gone: %d searches", searches);
+	wish.focus_start++; tell(); pass(100);
+	CHECK(searches == 2 && state.focus == FOCUS_SHARP, "and the button is pressed: %d searches", searches);
+	one = 1; pass(3000);
+	CHECK(searches == 2, "back again while it is pressed: %d searches", searches);
+}
+
+/* The places in the picture */
+static void places(void)
+{
+	static unsigned int picture[320 * 360], sharp[WINDOWS];
+	struct place at[WINDOWS];
+	struct live_face one = { 0 };
+	unsigned int n;
+
+	wish = (struct live_wish){ 0 };
+	for (int i = 0; i < 320 * 360; i++)
+		picture[i] = 0x80008000 | (i % 320 >= 226 && i % 320 < 240 && i / 320 > 250 && i / 320 < 275 && i & 1 ? 150 : 100) << 8;
+	n = places_wished(&wish, &one, at);
+	sharpness(picture, at, n, sharp);
+	for (unsigned int i = 0; i < n; i++)
+		CHECK(n == 15 && !sharp[i] == (i != 13), "wide, place %u of %u: %u", i, n, sharp[i]);
+	wish.focus_x = 833; wish.focus_y = 833; wish.focus_size = wish.focus_high = 333;
+	n = places_wished(&wish, &one, at);
+	sharpness(picture, at, n, sharp);
+	for (unsigned int i = 0; i < n; i++)
+		CHECK(n == 9 && !sharp[i] == (i != 0), "zone, place %u of %u: %u", i, n, sharp[i]);
+	wish.focus_x = 730; wish.focus_y = 730; wish.focus_size = 100; wish.focus_high = 178;
+	n = places_wished(&wish, &one, at);
+	sharpness(picture, at, n, sharp);
+	CHECK(n == 1 && sharp[0], "spot: %u places, %u", n, sharp[0]);
+	wish.focus_x = 0; wish.focus_y = 1000;
+	sharpness(picture, at, places_wished(&wish, &one, at), sharp);
+	CHECK(!sharp[0], "a corner: %u", sharp[0]);
+	one = (struct live_face){ 730, 730, 80 };	/* a face, or what is followed */
+	n = places_wished(&wish, &one, at);
+	sharpness(picture, at, n, sharp);
+	CHECK(n == 1 && sharp[0], "one thing: %u places, %u", n, sharp[0]);
+}
+
 int main(void)
 {
 	const int far = 0x3ef4, near = 0x42c6;
@@ -155,12 +308,13 @@ int main(void)
 					for (int from = far; from <= near; from += 163) {
 						struct focus_search f; int is = SEARCH_GOES_ON, count = 0;
 
-						search_begin(&f, from, far, near);
+						search_begin(&f, from, far, near, 1, 0);
 						while (is == SEARCH_GOES_ON && ++count < 40) {
 							double d = (f.target - peak) / widths[w], s = 40000 * (1 + heights[h] / (1 + d * d)) * (1 + (n ? 0.02 : 0.003) * noise());
+							unsigned int sharp[WINDOWS] = { s };
 
 							if (f.target < far || f.target > near) { printf("outside: %d\n", f.target); return 1; }
-							is = search_picture(&f, s);
+							is = search_picture(&f, sharp);
 						}
 						runs++; pictures += count; found += is == SEARCH_FOUND;
 						if (is == SEARCH_FOUND) { double e = fabs(f.target - peak); sum += e; most = fmax(most, e); wrong += e > limit; }
@@ -175,17 +329,26 @@ int main(void)
 		for (int i = 0; i < 1000; i++) {
 			struct focus_search f; int is = SEARCH_GOES_ON;
 
-			search_begin(&f, far + i % (near - far), far, near);
-			while (is == SEARCH_GOES_ON)
-				is = search_picture(&f, 40000 * (1 + 0.01 * noise()));
+			search_begin(&f, far + i % (near - far), far, near, 1, 0);
+			while (is == SEARCH_GOES_ON) {
+				unsigned int sharp[WINDOWS] = { 40000 * (1 + 0.01 * noise()) };
+
+				is = search_picture(&f, sharp);
+			}
 			wall += is == SEARCH_FOUND;
 			if (is == SEARCH_FAILED && f.target != far + i % (near - far)) { printf("does not go back\n"); return 1; }
 		}
 		printf("a wall: %d of 1000 found\n", wall);
 		bad += wall > 100;
 	}
+	how_long(500, 4096 + 1274, 67);	/* f/5.6, and what the depth of field makes of it */
+	how_long(160, 4096 + 925, 400);	/* f/3.5 */
 	by_hand();
 	moving();
+	several();
+	early();
+	with_face();
+	places();
 	bad += wrong;
 	printf("%s\n", bad ? "BAD" : "ALL GOOD");
 	return !!bad;

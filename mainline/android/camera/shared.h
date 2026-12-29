@@ -9,6 +9,9 @@
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 #define LIVE_BARS 64
+#define LIVE_FACES 8	/* as many as Sony's software shows */
+#define FOCUS_ON_ONE 0x8000	/* in focus_windows: on a face, or on what is followed */
+struct live_face { unsigned int x, y, size; };	/* the middle, and the width: thousandths of the picture's width, and of its height for y */
 
 enum { METER_ALL, METER_CENTRE, METER_SPOT };
 enum { HOLD_EXPOSURE = 1, HOLD_WHITE = 2 };
@@ -29,6 +32,9 @@ struct live_wish {
 	unsigned int focus_start, focus_stop;	/* one more each time */
 	unsigned int focus_high;		/* the height of that place, in thousandths of the picture's height. 0: the same number as focus_size */
 	unsigned int focus_on;			/* 1: after focus_start it goes on following the subject, until focus_stop. 0: it stays where it was sharp */
+	unsigned int focus_early;		/* 1: focus before focus_start too, whenever the picture has changed and is calm again. The lens moves for it */
+	unsigned int faces;			/* 1: look for faces. The focus is on one if focus_size is 0 or a large place, and the exposure is for it with METER_ALL */
+	unsigned int lock, lock_x, lock_y;	/* another number each time: follow what is at this place, in thousandths, and focus on it. 0: nothing */
 	int focus_by;				/* FOCUS_ONCE, after a search: the photographer corrects what was found, thousandths of a dioptre. 0 when a search begins */
 	unsigned int flash;
 	int zoom;				/* 1: closer, 2: closer and fast, -1 and -2: wider, 0: rests */
@@ -44,6 +50,11 @@ struct live_state {
 	unsigned int photo_us, photo_iso, photo_aperture;	/* what a photo would get now */
 	int off, settled;					/* how much brighter than metered it would become, thirds of a stop. settled: it stays like this */
 	unsigned int focus, focus_number, distance;		/* FOCUS_RESTS and so on, and the last focus_start that this is about */
+	unsigned int focus_windows;				/* a bit for each part of the picture that the focus was found with, the places of subject.h in their order, or FOCUS_ON_ONE */
+	unsigned int lock;					/* live_wish.lock while it is followed. 0: nothing, or it is lost */
+	struct live_face locked;				/* where it is */
+	unsigned int faces, face_main, faces_looked;		/* how many, 1 + the number of the one that counts or 0, and one more each time that this may have changed */
+	struct live_face face[LIVE_FACES];
 	unsigned int focal, flash_ready;			/* focal: tenths of a millimetre */
 	unsigned int bars[LIVE_BARS];				/* how many points of the picture are how bright */
 };
