@@ -3,7 +3,8 @@
 
 android_camera.py memory         is the memory of Sony's own Linux free? Takes photos while it tests. Needs the first kernel, which does not use that memory
 android_camera.py touch [SECONDS]  start the touch panel and print what it reports
-android_camera.py kernel         replace the kernel with the one for Android, 768 MB
+android_camera.py kernel         replace the kernel with the one for Android, 768 MB. PAYLOAD=FILE takes another one
+android_camera.py gpu            load the driver of the graphics chip. Android draws with it if gpu.erofs is on the card (tools/android_gpu_files.py)
 android_camera.py check          what the new kernel found
 android_camera.py files [CARD]   send the files of a folder of tools/android_card.sh to the memory card, into A5100/ANDROID. Files that are there already stay
 android_camera.py data [CARD]    the same for data.img, which replaces Android's data on the card
@@ -96,10 +97,21 @@ class Session:
     def kernel(self):
         self.stop()
         self.cam = None
-        good = subprocess.run([P + "/tools/reload.sh"], env={**os.environ, "PAYLOAD": P + "/build/reload/android768.bin"}).returncode == 0
+        good = subprocess.run([P + "/tools/reload.sh"], env={**os.environ, "PAYLOAD": os.environ.get("PAYLOAD", P + "/build/reload/android768.bin")}).returncode == 0
         verdict(good, "the kernel for Android runs")
         self.__init__()
         self.check()
+
+    def gpu(self):
+        folder = P + "/build/modules-android/lib/modules/7.4.0-android/kernel/drivers/gpu/drm/"
+        for module in ("drm_dma_helper", "scheduler/gpu-sched", "sugilite/sugilite"):
+            name = os.path.basename(module)
+            if name.replace("-", "_") + " " in self.run("cat /proc/modules"):
+                continue
+            with open(f"{folder}{module}.ko", "rb") as f:
+                verdict(self.cam.push(f.read(), f"/tmp/{name}.ko"), f"{name} arrived whole")
+            say(self.run(f"insmod /tmp/{name}.ko; rm /tmp/{name}.ko"))
+        verdict("sugilite" in self.run("cat /sys/class/drm/renderD*/device/uevent"), "the driver of the graphics chip")
 
     def clock(self):
         """Android refuses secure connections if the date is wrong."""
@@ -120,11 +132,13 @@ class Session:
         say(out)
         verdict("/mnt " in self.run("cat /proc/mounts"), "card mounted")
 
-    def files(self, folder=P + "/build/android/card", names=("card.sh", "watch.sh", "host.erofs", "vendor.erofs", "system.erofs")):
+    def files(self, folder=P + "/build/android/card", names=("card.sh", "boot.sh", "watch.sh", "host.erofs", "vendor.erofs", "system.erofs", "gpu.erofs")):
         self.card()
         self.program("take", "serve")
         for name in names:
             path = f"{folder}/{name}"
+            if name in ("boot.sh", "gpu.erofs") and not os.path.exists(path):
+                continue
             stamp = f"{os.path.getsize(path)} {os.path.getmtime(path):.0f}"
             if self.run(f"cat {ANDROID}/{name}.sent 2>/dev/null") == stamp:
                 say(name, "is there already")
@@ -176,7 +190,7 @@ class Session:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "check", "files", "data", "start", "stop", "log", "in", "screen"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "gpu", "check", "files", "data", "start", "stop", "log", "in", "screen"):
         sys.exit(__doc__)
     if sys.argv[1] == "in":
         sys.exit(print(Session().inside(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 30)))

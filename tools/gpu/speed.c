@@ -1,5 +1,5 @@
-/* How long does the graphics chip need for what Android draws? speed [ROUNDS]: a picture of 640x360 points without a window. For each kind of drawing it prints the time the processor needs to
- * prepare one and the time until the chip has finished it. On a PC: EGL_PLATFORM=surfaceless. */
+/* How long does the graphics chip need for what Android draws? speed [ROUNDS] [NUMBER]: a picture of 640x360 points without a window. For each kind of drawing it prints the time the processor needs to
+ * prepare one and the time until the chip has finished it. On a PC: EGL_PLATFORM=surfaceless. NUMBER picks one kind (tools/gpu/replay.py --speed gives those to the real chip). */
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <stdio.h>
@@ -80,6 +80,7 @@ int main(int argc, char **argv)
 	glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 	for (unsigned k = 0; k < sizeof kinds / sizeof *kinds; k++) {
 		double cpu, wall;
+		if (argc > 2 && atoi(argv[2]) != (int)k) continue;
 		program(kinds[k].fs); if (kinds[k].blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
 		if (kinds[k].texture == 3) texture(512, 512, GL_ALPHA, 1, GL_NEAREST); else if (kinds[k].texture) texture(W, H, GL_RGBA, 4, kinds[k].texture == 2 ? GL_LINEAR : GL_NEAREST);
 		kinds[k].draw(); glFinish(); cpu = ms(CLOCK_PROCESS_CPUTIME_ID); wall = ms(CLOCK_MONOTONIC);
