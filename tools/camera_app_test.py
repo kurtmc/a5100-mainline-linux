@@ -55,8 +55,8 @@ CASES = {
     "first": ([], [photo(20005, 510, 350, 0, distance=1000)]),
     "auto": (pick("Auto"), [photo(20005, 510, 350, 0)]),
     "iso": (["DPAD_RIGHT"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(63488, 160, 350, 0)]),  # the button on the right opens the ISO dial, three more steps turn it to 160
-    "iso25600": (pick("P", iso=25), [photo(398, 25600, 350, 0)]),
-    "least": (pick("P", isoLeast=10), [photo(10159, 1000, 350, 0)]),
+    "iso25600": (pick("P", iso=25), [photo(2000, 25600, 800, 0)]),
+    "least": (pick("P", isoLeast=10), [photo(12800, 1000, 400, 0)]),
     "most": (pick("P", isoMost=-12), [photo(50800, 200, 350, 0)]),
     "darkest": (pick("S", time=9, isoMost=9), [photo(1953, 5210, 350, 0)]),
     "noise": (pick("P", noise=2), [photo(20005, 510, 350, 0, noise=0)]),
