@@ -43,7 +43,7 @@ def shell(name, command, seconds=20.0):
 
 
 def touch(name, way, ms):
-    """A finger on the 640x480 screen, from the first point to the last."""
+    """A finger on the 640x360 screen, from the first point to the last."""
     points = [tuple(int(v) for v in p.split(",")) for p in way.split("-")]
     s = socket.socket(socket.AF_UNIX)
     s.connect(f"{ROOT}/{name}.qmp")
@@ -65,7 +65,7 @@ def touch(name, way, ms):
         events = [mtt(axis="x", value=0)] if kind != "data" else []
         if kind != "end":
             kind = "data"
-            events += [mtt(axis="x", value=x * 32767 // 640), mtt(axis="y", value=y * 32767 // 480)]
+            events += [mtt(axis="x", value=x * 32767 // 640), mtt(axis="y", value=y * 32767 // 360)]
         ask("input-send-event", events=events + [{"type": "btn", "data": {"button": "touch", "down": kind != "end"}}])
 
     f.readline()

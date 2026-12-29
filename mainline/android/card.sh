@@ -8,4 +8,4 @@ mount -t tmpfs tmpfs /host/tmp; mount --bind "$d" /host/card; mount -t ext4 -o n
 for f in boot.sh watch.sh; do [ -f "$d/$f" ] && mount --bind "$d/$f" /host/$f; done; [ -f "$d/android.prop" ] && mount --bind "$d/android.prop" /host/etc/android.prop
 mount --bind /dev /host/dev; mount --bind /proc /host/proc
 # Over the old root, not only a chroot: Android's init changes between mount namespaces, and that leads to the lowest root that nothing lies on.
-cd /host && mount --move . / && exec chroot . /bin/busybox sh /boot.sh a.system=/card/system.erofs a.vendor=/card/vendor.erofs a.display=drm "$@"
+cd /host && mount --move . / && exec chroot . /bin/busybox sh /boot.sh a.system=/card/system.erofs a.vendor=/card/vendor.erofs "$@"

@@ -8,6 +8,7 @@ android_camera.py check          what the new kernel found
 android_camera.py files [CARD]   send the files of a folder of tools/android_card.sh to the memory card, into A5100/ANDROID. Files that are there already stay
 android_camera.py data [CARD]    the same for data.img, which replaces Android's data on the card
 android_camera.py start [words]  start the camera program and Android
+android_camera.py stop           stop Android and take the memory card out of use, so that nothing on it is half written
 android_camera.py log            what Android's start says
 android_camera.py in COMMAND [SECONDS]  run a command inside Android
 android_camera.py screen FILE.png  what Android shows
@@ -93,6 +94,7 @@ class Session:
         say(self.run(f"/tmp/touch read {max(1, int(float(seconds) * 50))} 20", int(float(seconds)) + 20))
 
     def kernel(self):
+        self.stop()
         self.cam = None
         good = subprocess.run([P + "/tools/reload.sh"], env={**os.environ, "PAYLOAD": P + "/build/reload/android768.bin"}).returncode == 0
         verdict(good, "the kernel for Android runs")
@@ -149,6 +151,16 @@ class Session:
             time.sleep(5)
             say(self.run("tail -n 2 /tmp/android.log"))
 
+    def stop(self):
+        init = self.run(f"echo {INIT}")
+        if init:
+            self.inside("setprop ctl.stop zygote; sleep 3; sync", 40)
+            self.run(f"kill -9 {init}; killall -q serve weston seatd udevd; sleep 2", 20)
+        # what is left of the start scripts lives in the mount namespace that has the card's files
+        self.run("for p in /proc/[0-9]*; do [ \"$(readlink $p/ns/mnt)\" = \"$(readlink /proc/self/ns/mnt)\" ] || kill -9 ${p#/proc/}; done; sleep 1; cd /; sync; umount /mnt; sync", 60)
+        left = self.run("cat /sys/block/loop*/loop/backing_file 2>/dev/null; grep ' /mnt ' /proc/mounts")
+        verdict(not left, "Android has stopped and the card is free" + ("" if not left else ": " + left))
+
     def log(self):
         say(self.run("tail -n 30 /tmp/android.log; tail -n 8 /tmp/serve.log; dmesg | tail -n 15; df -m /mnt | tail -1"))
 
@@ -163,7 +175,7 @@ class Session:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "check", "files", "data", "start", "log", "in", "screen"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "check", "files", "data", "start", "stop", "log", "in", "screen"):
         sys.exit(__doc__)
     if sys.argv[1] == "in":
         sys.exit(print(Session().inside(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 30)))

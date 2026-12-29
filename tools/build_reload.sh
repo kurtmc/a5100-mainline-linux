@@ -6,6 +6,7 @@ p=$(cd "$(dirname "$0")/.." && pwd); export PATH=$p/vendor/hosttools/root/usr/bi
 make -s -C "$p/vendor/mainline/linux-7.4" LLVM=1 ARCH=arm O="$k" M="$p/mainline/reload" MO="$o" modules; ls "$o/a5100_reload.ko"
 [ "${1:-k}" = k ] && exit
 dtb=$k/arch/arm/boot/dts/sony/cxd90014-ilce-5100.dtb; cp "$dtb" "$o/768.dtb"; fdtput -t x "$o/768.dtb" /memory@80000000 reg 80000000 10000000 a0000000 9800000 ac600000 13a00000
+fdtput -t s "$o/768.dtb" /chosen bootargs "loglevel=4 console=tty0 console=ttyGS0"  # the serial port has 9600 baud, printing the kernel's log there takes 11 s
 for x in "android $dtb" "android768 $o/768.dtb"; do
 	set -- $x; python3 -I -c '
 import sys

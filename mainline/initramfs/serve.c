@@ -151,8 +151,13 @@ int main(int argc, char **argv)
 			shared->exposure_us = now.time;
 			shared->iso = now.gain * 100 / GAIN_1;
 		}
-		if (shared->photo_wanted == number || saving || l.corrected < 20)
+		if (shared->photo_wanted == number || saving || l.corrected < 20) {
+			unsigned int rest = cycle_free(&l.c);
+
+			if (rest > 100)	/* the rest of Android needs this core, too. A picture waits at most this long for its next stage */
+				usleep(rest < 1000 ? rest : 1000);
 			continue;
+		}
 		number = shared->photo_wanted;
 		live_stop(&l);
 		status = photo_take_automatic(&l, &lists, &details);

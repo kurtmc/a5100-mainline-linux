@@ -52,7 +52,7 @@ static int64_t now() {
 
 static const int PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000, PHOTO_BYTES = 24 << 20;
 static const int64_t FRAME_NS = 1000000000 / 15, PHOTO_NS = 10000000000;
-static const struct { int width, height; } SIZES[] = {{624, 416}, {480, 320}, {240, 160}};  // the photo's shape: with another one, CameraX cuts every photo and encodes it again
+static const struct { int width, height; } SIZES[] = {{624, 416}, {540, 360}, {480, 320}, {240, 160}};  // the photo's shape: with another one, CameraX cuts every photo and encodes it again
 
 // Settings and properties, in Android's own form
 

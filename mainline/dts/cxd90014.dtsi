@@ -19,23 +19,27 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a5";
 			reg = <0>;
+			next-level-cache = <&l2>;
 		};
 		cpu@1 {
 			device_type = "cpu";
 			compatible = "arm,cortex-a5";
 			reg = <1>;
+			next-level-cache = <&l2>;
 			cpu-release-addr = <0x80000104>;
 		};
 		cpu@2 {
 			device_type = "cpu";
 			compatible = "arm,cortex-a5";
 			reg = <2>;
+			next-level-cache = <&l2>;
 			cpu-release-addr = <0x80000108>;
 		};
 		cpu@3 {
 			device_type = "cpu";
 			compatible = "arm,cortex-a5";
 			reg = <3>;
+			next-level-cache = <&l2>;
 			cpu-release-addr = <0x8000010c>;
 		};
 	};
@@ -224,6 +228,20 @@
 			reg = <0xf8000200 0x20>;
 			interrupts = <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_EDGE_RISING)>;
 			clocks = <&periph_clk>;
+		};
+
+		/* 512 KB. The loader writes it back and switches it off, Linux switches it on again. Size and delays stay as Sony's boot loader set them. */
+		l2: cache-controller@f8002000 {
+			compatible = "arm,pl310-cache";
+			reg = <0xf8002000 0x1000>;
+			cache-unified;
+			cache-level = <2>;
+			/* Fetching ahead makes reading in order three times as fast (mainline/initramfs/speed.c). */
+			prefetch-data = <1>;
+			prefetch-instr = <1>;
+			arm,double-linefill = <1>;
+			arm,double-linefill-incr = <1>;
+			arm,prefetch-offset = <7>;
 		};
 
 		gic: interrupt-controller@f8001000 {

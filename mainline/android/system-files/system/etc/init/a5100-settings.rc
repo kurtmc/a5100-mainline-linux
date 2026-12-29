@@ -1,0 +1,10 @@
+# Settings that Android only takes while it runs. Animations cost this processor several seconds each.
+service a5100-settings /system/bin/sh /system/etc/a5100-settings.sh
+    class late_start
+    user shell
+    group shell
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start a5100-settings

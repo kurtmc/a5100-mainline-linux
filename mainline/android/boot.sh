@@ -1,6 +1,6 @@
 #!/bin/busybox sh
-# First program of the small Alpine system that LineageOS runs in. It starts a Wayland display server, puts Android's file systems together and starts Android's init as the first process of its own namespace, as Waydroid does it, but without LXC and Python.
-# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.display=drm|headless a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android)
+# First program of the small Alpine system that LineageOS runs in. It puts Android's file systems together and starts Android's init as the first process of its own namespace, as Waydroid does it, but without LXC and Python.
+# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android)
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH; export WORDS="$*"
 bb=/bin/busybox; [ -e /bin/ls ] || { $bb mount -o remount,rw /; $bb --install -s; }
 [ -e /proc/self ] || mount -t proc proc /proc; mount -t sysfs sysfs /sys; [ -c /dev/null ] || mount -t devtmpfs dev /dev
@@ -14,18 +14,10 @@ mount -t binder binder /dev/binderfs || say "no binder"
 # a root shell on a console that nobody else uses, if there is one
 for c in /dev/hvc1 $([ -z "$WORDS" ] && echo /dev/hvc0); do [ -c $c ] && { (while :; do (stty raw -echo; cat | sh) < $c > $c 2>&1; sleep 1; done) & break; }; done
 
-# the display server
-export XDG_RUNTIME_DIR=/run/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
-/sbin/udevd --daemon 2>/dev/null; udevadm trigger --action=add; udevadm settle -t 5
-seatd -g root > /run/seatd.log 2>&1 &
-export LIBSEAT_BACKEND=seatd; i=0; while [ ! -S /run/seatd.sock ] && [ $i -lt 50 ]; do sleep .1; i=$((i+1)); done
-weston --backend="$(arg display)" --renderer=pixman --shell=kiosk --socket=wayland-0 --idle-time=0 --continue-without-input --log=/run/weston.log &
-i=0; while [ ! -S $XDG_RUNTIME_DIR/wayland-0 ] && [ $i -lt 100 ]; do sleep .1; i=$((i+1)); done
-[ -S $XDG_RUNTIME_DIR/wayland-0 ] && say "display server ready" || { say "NO DISPLAY SERVER"; cat /run/weston.log; }
-
 # Android's file systems
 r=/run/android; mkdir -p $r /data
 mount -o ro "$(arg system)" $r && mount -o ro "$(arg vendor)" $r/vendor || say "NO ANDROID"
+loopdirect > /dev/null  # mainline/initramfs/loopdirect.c
 mount -t tmpfs -o mode=755 dev $r/dev
 for n in null zero full tty fuse; do [ -e /dev/$n ] && { touch $r/dev/$n; mount --bind /dev/$n $r/dev/$n; }; done
 for n in binder hwbinder vndbinder; do chmod 666 /dev/binderfs/$n; touch $r/dev/$n; mount --bind /dev/binderfs/$n $r/dev/$n; done
@@ -38,9 +30,11 @@ grep -q none /sys/class/misc/hw_random/rng_current && { touch $r/dev/hw_random; 
 mkdir $r/dev/pts $r/dev/dma_heap; mount -t devpts -o mode=644,ptmxmode=666 devpts $r/dev/pts; ln -s pts/ptmx $r/dev/ptmx
 for n in /dev/dma_heap/*; do [ -e "$n" ] && { touch $r$n; mount --bind $n $r$n; }; done
 for d in tmp var run mnt_extra; do mount -t tmpfs -o mode=755 $d $r/$d; done
-mkdir -p $r/run/xdg; touch $r/run/xdg/wayland-0; mount --bind $XDG_RUNTIME_DIR/wayland-0 $r/run/xdg/wayland-0; chmod 777 $XDG_RUNTIME_DIR/wayland-0 $r/run/xdg
-mount --bind /data $r/data; 
-# Read only, as in Waydroid: Android would otherwise make nodes for the real input devices, and init would then hang on the pipes that Waydroid's display module puts beside them.
+# Android draws straight to the display driver (screen.c) and reads the touch panel and the buttons itself. 1004 is its group for input devices.
+for n in dri input; do [ -d /dev/$n ] && { mkdir $r/dev/$n; mount --bind /dev/$n $r/dev/$n; }; done
+chmod 666 /dev/dri/card0; chown 0:1004 /dev/input/event*; chmod 660 /dev/input/event*
+mount --bind /data $r/data
+# Read only: Android would otherwise change settings of the real devices.
 mount -t sysfs -o ro sysfs $r/sys
 cat /etc/android.prop > /run/waydroid.prop; mount --bind /run/waydroid.prop $r/vendor/waydroid.prop
 

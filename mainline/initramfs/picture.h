@@ -229,6 +229,7 @@ static void clear_message(void)
 }
 
 enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, PHASE, DRIVE, REDRIVE, LIGHT, STEPS, NOTHING = -1 };
+#define HALF_PERIOD 16683	/* us from sync to sync */
 static const unsigned int plan_steps[3] = { 6, 5, 5 };
 static const struct step { unsigned int us; int what; } plan[3][6] = {
 	{ { 2500, SETUP }, { 15200, LIGHT }, { 15500, GO }, { 15550, DRIVE }, { 15600, ARM }, { 15700, MESSAGE } },
@@ -336,6 +337,15 @@ static void load(const unsigned int (*list)[2], unsigned int n, unsigned int oth
 			v |= rd(0xf3881008);
 		wr(list[i][0], v);
 	}
+}
+
+/* Microseconds in which cycle_step has nothing to do. 0 in the first 3 ms after a sync, where the sensor's marks come, and in the last half millisecond before the next step or sync. */
+static unsigned int cycle_free(const struct cycle *c)
+{
+	unsigned int row = c->half ? 1 : c->sony_order ? 2 : 0, us = (ticks() - c->sync_at) / 2;
+	unsigned int due = c->next < plan_steps[row] ? plan[row][c->next].us : HALF_PERIOD;
+
+	return c->synced == 1 && us > 3000 && us + 500 < due ? due - us - 500 : 0;
 }
 
 /* Call this all the time. Does what is due and returns that step, or NOTHING. */

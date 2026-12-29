@@ -5,7 +5,7 @@ p=$(cd "$(dirname "$0")/.." && pwd); m=$p/mainline/android; a=$p/vendor/android/
 f="--target=armv7a-linux-androideabi33 -mcpu=cortex-a5 -mfpu=vfpv4-d16 -mfloat-abi=softfp -mllvm -post-RA-scheduler=0 -O2 -Wall -Wno-unused-parameter -fPIC -fvisibility=hidden -I$a/libhardware/include -I$a/core/libcutils/include -I$a/core/libutils/include -I$a/core/libsystem/include -I$a/native/libs/nativebase/include -I$a/native/libs/arect/include"
 put() { mkdir -p "$(dirname "$2")"; cmp -s "$1" "$2" || cp "$1" "$2"; }
 mkdir -p "$o"/{new,vendor-files/lib/hw,system-files,host-files/usr/share/camera}
-"$n/clang" $f -shared -Wl,-s,-soname,gralloc.default.so -o "$o/new/gralloc.default.so" "$m/gralloc.c" -llog; put "$o/new/gralloc.default.so" "$o/vendor-files/lib/hw/gralloc.default.so"
+"$n/clang" $f -shared -Wl,-s,-soname,gralloc.default.so -o "$o/new/gralloc.default.so" "$m/gralloc.c" "$m/screen.c" -llog; put "$o/new/gralloc.default.so" "$o/vendor-files/lib/hw/gralloc.default.so"
 
 # The camera service. Its interface code is made from Android's definitions. The NDK's libbinder_ndk.so lacks what services need, the one from the image has it.
 i=$a/interfaces; g=$o/aidl; parts="camera/provider camera/device camera/common camera/metadata graphics/common common common/fmq"
@@ -26,7 +26,24 @@ printf '%s\n' $sources | xargs -P 14 -I{} bash -c 'compile {}'
 lib=$p/vendor/android/tree2/system/lib
 "$n/clang++" $f -Wl,-s,--gc-sections,--allow-shlib-undefined -static-libstdc++ -o "$o/new/a5100-camera" $(for s in $sources; do echo "$g/obj/$(basename "$s").o"; done) "$lib/libbinder_ndk.so" -llog; put "$o/new/a5100-camera" "$o/vendor-files/bin/hw/a5100-camera"
 
+mkdir -p "$o/host-files/sbin"; put "$p/build/loopdirect" "$o/host-files/sbin/loopdirect"  # from tools/build_helpers.sh
+
+# Waydroid's display module also offered two services that move Android's windows into a desktop. SurfaceFlinger waits for them as long as the list of services promises them.
+python3 -I - "$p/vendor/android/tree/vendor/etc/vintf/manifest.xml" "$o/new/manifest.xml" <<'P'
+import re, sys
+t = open(sys.argv[1]).read()
+t, n = re.subn(r"    <hal format=\"hidl\">\n        <name>vendor\.waydroid\.(display|window)</name>.*?</hal>\n", "", t, flags=re.S)
+open(sys.argv[2], "w").write(t)
+sys.exit(n == 0)
+P
+put "$o/new/manifest.xml" "$o/vendor-files/etc/vintf/manifest.xml"
+
+# The camera app. As a part of the system it may have its permission from the start.
+[ "$o/new/A5100Camera.apk" -nt "$(find "$m/app" -type f -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)" ] || "$p/tools/build_camera_app.sh" "$o/new/A5100Camera.apk"
+put "$o/new/A5100Camera.apk" "$o/system-files/system/app/A5100Camera/A5100Camera.apk"
+
 # Files that are not built: mainline/android/vendor-files has the folders of the vendor image. The stand-in for the camera hardware goes into the system around Android.
 for x in $(cd "$m/vendor-files" && find . -type f); do put "$m/vendor-files/$x" "$o/vendor-files/$x"; done
+for x in $(cd "$m/system-files" && find . -type f); do put "$m/system-files/$x" "$o/system-files/$x"; done
 "$n/clang" $f -static -Wl,-s -o "$o/new/stand_in" "$m/camera/stand_in.c"; put "$o/new/stand_in" "$o/host-files/usr/share/camera/stand_in"
 [ -e "$o/host-files/usr/share/camera/test.jpg" ] || ffmpeg -loglevel error -f lavfi -i testsrc2=size=6000x4000 -frames:v 1 -q:v 3 -pix_fmt yuvj420p "$o/host-files/usr/share/camera/test.jpg"

@@ -35,6 +35,7 @@
 
 #define WIDTH		640
 #define HEIGHT		480
+#define SQUARE_HEIGHT	360	/* lines of the mode with square pixels */
 #define PITCH		(WIDTH * 2)
 
 /* Picture reader */
@@ -200,20 +201,72 @@ static irqreturn_t cxd90014_display_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/*
+ * A pixel of the screen has 4 bits for each colour. This adds a different part of a step at every place before the rest is
+ * cut off, so that a smooth area does not get stripes.
+ */
+static const u8 dither[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+
+static inline u32 screen_pixel(u32 p, u32 add, bool red_first)
+{
+	p &= 0xffffff;
+	p += add * 0x010101 - (p >> 4 & 0x0f0f0f);
+
+	/* red, green, blue, opacity, 4 bits each */
+	if (red_first)
+		return (p << 8 & 0xf000) | (p >> 4 & 0x0f00) | (p >> 16 & 0x00f0) | 0xf;
+	return (p >> 8 & 0xf000) | (p >> 4 & 0x0f00) | (p & 0x00f0) | 0xf;
+}
+
+/* One line of the screen: line a, or the mean of the lines a and b. x1 and x2 are even. */
+static __always_inline void copy_line(struct cxd90014_display *d, unsigned int y, const u32 *a, const u32 *b, int x1,
+				      int x2, bool red_first)
+{
+	u32 __iomem *to = (u32 __iomem *)(d->picture + y * WIDTH + x1);
+	const u8 *add = dither[y & 3];
+
+	for (int x = x1; x < x2; x += 2) {
+		u32 p = a[x], q = a[x + 1];
+
+		if (b) {
+			p = (p & b[x]) + ((p ^ b[x]) >> 1 & 0x7f7f7f);
+			q = (q & b[x + 1]) + ((q ^ b[x + 1]) >> 1 & 0x7f7f7f);
+		}
+		writel_relaxed(screen_pixel(p, add[x & 2], red_first) |
+			       screen_pixel(q, add[(x & 2) + 1], red_first) << 16, to++);
+	}
+}
+
+static __always_inline void copy_lines(struct cxd90014_display *d, const void *from, unsigned int pitch, bool square,
+				       const struct drm_rect *r, bool red_first)
+{
+	int x1 = round_down(r->x1, 2), x2 = round_up(r->x2, 2);
+
+	if (!square) {
+		for (int y = r->y1; y < r->y2; y++)
+			copy_line(d, y, from + y * pitch, NULL, x1, x2, red_first);
+		return;
+	}
+	/* three lines become four */
+	for (int k = r->y1 / 3; k < DIV_ROUND_UP(r->y2, 3); k++) {
+		const void *a = from + 3 * k * pitch, *b = a + pitch, *c = b + pitch;
+
+		copy_line(d, 4 * k, a, NULL, x1, x2, red_first);
+		copy_line(d, 4 * k + 1, a, b, x1, x2, red_first);
+		copy_line(d, 4 * k + 2, b, c, x1, x2, red_first);
+		copy_line(d, 4 * k + 3, c, NULL, x1, x2, red_first);
+	}
+}
+
 static void copy_rect(struct cxd90014_display *d, const struct iosys_map *src, const struct drm_framebuffer *fb,
 		      const struct drm_rect *r)
 {
-	for (int y = r->y1; y < r->y2; y++) {
-		const __le32 *from = src->vaddr + y * fb->pitches[0];
-		u16 __iomem *to = d->picture + y * WIDTH;
+	bool square = fb->height == SQUARE_HEIGHT;
 
-		for (int x = r->x1; x < r->x2; x++) {
-			u32 p = le32_to_cpu(from[x]);
-
-			/* red, green, blue, opacity, 4 bits each */
-			writew_relaxed((p >> 8 & 0xf000) | (p >> 4 & 0x0f00) | (p & 0x00f0) | 0xf, to + x);
-		}
-	}
+	if (fb->format->format == DRM_FORMAT_XBGR8888)
+		copy_lines(d, src->vaddr, fb->pitches[0], square, r, true);
+	else
+		copy_lines(d, src->vaddr, fb->pitches[0], square, r, false);
 }
 
 static int plane_check(struct drm_plane *plane, struct drm_atomic_commit *state)
@@ -276,7 +329,7 @@ static void crtc_disable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 
 static enum drm_mode_status crtc_mode_valid(struct drm_crtc *crtc, const struct drm_display_mode *mode)
 {
-	return mode->hdisplay == WIDTH && mode->vdisplay == HEIGHT ? MODE_OK : MODE_BAD;
+	return mode->hdisplay == WIDTH && (mode->vdisplay == HEIGHT || mode->vdisplay == SQUARE_HEIGHT) ? MODE_OK : MODE_BAD;
 }
 
 static const struct drm_crtc_helper_funcs crtc_helper_funcs = {
@@ -307,17 +360,31 @@ static const struct drm_crtc_funcs crtc_funcs = {
 	.disable_vblank = crtc_disable_vblank,
 };
 
-/* 3 inch 16:9 panel, so the pixels are wider than they are high. The timing is a plausible one for 50 Hz, not measured. */
-static const struct drm_display_mode panel_mode = {
-	DRM_MODE("640x480", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED, 20000,
-		 640, 656, 752, 800, 0, 480, 483, 487, 500, 0, 0),
-	.width_mm = 66,
-	.height_mm = 37,
+/*
+ * 3 inch 16:9 panel, so its pixels are wider than they are high. The second mode has square ones, and the driver stretches
+ * it. The timing is a plausible one for 50 Hz, not measured.
+ */
+static const struct drm_display_mode panel_modes[] = {
+	{
+		DRM_MODE("640x480", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED, 20000,
+			 640, 656, 752, 800, 0, 480, 483, 487, 500, 0, 0),
+		.width_mm = 66,
+		.height_mm = 37,
+	}, {
+		DRM_MODE("640x360", DRM_MODE_TYPE_DRIVER, 20000,
+			 640, 656, 752, 800, 0, 360, 363, 367, 500, 0, 0),
+		.width_mm = 66,
+		.height_mm = 37,
+	},
 };
 
 static int connector_get_modes(struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &panel_mode);
+	struct drm_display_mode *square = drm_mode_duplicate(connector->dev, &panel_modes[1]);
+
+	if (square)
+		drm_mode_probed_add(connector, square);
+	return !!square + drm_connector_helper_get_modes_fixed(connector, &panel_modes[0]);
 }
 
 static const struct drm_connector_helper_funcs connector_helper_funcs = {
@@ -351,7 +418,7 @@ static const struct drm_driver cxd90014_drm_driver = {
 
 static int cxd90014_display_probe(struct platform_device *pdev)
 {
-	static const u32 formats[] = { DRM_FORMAT_XRGB8888 };
+	static const u32 formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888 };
 	struct device *dev = &pdev->dev;
 	struct cxd90014_display *d;
 	struct clk_bulk_data *clks;
@@ -390,7 +457,8 @@ static int cxd90014_display_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 	drm->mode_config.min_width = drm->mode_config.max_width = WIDTH;
-	drm->mode_config.min_height = drm->mode_config.max_height = HEIGHT;
+	drm->mode_config.min_height = SQUARE_HEIGHT;
+	drm->mode_config.max_height = HEIGHT;
 	drm->mode_config.preferred_depth = 24;
 	drm->mode_config.funcs = &mode_config_funcs;
 

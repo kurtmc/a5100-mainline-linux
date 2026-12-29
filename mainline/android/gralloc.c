@@ -10,7 +10,10 @@
 #include <unistd.h>
 #include <android/log.h>
 #include <hardware/gralloc.h>
+#include <hardware/fb.h>
 #include "picture_memory.h"
+
+int screen_open(const struct hw_module_t *module, struct hw_device_t **out);	/* screen.c */
 
 #define SAY(...) __android_log_print(ANDROID_LOG_ERROR, "gralloc", __VA_ARGS__)
 #define EVEN(x, n) (((x) + (n) - 1) & ~((n) - 1))
@@ -136,6 +139,8 @@ static int open_device(const struct hw_module_t *module, const char *name, struc
 {
 	alloc_device_t *d;
 
+	if (!strcmp(name, GRALLOC_HARDWARE_FB0))
+		return screen_open(module, out);
 	if (strcmp(name, GRALLOC_HARDWARE_GPU0))
 		return -EINVAL;
 	d = calloc(1, sizeof(*d));
