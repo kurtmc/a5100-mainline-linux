@@ -83,7 +83,8 @@ struct finder {
 	unsigned int sent, there;	/* when, and since when it is there. 0: it is on its way */
 	unsigned int begun;		/* the search */
 	unsigned int sharp, other;	/* how sharp it was after the search, and how many pictures in a row are very different from that */
-	int locked;			/* by the photographer, until focus_stop */
+	int locked;			/* by the photographer, until focus_stop or another way to focus */
+	unsigned int mode;
 	unsigned int started, stopped, distance, picture;
 };
 
@@ -105,6 +106,9 @@ static void finder_search(struct finder *f, struct lens *l, volatile struct live
 
 static void finder_wish(struct finder *f, struct lens *l, volatile struct live_state *state, const struct live_wish *w, unsigned int closest)
 {
+	if (w->focus != f->mode)
+		f->locked = f->other = 0;
+	f->mode = w->focus;
 	if (w->focus == FOCUS_BY_HAND) {
 		f->search.state = SEARCH_RESTS;
 		state->focus = FOCUS_RESTS;
@@ -174,7 +178,7 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 		lens_step(&l, (ticks() - sync_at) / 2 < 100000 ? sync_at | 1 : 0);
 		now = now_us();
 		if (l.state != state) {
-			if (l.state == LENS_RUNS || state == LENS_RUNS || l.state == LENS_GONE || l.state == LENS_NONE)
+			if (l.state == LENS_RUNS || state == LENS_RUNS || l.state == LENS_GONE || l.state == LENS_NONE || l.state == LENS_CUT)
 				printf("lens: state %d after %u ms, id %04x, try %u, %u reports of a fault\n", l.state, (now - since) / 1000, l.id, l.tries, l.faults);
 			state = l.state;
 			since = now;

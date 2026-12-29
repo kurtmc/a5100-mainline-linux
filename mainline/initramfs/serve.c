@@ -91,6 +91,7 @@ static void follow_first(void)
 static void keep_alive(struct live *l, const struct photo_lists *lists, int begins)
 {
 	static unsigned int taken, since, tried;
+	struct photo_lists electronic = *lists;
 	struct exif unused;
 
 	if (begins || l->taken != taken) {
@@ -107,8 +108,9 @@ static void keep_alive(struct live *l, const struct photo_lists *lists, int begi
 	printf("no pictures: %u syncs, %u starts, late %u, jammed %u, slips %u, writing %u, armed %u; start %x setup %x capture %x output %x request %x half %x\n", l->c.count[SYNC], l->c.pictures, l->c.late, l->c.jammed, l->c.slips, l->c.writing, l->c.armed,
 	       rd(START), rd(SETUP_DONE), rd(CAPTURE), rd(OUTPUT), rd(FE_REQUEST), rd(HALF));
 	tried++;
+	electronic.shutter.count = 0;	/* no need to move the shutter for this */
 	live_stop(l);
-	printf("photo mode and back: %d\n", photo_take_automatic(l, lists, &l->wish, &unused));	/* sets everything. Setting up the engine again, or a new start of live view, did not help */
+	printf("photo mode and back: %d\n", photo_take_automatic(l, &electronic, &l->wish, &unused));	/* sets everything. Setting up the engine again, or a new start of live view, did not help */
 	live_begin(l);
 	since = now_us();
 }

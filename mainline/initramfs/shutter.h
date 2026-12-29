@@ -93,7 +93,9 @@ static void ca_clock(int on)
 	if (on) {
 		wr(0xf2a300b4, 0x4000);
 		wr(0xf2a30034, 0x8000000);
+		(void)rd(0xf2a30030);	/* it is on */
 	} else {
+		(void)rd(CA_PORT);	/* the port has everything */
 		wr(0xf2a30038, 0x8000000);
 	}
 }

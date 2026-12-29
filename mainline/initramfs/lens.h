@@ -75,11 +75,20 @@ static void lens_motor(int type)
 	}
 }
 
-/* [4299f4] */
+static int lens_clock;	/* the port has its clock: from lens_open() to lens_park() */
+
+/* [4299f4]. Sony does not wait, but the port may lose its clock next, and if the controller still reads it then, the whole chip stops. So first halt it and let it finish, like Linux's amba-pl08x.c. */
 static void lens_dma_stop(int channel)
 {
 	unsigned int at = LENS_DMA + 0x100 + 0x20 * channel;
 
+	if (rd(at + 0x10) & 1) {
+		if (!channel && lens_clock)
+			port_wr(0x48, port_rd(0x48) & ~1u);
+		wr(at + 0x10, rd(at + 0x10) | 0x40000);
+		for (int i = 0; i < 2000 && rd(at + 0x10) & 0x20000; i++)
+			;
+	}
 	wr(at + 0x10, rd(at + 0x10) & ~1u);
 	wr(at + 0xc, rd(at + 0xc) & ~0x80000000u);
 	wr(at + 0x10, rd(at + 0x10) & ~0x8000u);
@@ -147,6 +156,8 @@ static void lens_open(struct lens *l, int fast)
 	wr(0xf2a300a4, 0x400);
 	wr(0xf2a30044, 0x200);
 	wr(0xf2a30064, 0x1000000);
+	(void)rd(0xf2a30060);	/* the clock is on */
+	lens_clock = 1;
 	port_wr(0x30, port_rd(0x30) & ~0x300u);
 	port_wr(0x38, 0);
 	lens_speed(l, fast);
@@ -162,12 +173,17 @@ static void lens_park(void)
 	};
 
 	pin_set(WE_TALK, 0);
-	port_wr(0x38, 0);
-	port_wr(0x30, port_rd(0x30) & ~0x100u);
-	port_wr(0x30, port_rd(0x30) & ~0x200u);
-	port_wr(0x30, port_rd(0x30) & ~1u);
+	if (lens_clock) {	/* without its clock the port must not be touched */
+		port_wr(0x38, 0);
+		port_wr(0x30, port_rd(0x30) & ~0x100u);
+		port_wr(0x30, port_rd(0x30) & ~0x200u);
+		port_wr(0x30, port_rd(0x30) & ~1u);
+	}
 	lens_dma_stop(1);
 	lens_dma_stop(0);
+	if (lens_clock)
+		(void)port_rd(0x30);	/* the port has everything */
+	lens_clock = 0;
 	for (unsigned int i = 0; i < sizeof(pins) / 8; i++)
 		wr(pins[i][0], pins[i][1]);
 }
@@ -525,7 +541,7 @@ static void lens_step(struct lens *l, unsigned int sync_at)
 	case LENS_ASK:
 		if (l->answer == l->asked)
 			lens_answered(l);
-		else if (l->refused || us > 3000000)	/* a guess: a zoom lens may drive out its tube first */
+		else if (l->refused || us > 6000000)	/* measured: the 16-50 mm needs 2.9 to 3.1 s to drive out its tube */
 			lens_again(l);
 		break;
 	case LENS_FASTER:		/* [1b1e18] */

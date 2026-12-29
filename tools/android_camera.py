@@ -163,6 +163,10 @@ class Session:
         self.files(folder, "data.img")
 
     def start(self, *words):
+        loaded = self.run("cat /proc/modules")
+        for module, load in (("sugilite", self.gpu), ("front_cxd90014", self.front)):
+            if module not in loaded:
+                load()
         self.card()
         self.clock()
         self.program("serve")
@@ -170,6 +174,10 @@ class Session:
         self.run("(setsid /tmp/serve /tmp/lists > /tmp/serve.log 2>&1 < /dev/null &); sleep 1")
         say(self.run("cat /tmp/serve.log; ls -la /dev/a5100"))
         verdict(self.run("pidof serve"), "the camera program runs")
+        # The lens starts now, before anything reads the card a lot: a cold start of the lens during that froze the whole camera twice in about 12 tries, and once the camera restarted by itself while Android started. Why is not known.
+        state = self.run("for i in $(seq 30); do grep -qE 'lens: state (0|12|13) ' /tmp/serve.log && break; sleep 0.5; done; sleep 0.5; grep 'lens: state' /tmp/serve.log", 25)
+        say(state)
+        verdict(state, "the lens has been asked")
         self.run(f"(setsid sh {ANDROID}/card.sh {ANDROID} a.zram=400 {' '.join(words)} > /tmp/android.log 2>&1 < /dev/null &)")
         for _ in range(8):
             time.sleep(5)

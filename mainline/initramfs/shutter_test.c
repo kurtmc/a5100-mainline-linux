@@ -60,6 +60,8 @@ static unsigned int rd(unsigned int addr)
 		v = port[0] | (clock_us < busy_until || fault == 30 ? CA_BUSY : 0) | (fault == 31 ? CA_WRONG : 0);
 	else if (addr > CA_PORT && addr < CA_BUFFER)
 		v = port[(addr - CA_PORT) / 4 & 31];
+	else if (addr == 0xf2a30030)
+		v = clocked == 3 ? 0x8000000 : 0;
 	else
 		wrong++;
 	return v;

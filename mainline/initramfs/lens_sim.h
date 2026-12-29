@@ -15,6 +15,8 @@
 #define FAIL(...) do { fprintf(stderr, "sim: at %u us: ", now / 10); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); exit(3); } while (0)
 
 static unsigned int now, accesses;	/* 0.1 us */
+static int port_clocked;	/* the port has its clock. Without it an access can stop the whole chip, so no test may do that. It is off at the start: nobody knows what ran before */
+static unsigned int moving;	/* until then the DMA controller reads the port, 16 bytes in 30 us because the memory is busy */
 static unsigned int pins_out[16], pins_plain[16], memory[1024], dma[2][5], port[64], fifo[32], fifo_from, fifo_count, clock_busy;
 static struct { unsigned char byte[256]; unsigned int size, begin, next, at; int talks; } out[8];	/* what the lens says, one after another */
 static unsigned int out_first, out_count;
@@ -213,7 +215,8 @@ static void sim_time(unsigned int amount)
 				if (order == 99 && !out_count) { sim_die(); order = 0; }
 			}
 		}
-		if (fifo_count >= 16 && dma[0][4] & 1 && port[0x48 / 4] & 1) {
+		if (fifo_count >= 16 && dma[0][4] & 1 && !(dma[0][4] & 0x40000) && port[0x48 / 4] & 1) {
+			moving = now + 300;
 			unsigned int left = dma[0][3] & 0xfff;
 
 			for (int k = 0; k < 16; k++, dma[0][1]++, fifo_count--, fifo_from = (fifo_from + 1) % 32)
@@ -233,7 +236,8 @@ static unsigned int rd(unsigned int a)
 	if (a == 0xf2910210) return pins_plain[2] >> 10 & 1 ? lens_line << 10 : 0;	/* measured: low while the port has the pin */
 	if (a == 0xf2a31030) return clock_busy != 0;
 	if (a == 0xf0102030) return 1;
-	if (a >= 0xf0102100 && a < 0xf0102134 && (a & 31) < 20) return dma[a >> 5 & 1][(a & 31) / 4];
+	if (a >= 0xf0102100 && a < 0xf0102134 && (a & 31) < 20) return dma[a >> 5 & 1][(a & 31) / 4] | (a == 0xf0102110 && now < moving ? 0x20000 : 0);
+	if (a == 0xf2a30060) return port_clocked << 24;
 	FAIL("read of %08x", a);
 }
 
@@ -272,8 +276,9 @@ static void wr(unsigned int a, unsigned int v)
 		unsigned int c = a >> 5 & 1, r = (a & 31) / 4, base = c ? 0x100cb40 : 0x100d018;
 
 		if (r == 4) {
-			if ((v & ~0xc001u) != (base & ~0xc001u) && v) FAIL("DMA channel %u set up as %x", c, v);
-			if (v & 1) {
+			v &= ~0x20000u;
+			if ((v & ~0x4c001u) != (base & ~0xc001u) && v) FAIL("DMA channel %u set up as %x", c, v);
+			if (v & 1 && !(v & 0x40000)) {
 				if (v != (base | 1) || dma[c][4] & 1) FAIL("DMA channel %u started with %x, was %x", c, v, dma[c][4]);
 				if (c) {
 					unsigned int bytes = (dma[1][3] & 0xfff) * 4, last;
@@ -295,7 +300,11 @@ static void wr(unsigned int a, unsigned int v)
 		return;
 	}
 	for (unsigned int i = 0; i < sizeof(plain) / 8; i++)
-		if (plain[i][0] == a && plain[i][1] == v) { if (a == 0xf2a31030) clock_busy = 30; return; }
+		if (plain[i][0] == a && plain[i][1] == v) { if (a == 0xf2a31030) clock_busy = 30; 
+			if (a == 0xf2a30068 && port_clocked && now < moving) FAIL("the port loses its clock while the DMA controller reads it");
+			if (a == 0xf2a30064 || a == 0xf2a30068) port_clocked = a == 0xf2a30064;
+			return;
+		}
 	FAIL("write of %x to %08x", v, a);
 }
 
@@ -305,6 +314,7 @@ static unsigned int port_rd(unsigned int r)
 
 	accesses++;
 	sim_time(2);
+	if (!port_clocked) FAIL("read of the port at %02x without its clock", r);
 	if (r == 0x18) return fifo_count ? 0x80 : 0x90;
 	if (r) return port[r / 4];
 	if (!fifo_count) FAIL("read of the empty port");
@@ -318,6 +328,7 @@ static void port_wr(unsigned int r, unsigned int v)
 
 	accesses++;
 	sim_time(2);
+	if (!port_clocked) FAIL("write to the port at %02x without its clock", r);
 	if (option("LOG")) printf("w16 %08x %x\n", 0xf2001000 + r, v);
 	if (!fine) FAIL("port register %x = %x", r, v);
 	if (r == 0x30 && port[r / 4] & 0x100 && !(v & 0x100) && body_size && now < body_until) FAIL("the sender goes off before the last byte");

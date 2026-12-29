@@ -29,24 +29,24 @@ def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, dis
     return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance)
 
 
-# The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500. Case: keys, what each photo must be
+# The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be
 CASES = {
-    "first": ([], [photo(19686, 490, 350, 0, distance=1000)]),
-    "auto": (pick("Auto"), [photo(19686, 490, 350, 0)]),
-    "iso": (["DPAD_RIGHT"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(61000, 160, 350, 0)]),  # the button on the right opens the ISO dial, three more steps turn it to 160
-    "brighter": (["DPAD_DOWN"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(19686, 980, 350, 3)]),
-    "darker": (["DPAD_DOWN"] + ["DPAD_LEFT"] * 4 + ["BACK"], [photo(19686, 195, 350, -4)]),
+    "first": ([], [photo(20005, 510, 350, 0, distance=1000)]),
+    "auto": (pick("Auto"), [photo(20005, 510, 350, 0)]),
+    "iso": (["DPAD_RIGHT"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(63488, 160, 350, 0)]),  # the button on the right opens the ISO dial, three more steps turn it to 160
+    "brighter": (["DPAD_DOWN"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(20005, 1010, 350, 3)]),
+    "darker": (["DPAD_DOWN"] + ["DPAD_LEFT"] * 4 + ["BACK"], [photo(20005, 200, 350, -4)]),
     "aperture": (pick("A", aperture=2), [photo(25200, 1600, 710, 0)]),  # from f/5.6 on
     "wheel": (pick("A") + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [photo(32000, 1600, 800, 0)]),
-    "time": (pick("S", time=3), [photo(7810, 1255, 350, 0)]),  # from 1/60 on
+    "time": (pick("S", time=3), [photo(7808, 1300, 350, 0)]),  # from 1/60 on
     "long": (pick("S", time=-6), [photo(62500, 160, 350, 0)]),
     "manual": (pick("M", time=6, aperture=0, iso=1), [photo(3906, 100, 560, -18)]),
-    "shift": (["NAVIGATE_NEXT"] * 3, [photo(19686, None, 500, 0)]),
-    "bracket": (pick("P", drive=6), [photo(19686, 490, 350, 0), photo(19686, 245, 350, -3), photo(19686, 980, 350, 3)]),
-    "timer": (pick("P", drive=3), [photo(19686, 490, 350, 0)]),
-    "daylight": (pick("P", white=1), [photo(19686, 490, 350, 0, white=5200)]),
-    "flash": (pick("P", flash=2), [photo(19686, None, 350, flash=2)]),
-    "far": (pick("P", focus=2) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(19686, 490, 350, 0, distance=800)]),
+    "shift": (["NAVIGATE_NEXT"] * 3, [photo(20005, None, 500, 0)]),
+    "bracket": (pick("P", drive=6), [photo(20005, 510, 350, 0), photo(20005, 250, 350, -3), photo(20005, 1010, 350, 3)]),
+    "timer": (pick("P", drive=3), [photo(20005, 510, 350, 0)]),
+    "daylight": (pick("P", white=1), [photo(20005, 510, 350, 0, white=5200)]),
+    "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2)]),
+    "far": (pick("P", focus=2) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)]),
 }
 
 

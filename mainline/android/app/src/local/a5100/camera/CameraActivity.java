@@ -78,7 +78,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private boolean surfaceReady, resumed, opening;
 
     // What is going on
-    private boolean halfPressed, pressed, moving, busy; // moving: the arrows move the focus spot
+    private boolean halfPressed, pressed, letGo, asked, moving, busy; // asked: the camera has not yet answered to a new wish for the focus. letGo: the button is up again, but a photo still waits for the focus. moving: the arrows move the focus spot
     private int focusState, photoAperture;
     private Runnable afterFocus; // the photo that waits for the focus
     private int countdown;
@@ -253,7 +253,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         camera = null;
         waiting.clear();
         afterFocus = null;
-        halfPressed = pressed = false;
+        halfPressed = pressed = letGo = asked = false;
         countdown = 0;
         if (settings != null) busy(false);
     }
@@ -307,6 +307,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         try {
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, what);
             session.capture(preview.build(), new Watch(), main);
+            asked = true;
         } catch (CameraAccessException | IllegalStateException e) {
             Log.e(TAG, "no focus", e);
         }
@@ -319,10 +320,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request, TotalCaptureResult result) {
             if (session != s) return;
             Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
-            focusState = focus == null ? 0 : focus;
-            boolean done = focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN;
+            if (request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_IDLE) asked = false;
+            else if (!asked) { // else this picture is from before the camera heard about the focus
+                focusState = focus == null ? 0 : focus;
+                if (afterFocus != null && focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) focusIsDone();
+            }
             frame();
-            if (afterFocus != null && done && request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_START) focusIsDone();
             if (result.getFrameNumber() % 5 != 0) return;
             Long time = result.get(Settings.PHOTO_TIME);
             Integer iso = result.get(Settings.PHOTO_ISO), off = result.get(Settings.OFF);
@@ -371,7 +374,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private void focusIsDone() {
         Runnable r = afterFocus;
         afterFocus = null;
-        if (r != null) r.run();
+        if (r == null) return;
+        r.run();
+        if (letGo) half(false);
     }
 
     private void count() {
@@ -560,10 +565,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** The shutter button is half pressed, or not any more. */
     private void half(boolean down) {
-        if (halfPressed == down) return;
+        letGo = !down && afterFocus != null; // pressed all the way in between: the photo comes first, with its focus
+        if (letGo || halfPressed == down) return;
         halfPressed = down;
         if (down) close();
-        else if (afterFocus != null) focusIsDone(); // pressed all the way in between: the photo comes first
         tell();
         trigger(down ? CaptureRequest.CONTROL_AF_TRIGGER_START : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
         if (down && settings.canFocus && settings.focus.value() == Settings.FOCUS_ONCE) focusState = CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN; // until the camera says more

@@ -67,8 +67,11 @@ static int front_transfer(const unsigned int *message, unsigned int *reply)
 	/* Without its clock the port must not be read. */
 	if ((rd(FRONT_CLOCKS + 0xb0) & 0x4000) && (rd(FRONT_CLOCKS + 0x30) & 0x08000000) && (rd(FRONT_PORT) & FRONT_BUSY))
 		return -1;
-	for (i = 0; i < sizeof(front_setup) / sizeof(front_setup[0]); i++)
+	for (i = 0; i < sizeof(front_setup) / sizeof(front_setup[0]); i++) {
 		wr(front_setup[i][0], front_setup[i][1]);
+		if (front_setup[i][0] == FRONT_CLOCKS + 0x34)
+			(void)rd(FRONT_CLOCKS + 0x30);	/* the clock is on */
+	}
 	for (i = 0; i < FRONT_WORDS; i++)
 		wr(FRONT_DATA + 4 * i, message[i]);
 	wr(FRONT_PINS + 0x48, FRONT_SELECT);
@@ -85,6 +88,7 @@ static int front_transfer(const unsigned int *message, unsigned int *reply)
 	wr(FRONT_PINS + 0x44, FRONT_SELECT);
 	wr(FRONT_PORT, 0x18000000);
 	wr(FRONT_PORT + 0x10, 0);
+	(void)rd(FRONT_PORT);	/* the port has everything */
 	wr(FRONT_CLOCKS + 0x38, 0x08000000);	/* the clock is only on during a transfer */
 	return left ? 0 : -1;
 }
