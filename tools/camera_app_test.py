@@ -61,6 +61,7 @@ CASES = {
     "darkest": (pick("S", time=9, isoMost=9), [photo(1953, 5210, 350, 0)]),
     "noise": (pick("P", noise=2), [photo(20005, 510, 350, 0, noise=0)]),
     "range": (pick("P", noise=1, range=4), [photo(20005, 510, 350, 0, noise=1, range=3)]),
+    "hdr": (pick("P", range=11), [photo(20005, 510, 350, 0, range=14)]),
     "brighter": (["DPAD_DOWN"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(20005, 1010, 350, 3)]),
     "darker": (["DPAD_DOWN"] + ["DPAD_LEFT"] * 4 + ["BACK"], [photo(20005, 200, 350, -4)]),
     "aperture": (pick("A", aperture=2), [photo(20005, 2015, 710, 0)]),  # from f/5.6 on

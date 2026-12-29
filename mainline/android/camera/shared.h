@@ -15,7 +15,7 @@ enum { HOLD_EXPOSURE = 1, HOLD_WHITE = 2 };
 enum { FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND };
 enum { FOCUS_RESTS, FOCUS_SEARCHES, FOCUS_SHARP, FOCUS_NOT_FOUND };
 enum { NOISE_OFF, NOISE_LOW, NOISE_NORMAL };
-enum { RANGE_OFF, RANGE_AUTO = 6 };	/* D-Range Optimizer. Between them its levels 1 to 5 */
+enum { RANGE_OFF, RANGE_AUTO = 6, RANGE_HDR = 10 };	/* D-Range Optimizer, and between them its levels 1 to 5. Three photos put together: HDR, or HDR + 1 to 6 stops between the first and the last */
 enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS };
 enum { ABLE_APERTURE = 1, ABLE_FOCUS = 2, ABLE_ZOOM = 4, ABLE_FLASH = 8, ABLE_SHUTTER = 16 };	/* what this camera program can do. SHUTTER: times below 1/70 s */
 

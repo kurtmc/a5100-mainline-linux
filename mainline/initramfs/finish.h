@@ -1,7 +1,7 @@
 #pragma once
 /*
  * What the developed picture still needs before it becomes a file: light that the sensor's gain could not give (tone.h), and less noise. finish_set() says what the next photo needs. If that is nothing, a
- * photo takes no longer than without this file. picture_jpeg() in still.h calls finish_prepare() for the whole picture and then finish_lines() for each band of lines that it encodes.
+ * photo takes no longer than without this file. picture_jpeg() in still.h has finish_prepare() called for the whole picture and then finish_lines() for each band of lines that it encodes.
  *
  * Noise: a point goes towards the average of its neighbours, but not further than a limit, so everything that stands out by more than the limit stays, edges above all, up to the limit itself.
  * For the brightness the neighbours are 5x5 points with the weights 1 4 6 4 1. The noise of the colours is coarser and the eye sees less detail there: their average is that of a cell of 16x8 points and
@@ -25,6 +25,7 @@ static struct finish {
 	int light;		/* steps */
 	int grain;		/* how much against noise, 0 to 3 */
 	int lift;		/* steps more light for dark parts, or LIFT_AUTO */
+	int around;		/* somebody else needs finish_around */
 } finish;
 static struct tone finish_tone, finish_lifted;
 static unsigned short finish_part[256];		/* how much of the lift, of 256, where the surroundings are this bright */
@@ -35,7 +36,7 @@ static unsigned int finish_down;		/* rows of cells */
 static void finish_set(struct finish wanted)
 {
 	finish = wanted;
-	if (finish.light || finish.grain || finish.lift)
+	if (finish.light || finish.grain || finish.lift || finish.around)
 		tone_make(&finish_tone, finish.light);
 }
 
@@ -149,7 +150,7 @@ static void finish_look_around(unsigned int down)
 	unsigned int *around = *finish_around;
 
 	for (unsigned int i = 0; i < down * ACROSS; i++) {
-		around[i] = bright[i] & 0xffff;
+		around[i] = finish.around ? finish_tone.bright[(bright[i] & 0xffff) * 4] * 4u : bright[i] & 0xffff;	/* for others: after the light */
 		squares[i] = around[i] * around[i];
 	}
 	finish_box(finish_around, down, ~0, 1);
@@ -191,13 +192,30 @@ static void finish_lift(void)
 
 static void finish_small(unsigned char *uyvy, unsigned int width, unsigned int lines);
 
-static void finish_prepare(const volatile unsigned int *p, unsigned int lines)
+/* Each core does a part of the rows. */
+static void finish_cores(void (*work)(const volatile unsigned int *p, unsigned int from, unsigned int to), const volatile unsigned int *p, unsigned int count)
 {
-	unsigned int down = finish_down = lines / 8, each = (down + FINISH_CORES - 1) / FINISH_CORES;
+	unsigned int each = (count + FINISH_CORES - 1) / FINISH_CORES;
 	int child[FINISH_CORES], status;
 
+	for (unsigned int n = 0; n < FINISH_CORES; n++) {
+		child[n] = fork();
+		if (!child[n]) {
+			work(p, n * each, (n + 1) * each < count ? (n + 1) * each : count);
+			_exit(0);
+		}
+	}
+	for (int n = 0; n < FINISH_CORES; n++)
+		if (child[n] > 0)
+			waitpid(child[n], &status, 0);
+}
+
+static void finish_prepare(const volatile unsigned int *p, unsigned int lines)
+{
+	unsigned int down = finish_down = lines / 8;
+
 	small_finish = finish.light || finish.lift ? finish_small : 0;
-	if (!finish.grain && !finish.lift)
+	if (!finish.grain && !finish.lift && !finish.around)
 		return;
 	finish_colours = mmap(0, 3 * DOWN * sizeof(*finish_colours), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if (finish_colours == MAP_FAILED) {
@@ -206,25 +224,16 @@ static void finish_prepare(const volatile unsigned int *p, unsigned int lines)
 	}
 	finish_bright = finish_colours + DOWN;
 	finish_around = finish_bright + DOWN;
-	for (unsigned int n = 0; n < FINISH_CORES; n++) {
-		child[n] = fork();
-		if (!child[n]) {
-			finish_cells(p, n * each, (n + 1) * each < down ? (n + 1) * each : down);
-			_exit(0);
-		}
-	}
-	for (int n = 0; n < FINISH_CORES; n++)
-		if (child[n] > 0)
-			waitpid(child[n], &status, 0);
+	finish_cores(finish_cells, p, down);
 	for (int i = 0; i < finish.grain; i++)
 		finish_smooth(finish_colours, down);
 	finish_smooth(finish_bright, down);
 	if (finish.lift == LIFT_AUTO)
 		finish.lift = finish_auto(down);
-	if (finish.lift) {
+	if (finish.lift)
 		finish_lift();
+	if (finish.lift || finish.around)
 		finish_look_around(down);
-	}
 }
 
 /* The brightness of a line, each point 16 times the average of the five around it */

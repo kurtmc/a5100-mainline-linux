@@ -1,4 +1,4 @@
-/* Checks what happens to a developed photo before it becomes a file (mainline/initramfs/tone.h, finish.h) with made up pictures. gcc -O2 -o finish_test finish_test.c -lm */
+/* Checks what happens to a developed photo before it becomes a file (mainline/initramfs/tone.h, finish.h, hdr.h) with made up pictures. gcc -O2 -o finish_test finish_test.c -lm */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +14,8 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 {
 	memcpy(to, (const void *)from, bytes);
 }
-#include "../mainline/initramfs/finish.h"
+#include "../mainline/initramfs/white.h"
+#include "../mainline/initramfs/hdr.h"
 
 static int bad;
 #define CHECK(ok, ...) do { if (!(ok) && bad++ < 20) printf(__VA_ARGS__); } while (0)
@@ -246,11 +247,126 @@ static void ranges(void)
 	CHECK(!finish.lift && !memcmp(done, noisy, sizeof(done)), "Auto lifts an even picture by %d\n", finish.lift);
 }
 
+/* A photo of a scene with more contrast than one photo can show: dark on the left, bright beyond white on the right, with squares of random brightness. moved: by so many points. object: something that is only in this photo */
+static void take(int steps, int across, int down, double much, int object)
+{
+	for (int y = 0; y < HEIGHT; y++)
+		for (int x = 0; x < WIDTH; x++) {
+			int sx = x - across + 1000, sy = y - down + 1000, part = sx < 1500 ? 0 : sx < 2100 ? 1 : 2;
+			unsigned int random = (sx / 37 * 7919 + sy / 23 * 104729) * 2654435761u >> 16;
+			double light = (part == 0 ? 1550 : part == 1 ? 2900 : 4800) + (int)(random % 300) - 150 + (int)((sx / 37 * 2654435761u >> 16) % 100) + (int)((sy / 23 * 2654435761u >> 16) % 100) - 100 + steps;
+
+			if (object && part == 0 && sx > 1200 && sx < 1300 && sy > 1300 && sy < 1400)
+				light += 3 * STOP;
+			((unsigned char *)noisy)[(y * WIDTH + x) * 2 + 1] = limit(exact(1, light - 517) + noise(much));
+			((unsigned char *)noisy)[(y * WIDTH + x) * 2] = limit(128 + noise(much / 2));
+		}
+}
+
+/* How much the squares differ in a part of the picture, and the noise in them */
+static double squares(const unsigned int *a, int x0, int x1, double *noise)
+{
+	double sum = 0, square = 0, within = 0;
+	int n = 0;
+
+	for (int y = 1000 / 23 * 23 + 23 - 1000; y + 23 < HEIGHT; y += 23)
+		for (int x = 1000 / 37 * 37 + 37 - 1000; x + 37 < x1; x += 37) {
+			double here = 0, here2 = 0;
+
+			if (x < x0)
+				continue;
+			for (int k = 0; k < 64; k++) {
+				double v = ((const unsigned char *)a)[((y + 8 + k / 8) * WIDTH + x + 14 + k % 8) * 2 + 1];
+
+				here += v / 64;
+				here2 += v * v / 64;
+			}
+			sum += here, square += here * here, n++;
+			within += here2 - here * here;
+		}
+	*noise = sqrt(within / n);
+	return sqrt(square / n - sum / n * sum / n);
+}
+
+static void hdrs(void)
+{
+	static unsigned int first[WIDTH / 2 * HEIGHT];
+	const unsigned int bars[LIVE_BARS] = { [2] = 100, [30] = 100, [63] = 100 };
+
+	CHECK(hdr_begin(RANGE_OFF, bars) == 1 && !hdr.steps && hdr_begin(RANGE_AUTO, bars) == 1 && hdr_begin(RANGE_HDR + 7, bars) == 1, "HDR although nobody wants it\n");
+	CHECK(hdr_begin(RANGE_HDR, bars) == 3 && hdr.steps == 2 * STOP, "Auto takes %d steps\n", hdr.steps);
+	for (int range = 1; range <= 6; range++)
+		for (int object = 0; object < 2; object++) {
+			struct exposure normal = { stops(20000), 2 * STOP, 4 * STOP }, x;
+			struct white white = { 400, 500 };
+			double before, after, noise0, noise1, middle, ghost = 0;
+
+			CHECK(hdr_begin(RANGE_HDR + range, bars) == 3 && hdr.steps == range * STOP / 2, "wrong steps\n");
+			for (hdr.left = 2; hdr.left >= 0; hdr.left--) {
+				x = hdr_exposure(hdr.left == 2 ? normal : (struct exposure){ 1, 2, 3 }, stops(250));
+				white = hdr_white(hdr.left == 2 ? white : (struct white){ 1, 2 });
+				CHECK(abs(light_of(x) - light_of(normal) - (hdr.left == 2 ? -hdr.steps : hdr.left ? hdr.steps : 0)) < 2 && x.aperture == normal.aperture && white.red == 400, "photo %d of HDR has the wrong light\n", hdr.left);
+				take(light_of(x) - light_of(normal), hdr.left == 2 ? 46 : hdr.left ? -30 : 0, hdr.left == 2 ? -18 : hdr.left ? 24 : 0, 2, object && hdr.left);
+				finish_set(hdr_finish((struct finish){ 0 }));
+				if (hdr.left)
+					hdr_keep(noisy);
+			}
+			hdr.left = 0;
+			memcpy(done, noisy, sizeof(done));
+			finish_picture(noisy, HEIGHT);
+			for (int y = 0; y < HEIGHT; y += 8)
+				finish_band(done + y * (WIDTH / 2), noisy, y, 8, HEIGHT);
+			CHECK(abs(hdr.part[1].across - 23) < 2 && abs(hdr.part[1].down + 9) < 2 && abs(hdr.part[0].across + 15) < 2 && abs(hdr.part[0].down - 12) < 2, "moved by %d %d and %d %d\n", hdr.part[1].across, hdr.part[1].down, hdr.part[0].across, hdr.part[0].down);
+			if (object) {
+				for (int i = 0; i < WIDTH * HEIGHT; i++) {
+					int x = i % WIDTH, y = i / WIDTH, d = abs(((unsigned char *)done)[i * 2 + 1] - ((unsigned char *)first)[i * 2 + 1]);
+
+					ghost += x > 220 && x < 280 && y > 320 && y < 380 ? d / 3481. : 0;
+				}
+				printf("  something in only two of the photos is left with %.1f\n", ghost);
+				CHECK(ghost < 10, "a ghost of %f\n", ghost);
+			} else {
+				before = squares(noisy, 1160, 1560, &noise0);
+				after = squares(done, 1160, 1560, &noise1);
+				printf("HDR %d stops: squares beyond white differ by %.1f, not %.1f;", range, after, before);
+				CHECK(after > 3 * before + 1, "HDR %d shows nothing in white\n", range);
+				before = mean(noisy, 40, 460, 40, 760);
+				after = mean(done, 40, 460, 40, 760);
+				squares(noisy, 40, 460, &noise0);
+				squares(done, 40, 460, &noise1);
+				middle = mean(done, 560, 1040, 40, 760) - mean(noisy, 560, 1040, 40, 760);
+				printf(" dark %.1f became %.1f, its noise %.2f %.2f (more light alone: %.2f); middle %+.1f\n", before, after, noise0, noise1, noise0 * after / before, middle);
+				CHECK(after > before * 1.3 && noise1 < noise0 * after / before * .75, "HDR %d: dark %f to %f\n", range, before, after);
+				memcpy(first, done, sizeof(first));
+			}
+			munmap(finish_colours, 3 * DOWN * sizeof(*finish_colours));
+		}
+	/* The curve never falls: a point that gets more light than another is not darker, if the others show the same. */
+	for (int range = 1; range <= 6; range++)
+		for (int i = 0; i < 2; i++) {
+			struct hdr_part *part = &hdr.part[i];
+			double last = 0;
+
+			hdr_begin(RANGE_HDR + range, bars);
+			tone_make(&finish_tone, 0);
+			part->steps = i ? -hdr.steps : hdr.steps;
+			hdr_part_make(part, i);
+			for (int light = 517; light < 6000; light += 20) {
+				double own = exact(1, light - 517), other = exact(1, light - 517 + part->steps), much = part->much[(int)own] / 256., now = own * (1 - much) + other * much;
+
+				CHECK(now > last - 1, "HDR %d, part %d: %f after %f\n", range, i, now, last);
+				last = now;
+			}
+		}
+	hdr_end();
+}
+
 int main(void)
 {
 	tones();
 	noises();
 	ranges();
+	hdrs();
 	printf("%s: %d errors\n", bad ? "BAD" : "good", bad);
 	return !!bad;
 }

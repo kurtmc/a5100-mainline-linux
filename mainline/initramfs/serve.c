@@ -80,6 +80,18 @@ static void copier(volatile int *copy)
 	}
 }
 
+/* One of the photos for HDR that do not become a file */
+static int hdr_deliver(void)
+{
+	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
+
+	use_cores(7);
+	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
+		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	hdr_keep(p);
+	return 0;
+}
+
 static int deliver(const struct exif *e, const struct live_wish *w)
 {
 	unsigned char *file = room(JPEG_ROOM);
@@ -194,6 +206,7 @@ int main(int argc, char **argv)
 	static struct live l;
 	static struct live_wish wish, photo;
 	int running = 0, saving = 0, status;
+	int parts = 0;	/* photos still to take for the one that is wanted: hdr.h */
 
 	if (argc != 2 || strlen(argv[1]) > 150)
 		return 2;
@@ -234,8 +247,10 @@ int main(int argc, char **argv)
 		if (saving && waitpid(saving, &status, WNOHANG)) {
 			if (status)
 				shared->photo_error = number;
-			else
+			else if (!parts)
 				shared->photo_done = number;
+			if (status || !parts)
+				parts = 0, hdr_end();
 			saving = 0;
 		}
 		if (!running) {
@@ -252,7 +267,7 @@ int main(int argc, char **argv)
 		keep_alive(&l, &lists, 0);
 		if (live_step(&l))
 			tell(&l);
-		if (shared->photo_wanted == number || saving || l.corrected < 20) {
+		if ((shared->photo_wanted == number && !parts) || saving || l.corrected < 20) {
 			unsigned int rest = cycle_free(&l.c);
 
 			if (rest > 100)	/* the rest of Android needs this core, too. A picture waits at most this long for its next stage */
@@ -263,16 +278,19 @@ int main(int argc, char **argv)
 		__sync_synchronize();
 		for (unsigned int i = 0; i < sizeof(photo) / 4; i++)
 			((unsigned int *)&photo)[i] = ((const volatile unsigned int *)&shared->photo)[i];
+		if (!parts)
+			parts = hdr_begin(photo.range, l.meter.bars);
+		hdr.left = --parts;
 		aperture_wait(&l, &photo);
 		glass->resting = 1;
 		live_stop(&l);
 		status = photo_take_automatic(&l, &lists, &photo, &details);
 		if (status & 3)
-			shared->photo_error = number;
+			shared->photo_error = number, parts = 0;
 		else if (use_cores(15), !(saving = fork()))	/* on this core the new process would never get a turn */
-			exit(deliver(&details, &photo));
+			exit(parts ? hdr_deliver() : deliver(&details, &photo));
 		use_cores(8);
 		live_begin(&l);
-		glass->resting = 0;
+		glass->resting = parts > 0;	/* all photos for HDR with the same focus */
 	}
 }
