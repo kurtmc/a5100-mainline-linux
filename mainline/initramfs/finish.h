@@ -255,9 +255,10 @@ static inline unsigned int finish_pair(unsigned int bright, unsigned int uv, uns
 {
 	unsigned int a = bright & 0xffff, b = bright >> 16, mean = (a + b) >> 5, here = ((around & 0xffff) * mean >> 14) + (around >> 22), part = finish_part[here < 255 ? here : 255];
 	unsigned int is = finish_tone.bright[a] | (unsigned int)finish_tone.bright[b] << 16, lifted = finish_lifted.bright[a] | (unsigned int)finish_lifted.bright[b] << 16;
+	unsigned int rest = finish_tone.rest + ((finish_lifted.rest - finish_tone.rest) * part >> 8 & 0x001f001f);
 	int colour = finish_tone.colour[mean] * (256 - part) + finish_lifted.colour[mean] * part;
 
-	return ((lifted * part + is * (256 - part)) & 0xff00ff00) | tone_colour(uv + finish_lifted.rest, colour >> 8);
+	return ((lifted * part + is * (256 - part)) & 0xff00ff00) | tone_colour(uv + rest, colour >> 8);
 }
 
 /* One line. across: the results of finish_across() for the two lines above it, itself and the two below. colours: finish_colours at this line's height, times 8, with one more at each end */

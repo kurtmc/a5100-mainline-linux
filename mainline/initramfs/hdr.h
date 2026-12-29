@@ -248,7 +248,7 @@ static void hdr_lines(unsigned int *band, int first, int count, int lines)
 			light = bytes13(other);
 			colour = bytes02(other);
 			if (!i || mean < 240) {
-				unsigned int own = part->tone.bright[(bright & 0xffff) << 4] | (unsigned int)part->tone.bright[bright >> 16 << 4] << 16, tint = tone_colour(uv << 4, part->tone.colour[mean]);
+				unsigned int own = part->tone.bright[(bright & 0xffff) << 4] | (unsigned int)part->tone.bright[bright >> 16 << 4] << 16, tint = tone_colour((uv << 4) + part->tone.rest, part->tone.colour[mean]);
 
 				light = sub2(own, light);	/* a difference up to 16 is noise, one from 32 on is something else, in between it counts less and less. Colours: 8 and 16 */
 				light = sub2(own, sub2(add2(whole_16(light), whole_16(light)), whole_32(light)));

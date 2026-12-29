@@ -227,7 +227,7 @@ static void ranges(void)
 		edge = mean(done, 720, 798, 80, 720);
 		printf("level %d: dark 22 became %.1f, its squares of 4 differ by %.1f, close to the border %.1f; bright 202 became %.1f\n", level, dark, fabs(contrast), edge, bright);
 		CHECK(level ? dark > before + 3 : fabs(dark - 22) < .1, "level %d makes it no brighter\n", level);
-		CHECK(fabs(bright - 202) < 1, "level %d changes the bright part\n", level);
+		CHECK(fabs(bright - 202) < 1 && !memcmp(done + 200 * (WIDTH / 2) + WIDTH * 3 / 8, noisy + 200 * (WIDTH / 2) + WIDTH * 3 / 8, 400), "level %d changes the bright part\n", level);
 		CHECK(fabs(contrast) > (level ? 5 : 3.9), "level %d: flat\n", level);
 		CHECK(fabs(edge - dark) < 3 + dark * .05, "level %d: a rim\n", level);
 		before = dark;
