@@ -20,6 +20,10 @@ final class Setting {
         return values[at];
     }
 
+    int[] values() {
+        return values;
+    }
+
     int size() {
         return values.length;
     }

@@ -18,6 +18,8 @@ final class Settings {
     static final CaptureRequest.Key<Integer> ISO = new CaptureRequest.Key<>("local.a5100.iso", Integer.class), KELVIN = new CaptureRequest.Key<>("local.a5100.kelvin", Integer.class),
             METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
             PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
+    static final CaptureRequest.Key<Integer> ISO_LEAST = new CaptureRequest.Key<>("local.a5100.isoLeast", Integer.class), ISO_MOST = new CaptureRequest.Key<>("local.a5100.isoMost", Integer.class);
+    static final CaptureRequest.Key<Integer> NOISE = new CaptureRequest.Key<>("local.a5100.noise", Integer.class), RANGE = new CaptureRequest.Key<>("local.a5100.range", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);
     static final CaptureResult.Key<Integer> PHOTO_ISO = new CaptureResult.Key<>("local.a5100.photoIso", Integer.class), OFF = new CaptureResult.Key<>("local.a5100.off", Integer.class);
@@ -31,6 +33,7 @@ final class Settings {
     static final int WIDE = 0, CENTRE = 180, SPOT = 100; // the size of the focus area, in thousandths of the picture's width
     static final int FLASH_OFF = 0, FLASH_AUTO = 1, FLASH_ON = 2;
     static final int PLAIN = 0, DETAILS = 1, HISTOGRAM = 2;
+    static final int HDR = 10; // HDR + n: three photos, n stops between the first and the last, put together by the camera program
     private static final int KELVIN_BY_HAND = 1;
 
     /** Exact times are a third of a stop apart: 2 to the power of 15/3 seconds, 14/3 and so on. Everybody calls them by these names. */
@@ -41,6 +44,7 @@ final class Settings {
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
+    final Setting isoLeast, isoMost, noise, range;
     final List<Setting> all = new ArrayList<>();
     final boolean canFocus, canZoom, canFlash, canAperture;
     private final SharedPreferences saved;
@@ -108,6 +112,14 @@ final class Settings {
         peakingColour = add("peakingColour", "Peaking colour", new int[] {0xffffff, 0x0000ff, 0x00ffff}, new String[] {"White", "Red", "Yellow"}, 0x0000ff); // blue, green, red
         assist = add("assist", "Focus magnifier", new int[] {0, 1}, new String[] {"Centre button", "With the wheel"}, 1);
         metering = add("metering", "Metering", new int[] {0, 1, 2}, new String[] {"Multi", "Centre", "Spot"}, 0);
+        v = java.util.Arrays.copyOfRange(iso.values(), 1, iso.size());
+        n = new String[v.length];
+        for (int i = 0; i < v.length; i++) n[i] = Integer.toString(v[i]);
+        isoLeast = add("isoLeast", "ISO Auto minimum", v, n, 100);
+        isoMost = add("isoMost", "ISO Auto maximum", v, n, 3200);
+        noise = add("noise", "High ISO NR", new int[] {2, 1, 0}, new String[] {"Normal", "Low", "Off"}, 2);
+        range = add("range", "DRO/Auto HDR", new int[] {0, 6, 1, 2, 3, 4, 5, HDR, HDR + 1, HDR + 2, HDR + 3, HDR + 4, HDR + 5, HDR + 6}, new String[] {"Off", "DRO Auto", "DRO Lv1", "DRO Lv2", "DRO Lv3", "DRO Lv4", "DRO Lv5",
+                "HDR Auto", "HDR 1.0 EV", "HDR 2.0 EV", "HDR 3.0 EV", "HDR 4.0 EV", "HDR 5.0 EV", "HDR 6.0 EV"}, 0);
         white = add("white", "White balance", new int[] {CaptureRequest.CONTROL_AWB_MODE_AUTO, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
                 CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, -KELVIN_BY_HAND}, new String[] {"AWB", "Daylight", "Shade", "Cloudy", "Lamp", "Fluor.", "Kelvin"}, CaptureRequest.CONTROL_AWB_MODE_AUTO);
         v = new int[75];
@@ -141,14 +153,16 @@ final class Settings {
         int m = mode.value();
         if (s == time) return m == S || m == M;
         if (s == aperture) return canAperture && (m == A || m == M);
+        if (s == noise || s == range) return m != AUTO;
         if (s == iso || s == metering || s == white) return m != AUTO;
+        if (s == isoLeast || s == isoMost) return m != AUTO && iso.value() == 0;
         if (s == brighter) return m == P || m == A || m == S || m == M && iso.value() == 0;
         if (s == kelvin) return m != AUTO && white.value() == -KELVIN_BY_HAND;
         if (s == focus) return canFocus;
         if (s == area) return canFocus && focus.value() != FOCUS_BY_HAND;
         if (s == distance || s == peaking || s == assist) return canFocus && focus.value() == FOCUS_BY_HAND;
         if (s == peakingColour) return counts(peaking) && peaking.value() != 0;
-        if (s == flash) return canFlash;
+        if (s == flash) return canFlash && !(counts(range) && range.value() >= HDR); // it would not light all three photos
         return true;
     }
 
@@ -168,11 +182,15 @@ final class Settings {
     /** Tells the camera about all of it. */
     void into(CaptureRequest.Builder b, int brighterBy) {
         int m = mode.value();
-        b.set(CaptureRequest.CONTROL_AE_MODE, !canFlash || flash.value() == FLASH_OFF ? CaptureRequest.CONTROL_AE_MODE_ON : flash.value() == FLASH_ON ? CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH : CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH);
+        b.set(CaptureRequest.CONTROL_AE_MODE, !counts(flash) || flash.value() == FLASH_OFF ? CaptureRequest.CONTROL_AE_MODE_ON : flash.value() == FLASH_ON ? CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH : CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH);
         b.set(TIME, counts(time) ? time.value() * 1000L : 0L);
         b.set(APERTURE, counts(aperture) ? aperture.value() / 100f : m == P && shift != 0 ? shifted() : 0f);
         b.set(ISO, counts(iso) ? iso.value() : 0);
         b.set(METERING, counts(metering) ? metering.value() : 0);
+        b.set(ISO_LEAST, counts(isoLeast) ? isoLeast.value() : 0);
+        b.set(ISO_MOST, counts(isoMost) ? isoMost.value() : 0);
+        b.set(NOISE, counts(noise) ? noise.value() : 2);
+        b.set(RANGE, counts(range) ? range.value() : 0);
         b.set(LINES, shape.value());
         b.set(HALF, size.value());
         b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());

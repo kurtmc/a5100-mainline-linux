@@ -20,6 +20,10 @@ ORDER = [
     ("focus", "Auto P A S M"),
     ("area", "Auto P A S M"),
     ("metering", "P A S M"),
+    ("isoLeast", "P A S M"),  # only with ISO Auto
+    ("isoMost", "P A S M"),
+    ("noise", "P A S M"),
+    ("range", "P A S M"),
     ("white", "P A S M"),
     ("flash", "Auto P A S M"),
     ("info", "Auto P A S M"),
@@ -42,8 +46,8 @@ def pick(mode, **steps):
     return keys + ["MENU"]
 
 
-def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, half=0, x=None, y=None):
-    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y)
+def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, half=0, x=None, y=None, noise=2, range=0):
+    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y, noise=noise, range=range)
 
 
 # The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be
@@ -51,10 +55,17 @@ CASES = {
     "first": ([], [photo(20005, 510, 350, 0, distance=1000)]),
     "auto": (pick("Auto"), [photo(20005, 510, 350, 0)]),
     "iso": (["DPAD_RIGHT"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(63488, 160, 350, 0)]),  # the button on the right opens the ISO dial, three more steps turn it to 160
+    "iso25600": (pick("P", iso=25), [photo(2000, 25600, 800, 0)]),
+    "least": (pick("P", isoLeast=10), [photo(12800, 1000, 400, 0)]),
+    "most": (pick("P", isoMost=-12), [photo(50800, 200, 350, 0)]),
+    "darkest": (pick("S", time=9, isoMost=9), [photo(1953, 5210, 350, 0)]),
+    "noise": (pick("P", noise=2), [photo(20005, 510, 350, 0, noise=0)]),
+    "range": (pick("P", noise=1, range=4), [photo(20005, 510, 350, 0, noise=1, range=3)]),
+    "hdr": (pick("P", range=11), [photo(20005, 510, 350, 0, range=14)]),
     "brighter": (["DPAD_DOWN"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(20005, 1010, 350, 3)]),
     "darker": (["DPAD_DOWN"] + ["DPAD_LEFT"] * 4 + ["BACK"], [photo(20005, 200, 350, -4)]),
-    "aperture": (pick("A", aperture=2), [photo(25200, 1600, 710, 0)]),  # from f/5.6 on
-    "wheel": (pick("A") + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [photo(32000, 1600, 800, 0)]),
+    "aperture": (pick("A", aperture=2), [photo(20005, 2015, 710, 0)]),  # from f/5.6 on
+    "wheel": (pick("A") + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [photo(20005, 2560, 800, 0)]),
     "time": (pick("S", time=3), [photo(7808, 1300, 350, 0)]),  # from 1/60 on
     "long": (pick("S", time=-6), [photo(62500, 160, 350, 0)]),
     "manual": (pick("M", time=6, aperture=0, iso=1), [photo(3906, 100, 560, -18)]),
@@ -89,8 +100,9 @@ class Machine:
 
     def printed(self):
         text = open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
-        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m))) for m in
-                re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text)]
+        light = [dict(noise=int(n), range=int(r)) for n, r in re.findall(r"photo \d+ light: noise (\d+), range (\d+)", text)]  # printed after each photo
+        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m)), **more) for more, m in zip(light,
+                re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text))]
 
     def start(self, keys):
         self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
