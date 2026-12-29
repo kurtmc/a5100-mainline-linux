@@ -22,6 +22,9 @@ struct live_wish {
 	unsigned int time_us, iso, aperture;	/* 0: the camera decides. The aperture is 100 times the f-number */
 	int brighter;				/* thirds of a stop, for what the camera decides */
 	unsigned int kelvin;			/* white balance, 0: the camera decides */
+	unsigned int style;			/* Creative Style, a row of "looks" in initramfs/style.h. 0: Standard */
+	int contrast, saturation, sharpness;	/* of the style, -3 to 3 */
+	unsigned int effect;			/* Picture Effect, the rows after the styles. 0: none. With one, the style does not count */
 	unsigned int hold;			/* HOLD_: stays as it is now */
 	unsigned int metering, spot_x, spot_y;	/* METER_SPOT: where, in thousandths of the picture */
 	unsigned int focus, distance;		/* FOCUS_BY_HAND: distance in thousandths of a dioptre, 0 is far away */

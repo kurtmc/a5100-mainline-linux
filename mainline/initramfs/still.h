@@ -293,6 +293,41 @@ static void half_lines(unsigned int *to, const unsigned int *from)
 	}
 }
 
+/* 8 lines of the photo. */
+static void photo_lines(unsigned int *to, const volatile unsigned int *p, unsigned int y, int half)
+{
+	static unsigned int band[16 * WIDTH / 2];
+
+	copy_lines(half ? band : to, p + (y << !!half) * (WIDTH / 2), 8 * WIDTH * 2 << !!half);
+	if (half)
+		half_lines(to, band);
+}
+
+/* 8 lines of the photo with its look, from line y on. The next call has to be about the next 8, or "first". The sharpness needs one line more on both sides, so this reads one line ahead. */
+static unsigned int *photo_styled(const volatile unsigned int *p, unsigned int y, unsigned int high, unsigned int row, int half, int first)
+{
+	static unsigned int lines[9 * HALF_ROW], above[HALF_ROW];
+	const unsigned int one = row / 2;	/* line, in words */
+
+	if (first) {
+		photo_lines(lines, p, y - !!y, half);
+		memcpy(above, lines, one * 4);
+		if (y)
+			memcpy(lines, lines + one, one * 4);
+	} else {
+		memcpy(lines, lines + 8 * one, one * 4);
+	}
+	if (y + 8 < high) {
+		photo_lines(lines + one, p, y + 1, half);
+	} else {	/* nothing below the last one */
+		photo_lines(lines, p, y, half);
+		memcpy(lines + 8 * one, lines + 7 * one, one * 4);
+	}
+	for (int i = 0; i < 8; i++)
+		style_line(photo_style, lines + i * one, lines + i * one, above, lines + (i + 1) * one, row, y + i, high);
+	return lines;
+}
+
 /* The developed picture as a JPEG file, all of it or with half of its width and height. Each core makes a quarter of it. Returns the size, or 0. */
 static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half)
 {
@@ -329,6 +364,10 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		j.room = PART;
 		j.size = 0;
 		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8) {
+			if (photo_style) {
+				jpeg_lines(&j, (unsigned char *)photo_styled(p, y, high, row, half, y == n * each), row, 8, last);
+				continue;
+			}
 			copy_lines(band, p + (y << !!half) * (WIDTH / 2), BAND << !!half);
 			if (half)
 				half_lines(halves, band);

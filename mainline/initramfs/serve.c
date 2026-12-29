@@ -66,8 +66,10 @@ static int deliver(const struct exif *e, const struct live_wish *w)
 {
 	unsigned char *file = room(JPEG_ROOM);
 	unsigned int begin = now_us(), size, at = 0;
+	static struct style style;
 	int fd;
 
+	photo_style = style_make(&style, w) ? &style : 0;
 	use_cores(7);
 	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, w->lines == LINES_16_9 ? w->lines : HEIGHT, w->half == 1);
 	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
