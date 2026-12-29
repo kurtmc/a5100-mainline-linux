@@ -74,7 +74,7 @@ static int deliver(unsigned int number, const struct exif *e, const struct live_
 	int fd;
 
 	use_cores(7);
-	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, w->lines == LINES_16_9 ? w->lines : HEIGHT, w->half == 1, place);
+	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, w->lines == LINES_16_9 ? w->lines : HEIGHT, w->half <= 2 ? w->half : 0, place);
 	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	for (int n; at < size && (n = write(fd, file + at, size - at)) > 0;)
 		at += n;
@@ -249,7 +249,7 @@ int main(int argc, char **argv)
 		process = 0;
 		if (!(status & 3) && (use_cores(15), !(process = fork())))	/* on this core the new process would never get a turn */
 			exit(deliver(number, &details, &photo, place));
-		queue_add(&queue, process, PICTURE_SIZE / 1024 >> (photo.half == 1 ? 2 : 0));
+		queue_add(&queue, process, PICTURE_SIZE / 1024 >> (photo.half == 1 ? 2 : photo.half == 2));
 		use_cores(8);
 		since = l.corrected;
 		live_begin(&l);

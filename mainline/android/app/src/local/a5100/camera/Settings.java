@@ -126,7 +126,7 @@ final class Settings {
         info = add("info", "Display", new int[] {DETAILS, HISTOGRAM, PLAIN}, new String[] {"All", "Histogram", "Picture only"}, DETAILS);
         grid = add("grid", "Grid lines", new int[] {0, 1, 2}, new String[] {"Off", "Thirds", "Squares"}, 0);
         shape = add("shape", "Aspect ratio", new int[] {0, 3376}, new String[] {"3:2", "16:9"}, 0); // the lines of the photo, 0: all. Live view shows 16:9
-        size = add("size", "Image size", new int[] {0, 1}, new String[] {"L 24M", "S 6M"}, 0);
+        size = add("size", "Image size", new int[] {0, 2, 1}, new String[] {"L 24M", "M 12M", "S 6M"}, 0);
         quality = add("quality", "Quality", new int[] {95, 85}, new String[] {"Fine", "Standard"}, 95);
         spotX = saved.getInt("spotX", 500);
         spotY = saved.getInt("spotY", 500);

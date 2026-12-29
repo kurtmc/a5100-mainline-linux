@@ -308,11 +308,16 @@ static void lines_read_half(unsigned int *to, const volatile unsigned int *pictu
 	half_lines(to, band);
 }
 
-/* The developed picture as a JPEG file, all of it or with half of its width and height. Each core makes a quarter of it. place: what queue.h needs, or 0 if nobody else wants the picture's memory. Returns the size, or 0. */
+#include "medium.h"
+static void lines_read_medium(unsigned int *to, const volatile unsigned int *picture, unsigned int line) { medium_lines(to, picture, line, MEDIUM_HEIGHT); }
+static void lines_read_medium_16_9(unsigned int *to, const volatile unsigned int *picture, unsigned int line) { medium_lines(to, picture, line, MEDIUM_16_9); }
+
+/* The developed picture as a JPEG file. half: 1 for half of its width and height, 2 for the size M (medium.h), else all of it. Each core makes a quarter of it. place: what queue.h needs, or 0 if nobody else wants the picture's memory. Returns the size, or 0. */
 static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half, volatile struct place *place)
 {
 	enum { PART = JPEG_ROOM / CORES };
-	unsigned int high = half ? lines / 2 : lines, row = half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u;	/* lines for one core. The last one can have fewer */
+	const int medium = half == 2;
+	unsigned int high = medium ? lines == LINES_16_9 ? MEDIUM_16_9 : MEDIUM_HEIGHT : half ? lines / 2 : lines, row = medium ? MEDIUM_WIDTH : half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u;	/* lines for one core. The last one can have fewer */
 	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
 	unsigned int *sizes = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0), total;
 	unsigned char *parts = mmap(0, JPEG_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -332,14 +337,14 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
 	}
 	j = (struct jpeg){ .out = out, .room = size };
-	jpeg_head(&j, half ? WIDTH / 2 : WIDTH, high, quality, e ? &with : 0, row / 16 * (each / 8));
+	jpeg_head(&j, medium ? MEDIUM_WIDTH : half ? WIDTH / 2 : WIDTH, high, quality, e ? &with : 0, row / 16 * (each / 8));
 	total = j.size;
 	for (int n = 0; n < CORES; n++) {
 		child[n] = fork();
 		if (child[n])
 			continue;
 		int last[3] = { 0 };
-		struct part mine = { .place = place, .number = n, .read = half ? lines_read_half : lines_read, .picture = p, .from = n * each, .to = (n + 1) * each < high ? (n + 1) * each : high, .bytes = 8 * row * 2, .band = band };
+		struct part mine = { .place = place, .number = n, .read = medium ? high == MEDIUM_16_9 ? lines_read_medium_16_9 : lines_read_medium : half ? lines_read_half : lines_read, .picture = p, .from = n * each, .to = (n + 1) * each < high ? (n + 1) * each : high, .bytes = 8 * row * 2, .band = band };
 
 		j.out = parts + n * PART;
 		j.room = PART;

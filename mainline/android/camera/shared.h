@@ -32,7 +32,7 @@ struct live_wish {
 	int zoom;				/* 1: closer, 2: closer and fast, -1 and -2: wider, 0: rests */
 	unsigned int quality;			/* of the photo's JPEG file */
 	unsigned int lines;			/* of the photo, from its middle: LINES_16_9. Anything else: all */
-	unsigned int half;			/* 1: the photo gets half of the width and height */
+	unsigned int half;			/* 1: the photo gets half of the width and height. 2: 4240x2832, the size M */
 	int warmer;				/* the photo's white balance: so many mired away from the one above, below 0 for colder */
 	unsigned int time_first, time_most, iso_most;	/* for what the camera decides. In the dark it raises the ISO before it makes the time longer than time_first. 0: its own choice */
 	unsigned int closer, closer_x, closer_y;	/* 2 to 8: live view shows a part, so many times larger, around this place in thousandths. The exposure is not measured meanwhile */

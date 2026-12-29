@@ -58,7 +58,7 @@ static int right(const char *name, unsigned int number, unsigned int half)
 	static unsigned char got[JPEG_ROOM], want[JPEG_ROOM];
 	static unsigned int lines[8 * WIDTH / 2];
 	static struct jpeg j;
-	unsigned int high = half ? HEIGHT / 2 : HEIGHT, row = half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u, size;
+	unsigned int high = half == 2 ? MEDIUM_HEIGHT : half ? HEIGHT / 2 : HEIGHT, row = half == 2 ? MEDIUM_WIDTH : half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u, size;
 	int fd = open(name, O_RDONLY), last[3] = { 0 };
 
 	if (fd < 0)
@@ -69,7 +69,7 @@ static int right(const char *name, unsigned int number, unsigned int half)
 	for (unsigned int i = 0; i < 8 * WIDTH / 2; i++)
 		lines[i] = 0x00800080 | shade(number) << 8 | (unsigned int)shade(number) << 24;
 	j = (struct jpeg){ .out = want, .room = sizeof(want) };
-	jpeg_head(&j, half ? WIDTH / 2 : WIDTH, high, 95, 0, row / 16 * (each / 8));
+	jpeg_head(&j, half == 2 ? MEDIUM_WIDTH : half ? WIDTH / 2 : WIDTH, high, 95, 0, row / 16 * (each / 8));
 	for (int n = 0; n < CORES; n++) {
 		memset(last, 0, sizeof(last));
 		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8)
@@ -159,7 +159,7 @@ static void test(struct run r)
 				raise(SIGKILL);
 			exit(deliver(number, r.half, place));
 		}
-		queue_add(&q, process, PICTURE_SIZE / 1024 >> (r.half ? 2 : 0));
+		queue_add(&q, process, PICTURE_SIZE / 1024 >> (r.half == 1 ? 2 : r.half == 2));
 		last = now_us();
 	}
 	CHECK(seen == r.photos, "only %u of %u photos came\n", seen, r.photos);
@@ -175,10 +175,44 @@ static void test(struct run r)
 	munmap((void *)q.place, 4096);
 }
 
+/* The size M against exact maths: each new point has the mean of what it covers, and nothing is read from beyond the picture. */
+static void test_medium(unsigned int lines, unsigned int high)
+{
+	static unsigned int in[WIDTH / 2 * (HEIGHT + 1)], out[8 * MEDIUM_WIDTH / 2];
+	const double across = (double)WIDTH / MEDIUM_WIDTH, down = (double)lines / high;
+	unsigned int most = 0, before = bad;
+
+	for (unsigned int i = 0; i < WIDTH / 2 * lines; i++)
+		in[i] = rand() ^ rand() << 16;
+	for (unsigned int i = WIDTH / 2 * lines; i < WIDTH / 2 * (HEIGHT + 1); i++)
+		in[i] = 0;
+	for (unsigned int y = 0; y < high; y += 8) {
+		if (y > 40 && y < high - 40 && y % 400)
+			continue;
+		medium_lines(out, in, y, high);
+		for (unsigned int i = 0; i < 8 * MEDIUM_WIDTH * 2; i++) {
+			unsigned int row = y + i / (MEDIUM_WIDTH * 2), byte = i % (MEDIUM_WIDTH * 2), by = byte & 1 ? 2 : 4, from = byte & 1 ? 1 : byte & 3, x = byte / by;
+			double sum = 0;
+
+			for (int r = row * down; r < (row + 1) * down && r < (int)lines; r++)
+				for (int c = x * across; c < (x + 1) * across && c < WIDTH * 2 / (int)by; c++) {
+					double high_part = (r + 1 < (row + 1) * down ? r + 1 : (row + 1) * down) - (r > row * down ? r : row * down), wide_part = (c + 1 < (x + 1) * across ? c + 1 : (x + 1) * across) - (c > x * across ? c : x * across);
+
+					sum += high_part * wide_part * ((unsigned char *)in)[r * WIDTH * 2 + c * by + from];
+				}
+			sum = sum / across / down - ((unsigned char *)out)[i];
+			sum = sum < 0 ? -sum : sum;
+			most = sum > most ? sum : most;
+		}
+	}
+	CHECK(most <= 5, "%u lines: a point is %u away from the right value\n", lines, most);
+	printf("%s size M from %u lines, at most %u away from the exact values\n", bad == before ? "good" : "BAD ", lines, most);
+}
+
 int main(void)
 {
 	static const struct run runs[] = {
-		{ "24 megapixels", 12, 0, 1000 }, { "6 megapixels", 30, 1, 1000 }, { "no memory for copies", 6, 0, 150 }, { "single photos", 4, 0, 1000, .slow = 1500 },
+		{ "24 megapixels", 12, 0, 1000 }, { "6 megapixels", 30, 1, 1000 }, { "12 megapixels", 12, 2, 1000 }, { "no memory for copies", 6, 0, 150 }, { "single photos", 4, 0, 1000, .slow = 1500 },
 		{ "the sensor fails", 9, 1, 1000, 4, SENSOR_FAILS }, { "the first one fails", 5, 1, 1000, 1, SENSOR_FAILS }, { "a process dies", 9, 1, 1000, 4, MAKER_DIES }, { "the last one fails", 7, 0, 1000, 7, MAKER_DIES },
 	};
 	int fd = open(MEM, O_RDWR | O_CREAT, 0600);
@@ -187,6 +221,8 @@ int main(void)
 	if (fd < 0 || ftruncate(fd, 0) || ftruncate(fd, 0xc0000000))
 		return 1;
 	close(fd);
+	test_medium(HEIGHT, MEDIUM_HEIGHT);
+	test_medium(LINES_16_9, MEDIUM_16_9);
 	for (unsigned int i = 0; i < sizeof(runs) / sizeof(*runs); i++)
 		test(runs[i]);
 	unlink(MEM);
