@@ -10,6 +10,7 @@
 #include <drm/drm_gem.h>
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_ioctl.h>
+#include <drm/drm_managed.h>
 #include <drm/drm_print.h>
 #include <drm/gpu_scheduler.h>
 #include <linux/delay.h>
@@ -78,6 +79,17 @@ struct sugilite {
 	u64 fence_context;
 	u32 fence_seqno;
 	struct sugilite_job *running;	/* taken with cmpxchg() by the one who ends it */
+	struct mutex kept_lock;
+	struct list_head kept;		/* memory of freed buffers, the newest first */
+	size_t kept_bytes;
+};
+
+struct sugilite_kept {
+	struct list_head link;
+	void *vaddr;
+	dma_addr_t dma_addr;
+	size_t size;
+	bool cached;
 };
 
 struct sugilite_file {
@@ -516,9 +528,100 @@ static struct drm_gem_object *bo_import(struct drm_device *drm, struct dma_buf *
 	return obj;
 }
 
+/*
+ * New memory in one piece is expensive: it comes out of the area (CMA) that Linux uses for the contents of files in the
+ * meantime. Those are thrown away then and read from the slow memory card again later. Programs ask for the same few sizes
+ * all the time, so the memory of freed buffers is kept for the next ones.
+ */
+static unsigned int keep_mb = 24;
+module_param(keep_mb, uint, 0644);
+MODULE_PARM_DESC(keep_mb, "How many MB of freed buffers to keep");
+
+static void memory_free(struct drm_device *drm, void *vaddr, dma_addr_t dma_addr, size_t size, bool cached)
+{
+	if (cached)
+		dma_free_noncoherent(drm->dev, size, vaddr, dma_addr, DMA_TO_DEVICE);
+	else
+		dma_free_wc(drm->dev, size, vaddr, dma_addr);
+}
+
+/* Gives the oldest ones back until not more than this is left */
+static void kept_shrink(struct sugilite *s, size_t bytes)
+{
+	struct sugilite_kept *k;
+
+	mutex_lock(&s->kept_lock);
+	while (s->kept_bytes > bytes) {
+		k = list_last_entry(&s->kept, struct sugilite_kept, link);
+		list_del(&k->link);
+		s->kept_bytes -= k->size;
+		memory_free(&s->drm, k->vaddr, k->dma_addr, k->size, k->cached);
+		kfree(k);
+	}
+	mutex_unlock(&s->kept_lock);
+}
+
+static void kept_end(struct drm_device *drm, void *unused)
+{
+	kept_shrink(to_sugilite(drm), 0);
+}
+
+static bool kept_take(struct sugilite *s, struct drm_gem_dma_object *bo, size_t size, bool cached)
+{
+	struct sugilite_kept *k;
+	bool found = false;
+
+	mutex_lock(&s->kept_lock);
+	list_for_each_entry(k, &s->kept, link) {
+		if (k->size == size && k->cached == cached) {
+			found = true;
+			list_del(&k->link);
+			s->kept_bytes -= size;
+			break;
+		}
+	}
+	mutex_unlock(&s->kept_lock);
+	if (!found)
+		return false;
+	bo->vaddr = k->vaddr;
+	bo->dma_addr = k->dma_addr;
+	kfree(k);
+	memset(bo->vaddr, 0, size);	/* another program's pictures */
+	return true;
+}
+
+static void bo_free(struct drm_gem_object *obj)
+{
+	struct drm_gem_dma_object *bo = to_drm_gem_dma_obj(obj);
+	struct sugilite *s = to_sugilite(obj->dev);
+	size_t most = (size_t)READ_ONCE(keep_mb) << 20;
+	struct sugilite_kept *k;
+
+	if (!drm_gem_is_imported(obj) && bo->vaddr && obj->size <= most) {
+		k = kmalloc(sizeof(*k), GFP_KERNEL);
+		if (k) {
+			*k = (struct sugilite_kept){ .vaddr = bo->vaddr, .dma_addr = bo->dma_addr, .size = obj->size, .cached = bo->map_noncoherent };
+			bo->vaddr = NULL;
+			mutex_lock(&s->kept_lock);
+			list_add(&k->link, &s->kept);
+			s->kept_bytes += k->size;
+			mutex_unlock(&s->kept_lock);
+			kept_shrink(s, most);
+		}
+	}
+	drm_gem_dma_free(bo);
+}
+
+/* Fewer different sizes: at most 1/8 more than was asked for */
+static size_t bo_size(size_t size)
+{
+	size = PAGE_ALIGN(size);
+	return size <= SZ_32K ? size : round_up(size, roundup_pow_of_two(size) / 16);
+}
+
 static const struct drm_gem_object_funcs bo_funcs = {
 	.export = bo_export,
-	.free = drm_gem_dma_object_free,
+	.free = bo_free,
 	.close = bo_close,
 	.print_info = drm_gem_dma_object_print_info,
 	.get_sg_table = drm_gem_dma_object_get_sg_table,
@@ -537,10 +640,20 @@ static struct drm_gem_object *bo_object(struct drm_device *drm, size_t size)
 	return &bo->base;
 }
 
+static bool memory_new(struct drm_device *drm, struct drm_gem_dma_object *bo, size_t size, bool cached)
+{
+	if (cached)	/* the direction has to be the one of memory_free() */
+		bo->vaddr = dma_alloc_noncoherent(drm->dev, size, &bo->dma_addr, DMA_TO_DEVICE, GFP_KERNEL | __GFP_NOWARN);
+	else
+		bo->vaddr = dma_alloc_wc(drm->dev, size, &bo->dma_addr, GFP_KERNEL | __GFP_NOWARN);
+	return bo->vaddr;
+}
+
 /* drm_gem_dma_create() has the choice between cached and uncached only for a whole driver. */
 static struct drm_gem_dma_object *bo_create(struct drm_device *drm, size_t size, bool cached)
 {
 	struct drm_gem_object *obj = bo_object(drm, size);
+	struct sugilite *s = to_sugilite(drm);
 	struct drm_gem_dma_object *bo;
 	int ret;
 
@@ -555,13 +668,12 @@ static struct drm_gem_dma_object *bo_create(struct drm_device *drm, size_t size,
 	}
 	ret = drm_gem_create_mmap_offset(obj);
 	if (!ret) {
-		if (cached)	/* the direction has to be the one drm_gem_dma_free() gives */
-			bo->vaddr = dma_alloc_noncoherent(drm->dev, size, &bo->dma_addr, DMA_TO_DEVICE, GFP_KERNEL | __GFP_NOWARN);
-		else
-			bo->vaddr = dma_alloc_wc(drm->dev, size, &bo->dma_addr, GFP_KERNEL | __GFP_NOWARN);
-		if (!bo->vaddr)
-			ret = -ENOMEM;
-		else if (cached)	/* the zeros are still in the cache, and would get into the memory after the chip's results */
+		if (!kept_take(s, bo, size, cached) && !memory_new(drm, bo, size, cached)) {
+			kept_shrink(s, 0);
+			if (!memory_new(drm, bo, size, cached))
+				ret = -ENOMEM;
+		}
+		if (!ret && cached)	/* the zeros are still in the cache, and would get into the memory after the chip's results */
 			dma_sync_single_for_device(drm->dev, bo->dma_addr, size, DMA_TO_DEVICE);
 	}
 	if (ret) {
@@ -579,7 +691,7 @@ static int gem_new_ioctl(struct drm_device *drm, void *data, struct drm_file *fi
 
 	if (!a->size || a->size > SZ_64M || a->flags & ~SUGILITE_BO_CACHED)
 		return -EINVAL;
-	bo = bo_create(drm, PAGE_ALIGN(a->size), a->flags & SUGILITE_BO_CACHED);
+	bo = bo_create(drm, bo_size(a->size), a->flags & SUGILITE_BO_CACHED);
 	if (IS_ERR(bo))
 		return PTR_ERR(bo);
 	a->address = bo->dma_addr;
@@ -731,6 +843,11 @@ static int sugilite_probe(struct platform_device *pdev)
 	s->companion = platform_get_resource_byname(pdev, IORESOURCE_MEM, "companion");
 	if (!s->companion)
 		return -EINVAL;
+	mutex_init(&s->kept_lock);
+	INIT_LIST_HEAD(&s->kept);
+	ret = drmm_add_action_or_reset(&s->drm, kept_end, NULL);
+	if (ret)
+		return ret;
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
 		return ret;
