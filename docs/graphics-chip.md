@@ -6,6 +6,7 @@ How each part is known:
 
 - **recorded**: the camera's OpenGL ES 1 library runs on a PC (`tools/gpu/trace.sh`), and one setting was changed at a time.
 - **simulated**: `tools/gpu/isa.py` runs the recorded programs, and the results agree with the formulas of the OpenGL ES 1.1 specification (`check_combine.py`: 24 pixel programs, `check_light.py`: 8 lighting cases).
+- **drawn**: `mainline/mesa/chip` is the chip as a program. It runs whole recorded lists, and `tools/gpu/check_play.py` compares its pictures with the formulas (22 frames).
 - **read**: from the code of the libraries, and it fits the recorded values.
 
 **Nothing in this file has been tried on the chip.**
@@ -86,7 +87,7 @@ Vertex and pixel programs share one set of instructions, the program memory, 256
 - Vertex program: v0 is the position. Its last write to an output has bit 31 of the high word set. The outputs become the pixel program's v registers of the same number.
 - Pixel program: v0 is the place on the screen and also the depth that gets written. The colour goes to v1.
 - `sum` adds the components of one operand. With `mul` it makes a dot product.
-- `tex` writes a v register, and the first instruction that reads it has bit 29 set. The unit's number is in bits 18-20 of the low word and 14-16 of the high word.
+- `tex` writes a v register, and the first instruction that reads it has bit 29 set. The r registers survive that wait. The unit's number is in bits 18-20 of the low word and 14-16 of the high word.
 - `cmp` sets four flags. `select` picks between two operands by them. `skipif` and `jumpif` test them.
 - `rcp`, `rsq`, `exp` and `log` (base 2) use the first component. Recorded programs leave three empty instructions before they use the result.
 - Operands can be negated, reordered, and replaced by 0, 1/2 or 1 for xyz or for w.
