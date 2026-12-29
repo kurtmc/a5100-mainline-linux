@@ -87,7 +87,7 @@
 
 	/*
 	 * Readings measured on a camera. The ADC driver reports one count as one millivolt.
-	 * The centre button, playback, wheel and flash buttons are not on these inputs, see front@f2405600.
+	 * The Menu, playback and flash buttons and the wheel are not on these inputs, see front@f2405600.
 	 */
 	keys-pad {
 		compatible = "adc-keys";
@@ -96,9 +96,9 @@
 		keyup-threshold-microvolt = <850000>;
 		poll-interval = <20>;
 
-		button-menu {
-			label = "Menu";
-			linux,code = <KEY_MENU>;
+		button-centre {
+			label = "Centre";
+			linux,code = <KEY_ENTER>;
 			press-threshold-microvolt = <0>;
 		};
 

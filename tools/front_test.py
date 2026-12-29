@@ -78,7 +78,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[1], "writes")) { say = 1; front_cycle(&s, 1); return 0; }
 	if (!strcmp(argv[1], "wheel")) { say = 1; wheel_start(); return 0; }
 	IS(front_read(answers[0], &s) == 0);
-	printf("%d %d %d %d %d %d\n", s.power, s.play, s.centre, s.flash, s.percent, s.source);
+	printf("%d %d %d %d %d %d\n", s.power, s.play, s.menu, s.flash, s.percent, s.source);
 	/* every single wrong bit is noticed */
 	for (int i = 0; i < 1024; i++) { memcpy(r, answers[0], 128); r[i / 32] ^= 1u << i % 32; IS(front_read(r, &s) == -2); }
 	/* each button alone changes only its own answer. The other bits of these bytes change none */
@@ -87,7 +87,7 @@ int main(int argc, char **argv)
 		int want = i == 0 ? 1 : i == 1 ? 2 : i == 2 ? 4 : i == 9 ? 8 : 0;
 		memcpy(r, answers[0], 128); r[7] ^= 1u << i; r[31] = front_sum(r) << 16;
 		IS(!front_read(answers[0], &idle)); IS(!front_read(r, &now));
-		IS(((now.power ^ idle.power) | (now.play ^ idle.play) << 1 | (now.centre ^ idle.centre) << 2 | (now.flash ^ idle.flash) << 3) == want);
+		IS(((now.power ^ idle.power) | (now.play ^ idle.play) << 1 | (now.menu ^ idle.menu) << 2 | (now.flash ^ idle.flash) << 3) == want);
 		IS(now.percent == idle.percent && now.source == idle.source);
 	}
 	/* another kind of reply is no button state */

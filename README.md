@@ -13,9 +13,9 @@ This is a hardware port in progress, not a replacement for Sony's software. **It
 | 4 processor cores, timers, restart | works | on the camera |
 | USB | works | serial console and file transfer, checksums match |
 | Screen | works | kernel console at 640x480, 50 frames a second, after a normal start |
-| Shutter (half and full), movie, menu, arrows, help, zoom lever | works | each pressed in a fixed order, kernel started from update mode |
+| Shutter (half and full), movie, centre, arrows, help, zoom lever | works | each pressed in a fixed order, kernel started from update mode |
 | Wi-Fi (Atheros AR6003) | works | joined a network, 13 Mbit/s each way, kernel started from update mode |
-| Centre button, playback, wheel, flash button | driver written, not turned or pressed by hand yet | they sit behind the power chip, `mainline/drivers/front-cxd90014.c` |
+| Menu, playback, flash, wheel | all report | each pressed by hand, 10 clicks of the wheel each way, none lost. That showed Menu and centre swapped and the wheel turning the wrong way in Android. Both are fixed in the code, the fix has not run on the camera yet. The flash one stayed on for 4 s, so it may tell that the flash is up and not that its button is pressed. They sit behind the power chip, `mainline/drivers/front-cxd90014.c` |
 | Image sensor (Sony IMX210) | live view and full-size photos | 25 pictures a second in colour on the camera's screen after a switch from Sony's software during live view. Photos of 6000x4000 take 0.5 s, and 3 s for the JPEG file while live view goes on. Exposure is automatic or by hand. They use register lists from a recording of Sony's software. See `docs/hardware.md` |
 | Lens (tried: E PZ 16-50mm F3.5-5.6 OSS) | aperture and focus | f/3.5 to f/16 in photos, autofocus in 0.7 to 1.4 s by contrast in the live picture. No power zoom, no stabilizer |
 | Mechanical shutter | works | light within 5% from 1/160 to 1/2000 s, 1/4000 s is 10 to 26% too bright. Longer times up to 1/2 s use the electronic one |

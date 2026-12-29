@@ -1,5 +1,5 @@
-# The buttons on the back. Menu is the camera app's own menu, which has a way to the home screen. In all other apps the ? button goes back there.
-key 139   MENU
+# The centre button and the arrows on the back
+key 28    DPAD_CENTER
 key 103   DPAD_UP
 key 105   DPAD_LEFT
 key 106   DPAD_RIGHT

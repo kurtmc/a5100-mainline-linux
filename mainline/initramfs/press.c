@@ -7,12 +7,12 @@
  *
  * press STEP ..   STEP: menu up left down right centre play help movie half full wide tele flash   a short press. NAME:MS holds it, and what follows goes on meanwhile
  *                       shoot      half way for 0.8 s, then all the way
- *                       wheel=N    clicks, below 0 for the other way
+ *                       wheel=N    clicks clockwise, below 0 for the other way
  *                       wait=MS
  */
 static const struct { const char *name, *device; unsigned int code; } button[] = {
-	{ "menu", "keys-pad", 139 }, { "up", "keys-pad", 103 }, { "left", "keys-pad", 105 }, { "right", "keys-pad", 106 }, { "down", "keys-pad", 108 },
-	{ "centre", "ilce5100-front", 28 }, { "play", "ilce5100-front", 207 }, { "flash", "ilce5100-front", 148 }, { "help", "keys-help", 138 },
+	{ "centre", "keys-pad", 28 }, { "up", "keys-pad", 103 }, { "left", "keys-pad", 105 }, { "right", "keys-pad", 106 }, { "down", "keys-pad", 108 },
+	{ "menu", "ilce5100-front", 139 }, { "play", "ilce5100-front", 207 }, { "flash", "ilce5100-front", 148 }, { "help", "keys-help", 138 },
 	{ "wide", "keys-zoom", 0x1a3 }, { "tele", "keys-zoom", 0x1a2 }, { "movie", "keys-gpio", 167 }, { "half", "keys-gpio", 0x210 }, { "full", "keys-gpio", 212 },
 };
 #define BUTTONS (sizeof(button) / sizeof(*button))
@@ -141,7 +141,7 @@ int main(int argc, char **argv)
 			int n = atoi(argv[i] + 6);
 
 			for (; n; n -= n > 0 ? 1 : -1) {
-				event("ilce5100-wheel", 2, 8 /* REL_WHEEL */, n > 0 ? 1 : -1);
+				event("ilce5100-wheel", 2, 8 /* REL_WHEEL */, n > 0 ? -1 : 1);	/* as the driver does it */
 				rest(60);
 			}
 		} else if (!strcmp(argv[i], "shoot")) {

@@ -4,7 +4,7 @@
  *
  * The controller reports four buttons and the battery over serial port 3. The wheel is a counter in the processor. What is sent, and why nothing else may be sent, is in front.h (the same file as mainline/initramfs/front.h).
  *
- * Buttons: playback, centre, power lever, flash pop-up. Sony's tables call the centre one MENU and the one on the analog input ENTER, but on this camera Menu is the one on the analog input.
+ * Buttons: playback, Menu, power lever, flash pop-up. The centre button is on an analog input, see the device tree. Sony's tables and a test by hand agree.
  *
  * Two files in sysfs are for the camera program (mainline/initramfs/serve.c):
  *   hold		1: send nothing, because a photo with the mechanical shutter needs the port (shutter.h). 0: go on. It goes on by itself after 40 s.
@@ -100,16 +100,16 @@ static void front_poll(struct input_dev *input)
 	int steps = wheel_steps(count, &f->count);
 
 	if (steps) {
-		/* REL_WHEEL is the one that Android reads from a rotary encoder. */
+		/* Above 0 is clockwise. REL_WHEEL is the one that Android reads from a rotary encoder. Below 0 it goes on in a list, as clockwise should. */
 		input_report_rel(f->wheel, REL_DIAL, steps);
-		input_report_rel(f->wheel, REL_WHEEL, steps);
+		input_report_rel(f->wheel, REL_WHEEL, -steps);
 		input_sync(f->wheel);
 	}
 	if (front_update(f))
 		return;
 	input_report_key(input, KEY_POWER, f->state.power);
 	input_report_key(input, KEY_PLAY, f->state.play);
-	input_report_key(input, KEY_ENTER, f->state.centre);
+	input_report_key(input, KEY_MENU, f->state.menu);
 	input_report_key(input, KEY_PROG1, f->state.flash);
 	input_sync(input);
 }
@@ -220,7 +220,7 @@ static const struct power_supply_desc battery = {
 
 static int front_probe(struct platform_device *pdev)
 {
-	static const int keys[] = { KEY_POWER, KEY_PLAY, KEY_ENTER, KEY_PROG1 };
+	static const int keys[] = { KEY_POWER, KEY_PLAY, KEY_MENU, KEY_PROG1 };
 	struct device *dev = &pdev->dev;
 	struct power_supply_config config = {};
 	struct power_supply *psy;

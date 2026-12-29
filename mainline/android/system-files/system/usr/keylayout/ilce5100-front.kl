@@ -1,5 +1,5 @@
-# The buttons that the power controller reads
-key 28    DPAD_CENTER
+# The buttons that the power controller reads. Menu is the camera app's own menu, which has a way to the home screen. In all other apps the ? button goes back there.
+key 139   MENU
 key 207   MEDIA_PLAY_PAUSE
 key 116   POWER
 key 148   BUTTON_1

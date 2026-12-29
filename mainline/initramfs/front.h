@@ -94,7 +94,7 @@ static int front_transfer(const unsigned int *message, unsigned int *reply)
 }
 
 struct front_state {
-	unsigned char power, play, centre, flash;	/* 1 = pressed */
+	unsigned char power, play, menu, flash;	/* 1 = pressed */
 	unsigned char percent;			/* of the battery */
 	unsigned char source;			/* 1 = battery, 2 = other, 0 = none */
 	signed char lens;			/* whether the lens has power, -1 = not known. In reply 30 */
@@ -113,7 +113,7 @@ static int front_read(const unsigned int *reply, struct front_state *s)
 		return -3;
 	s->power = !(keys & 1);
 	s->play = keys >> 1 & 1;
-	s->centre = keys >> 2 & 1;
+	s->menu = keys >> 2 & 1;
 	s->flash = !(more & 2);
 	s->percent = front_byte(reply, 61);
 	s->source = front_byte(reply, 56) >> 4 & 3;

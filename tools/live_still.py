@@ -8,6 +8,7 @@ import io, os, re, struct, subprocess, sys, time
 sys.path.insert(0, 'tools')
 import live_snap as ls
 WV, SNAP, say, h = ls.WV, ls.SNAP, ls.say, ls.h
+SCRIPT = 'livestill.sh'
 FILES = {'livesnap': 'build/livesnap', 'unplug.ko': 'build/nloader/a5100_unplug.ko', 'plug.ko': 'build/nloader/a5100_plug.ko', 'trace.ko': 'build/nloader/a5100_trace.ko', 'livestill.sh': 'mainline/initramfs/livestill.sh'}
 KERNEL_LOG = (0x834e0000, 0x20000)
 MEMORY = {'program': (0x82d90000, 0x13b1000), 'work': (0x8e680000, 0x1980000), 'picture': (0x90000000, 0xc000000), 'yuv': (0xa9800000, 0x2dd0000), 'high': (0xbb000000, 0x5000000)}
@@ -30,7 +31,7 @@ def start(cam, sh):
     for name, local in FILES.items():
         if not any(l.split()[-1] == name and str(os.path.getsize(local)) in l.split() for l in sizes.splitlines() if l.split()): raise SystemExit('%s did not arrive whole, nothing started\n%s' % (name, sizes))
     open(OUT + '/start.txt', 'w').write(sh('cat /proc/meminfo; cat /proc/buddyinfo; cat /proc/mounts; lsmod'))
-    sh('%s/livesnap %s 21600 600 999999 %s/livestill.sh' % (WV, SNAP, WV), 1); time.sleep(3); log = sh('cat %s/log' % SNAP); print(log)
+    sh('%s/livesnap %s 21600 600 999999 %s/%s' % (WV, SNAP, WV, SCRIPT), 1); time.sleep(3); log = sh('cat %s/log' % SNAP); print(log)
     if 'round, pages changed 0' not in log: raise SystemExit('the watcher did not start')
 def copy(cam, sh, name, at, size):
     """Physical memory to a file. Straight from service mode, or through the RAM disk if that is refused."""
@@ -65,6 +66,18 @@ def fetch(cam, sh):
     open(OUT + '/writes.bin', 'wb').write(raw[:n * 24]); os.path.exists(OUT + '/chunk') and os.remove(OUT + '/chunk'); say('%d writes fetched' % n)
     for name, area in MEMORY.items(): copy(cam, sh, name + '.mem', *area)
     return True
+def record(what, fetch):
+    """Start the watcher, wait until the camera has reported the cable as out and in again, and fetch."""
+    service(start); h.wait_usb('054c:08e7', 30)
+    say('READY: the camera reports the cable as out by itself, brings up live view and ' + what); end = time.time() + 400; gone = None
+    while time.time() < end:  # out means gone for 8 s, the camera also drops off for a second by itself
+        if '054c:08e7' in h.usb():
+            if gone and time.time() - gone > 8: break
+            gone = None
+        elif not gone: gone = time.time(); say('cable out')
+        time.sleep(.5)
+    else: raise SystemExit('the camera did not come back: please pull the cable and plug it in again, then run this with "fetch"')
+    say('cable back'); time.sleep(6); done = service(fetch); say('RECORDED' if done else 'NOT COMPLETE'); return done
 if __name__ == '__main__':
     if 'fetch' in sys.argv:
         OUT = max((d for d in ('build/live/still%d' % n for n in range(1, 1000)) if os.path.exists(d)), key=os.path.getmtime); say('results go to', OUT); raise SystemExit(0 if service(fetch) else 1)
@@ -76,13 +89,4 @@ if __name__ == '__main__':
     say('waiting for the camera to be switched on')
     if not h.wait_usb('054c:08e7', int(sys.argv[1]) if len(sys.argv) > 1 else 7200): raise SystemExit('not switched on')
     if 'now' not in sys.argv: time.sleep(10)
-    service(start); h.wait_usb('054c:08e7', 30)
-    say('READY: the camera reports the cable as out by itself, brings up live view and takes one photo'); end = time.time() + 400; gone = None
-    while time.time() < end:  # out means gone for 8 s, the camera also drops off for a second by itself
-        if '054c:08e7' in h.usb():
-            if gone and time.time() - gone > 8: break
-            gone = None
-        elif not gone: gone = time.time(); say('cable out')
-        time.sleep(.5)
-    else: raise SystemExit('the camera did not come back: please pull the cable and plug it in again, then run this with "fetch"')
-    say('cable back'); time.sleep(6); say('RECORDED' if service(fetch) else 'NOT COMPLETE')
+    raise SystemExit(0 if record('takes one photo', fetch) else 1)
