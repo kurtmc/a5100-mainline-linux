@@ -1,0 +1,225 @@
+/* SPDX-License-Identifier: MIT */
+/* A Gallium driver for SUGILITE, the OpenGL ES 2.0 chip by DMP in Sony CXD90014 cameras. docs/graphics-chip.md describes the chip. */
+#ifndef SUG_H
+#define SUG_H
+
+#include "pipe/p_context.h"
+#include "pipe/p_screen.h"
+#include "pipe/p_state.h"
+#include "util/list.h"
+#include "util/log.h"
+#include "util/set.h"
+#include "util/simple_mtx.h"
+#include "util/slab.h"
+#include "util/u_dynarray.h"
+#include "util/u_inlines.h"
+#include <fcntl.h>
+#include "sugilite_drm.h"
+
+struct nir_shader;
+
+enum { SUG_LEVELS = 13, SUG_UNITS = 8, SUG_CONSTANTS = 256, SUG_CODE = 1024, SUG_TABLE = 128, SUG_IO = 16 };
+enum { SUG_DEBUG_CODE = 1, SUG_DEBUG_NIR = 2, SUG_DEBUG_DRAWS = 4, SUG_DEBUG_SYNC = 8 };
+extern uint32_t sug_debug;
+
+/* --- Memory --- */
+
+struct pipe_fence_handle {
+   struct pipe_reference reference;
+   int fd;                      /* a sync file, -1 when done */
+};
+
+struct sug_bo {
+   struct pipe_reference reference;
+   struct sug_screen *screen;
+   struct list_head link;       /* in the screen's list of unused ones */
+   uint32_t handle, address, size;
+   uint64_t offset;
+   uint8_t *map;
+   bool shared;
+   struct pipe_fence_handle *fence;     /* the last job that uses it */
+};
+
+struct sug_bo *sug_bo_new(struct sug_screen *screen, uint32_t size);
+struct sug_bo *sug_bo_import(struct sug_screen *screen, int fd);
+void sug_bo_free(struct sug_bo *bo);
+uint8_t *sug_bo_map(struct sug_bo *bo);
+bool sug_bo_wait(struct sug_bo *bo, uint64_t timeout_ns);
+void sug_fence_reference(struct pipe_screen *screen, struct pipe_fence_handle **to, struct pipe_fence_handle *from);
+
+static inline void
+sug_bo_reference(struct sug_bo **to, struct sug_bo *from)
+{
+   struct sug_bo *old = *to;
+   if (pipe_reference(old ? &old->reference : NULL, from ? &from->reference : NULL))
+      sug_bo_free(old);
+   *to = from;
+}
+
+/* --- Screen --- */
+
+struct sug_screen {
+   struct pipe_screen base;
+   int fd;
+   simple_mtx_t lock;
+   struct list_head unused;     /* oldest first */
+   uint32_t unused_bytes;
+   struct slab_parent_pool transfers;
+};
+
+static inline struct sug_screen *sug_screen(struct pipe_screen *p) { return (struct sug_screen *)p; }
+struct pipe_screen *sug_screen_create(int fd, const struct pipe_screen_config *config);
+void sug_resource_screen_init(struct sug_screen *screen);
+
+/* What the chip calls a format */
+struct sug_format {
+   uint8_t texture;             /* for register 0x58f, 0 is none */
+   uint8_t bytes;
+   bool target;                 /* can be drawn to */
+   uint8_t swizzle[4];          /* what a program sees */
+};
+const struct sug_format *sug_format(enum pipe_format format);
+bool sug_vertex_type(enum pipe_format format, unsigned *type, unsigned *components);
+
+/* --- Resources --- */
+
+/* A picture is kept in tiles of 8x8 points. One that is shared with others has lines of points in "lines" as well. */
+struct sug_resource {
+   struct pipe_resource base;
+   struct sug_bo *bo;           /* tiles, or the bytes of a buffer */
+   struct { uint32_t offset, stride, layer; } level[SUG_LEVELS];        /* stride in points, layer in bytes */
+   struct sug_bo *lines;
+   uint32_t lines_offset, lines_stride;
+   bool lines_old, tiles_old;   /* the other one is newer */
+};
+
+static inline struct sug_resource *sug_resource(struct pipe_resource *p) { return (struct sug_resource *)p; }
+struct sug_context;
+void sug_resource_context_init(struct sug_context *ctx);
+/* Brings the tiles of a shared picture up to date before the chip reads or changes them */
+void sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res);
+void sug_resource_drawn(struct sug_resource *res);
+
+/* --- Programs --- */
+
+/* A finished program. Numbers of constants and operand entries start at 0, sug_link() moves them. */
+struct sug_program {
+   uint32_t (*code)[2];
+   unsigned length;
+   uint32_t table[SUG_TABLE];
+   unsigned entries;
+   unsigned uniforms, constants;        /* the first ones are the program's, the others are "fixed" */
+   float (*fixed)[4];
+   int view;                    /* the constant that turns the picture upside down, or -1 */
+   unsigned inputs, outputs, kept;
+   uint32_t units;
+   bool places, kills, depth;
+   uint8_t slot[SUG_IO];        /* vertex program: which varying each output is; pixel program: each input */
+   char *error;
+};
+
+struct sug_vs_key {
+   uint8_t slots;               /* the outputs the pixel program wants, in its order */
+   uint8_t slot[SUG_IO];
+};
+struct sug_fs_key {
+   uint8_t swizzle[SUG_UNITS][4];
+   bool swap;                   /* the target has blue first */
+};
+
+const struct nir_shader_compiler_options *sug_compiler_options(void);
+void sug_nir_prepare(struct nir_shader *nir);
+struct sug_program *sug_compile_vs(void *mem, const struct nir_shader *nir, const struct sug_vs_key *key);
+struct sug_program *sug_compile_fs(void *mem, const struct nir_shader *nir, const struct sug_fs_key *key);
+
+struct sug_shader {
+   struct nir_shader *nir;
+   bool pixel;
+   struct list_head variants;
+};
+
+struct sug_variant {
+   struct list_head link;
+   union { struct sug_vs_key vs; struct sug_fs_key fs; } key;
+   struct sug_program *program;
+};
+
+/* A vertex and a pixel program together, as lists for the chip */
+struct sug_linked {
+   struct sug_program *vs, *fs;
+   struct sug_bo *bo;
+   uint32_t entries;            /* of the list in bo */
+   uint32_t vs_entry, fs_entry, fs_constants;
+};
+
+/* --- Context --- */
+
+struct sug_vertex_elements {
+   unsigned count;
+   struct pipe_vertex_element e[SUG_IO];
+};
+
+/* Jobs are collected and go to the kernel together */
+struct sug_batch {
+   struct util_dynarray list;   /* uint32_t pairs */
+   struct set *bos;
+   struct pipe_framebuffer_state fb;
+   const struct sug_linked *linked;     /* the programs that are loaded at this point of the list */
+   unsigned draws;
+};
+
+enum {
+   SUG_DIRTY_FB = 1 << 0, SUG_DIRTY_VIEW = 1 << 1, SUG_DIRTY_RAST = 1 << 2, SUG_DIRTY_BLEND = 1 << 3, SUG_DIRTY_DSA = 1 << 4,
+   SUG_DIRTY_TEX = 1 << 5, SUG_DIRTY_VS_CONST = 1 << 6, SUG_DIRTY_FS_CONST = 1 << 7, SUG_DIRTY_PROGRAM = 1 << 8, SUG_DIRTY_ALL = ~0u,
+};
+
+struct sug_context {
+   struct pipe_context base;
+   struct sug_screen *screen;
+   struct blitter_context *blitter;
+   struct primconvert_context *primconvert;
+   struct slab_child_pool transfers;
+   uint32_t dirty;
+
+   struct pipe_framebuffer_state fb;
+   struct pipe_viewport_state viewport;
+   struct pipe_scissor_state scissor;
+   struct pipe_blend_color blend_color;
+   struct pipe_stencil_ref stencil_ref;
+   struct pipe_blend_state *blend;
+   struct pipe_rasterizer_state *rast;
+   struct pipe_depth_stencil_alpha_state *dsa;
+   struct sug_vertex_elements *elements;
+   struct pipe_vertex_buffer vb[SUG_IO];
+   uint32_t vb_mask;
+   struct { float *data; unsigned size, room; } constants[2];
+   struct pipe_sampler_state *samplers[SUG_UNITS];
+   struct pipe_sampler_view *views[SUG_UNITS];
+   unsigned num_samplers, num_views;
+   struct sug_shader *vs, *fs;
+   struct hash_table *linked;
+
+   struct sug_batch batch;
+   struct { struct sug_bo *bo; uint32_t at; } stream;   /* room for lists and constant vertex values */
+   int in_fence;                /* the next job waits for this sync file */
+   struct pipe_fence_handle *last;
+   unsigned skipped;
+};
+
+static inline struct sug_context *sug_context(struct pipe_context *p) { return (struct sug_context *)p; }
+struct pipe_context *sug_context_create(struct pipe_screen *screen, void *priv, unsigned flags);
+void sug_state_init(struct sug_context *ctx);
+void sug_draw_init(struct sug_context *ctx);
+void sug_program_init(struct sug_context *ctx);
+struct sug_linked *sug_link(struct sug_context *ctx);
+void sug_program_fini(struct sug_context *ctx);
+
+void sug_flush(struct sug_context *ctx);
+void sug_use(struct sug_context *ctx, struct sug_bo *bo);
+/* Runs a job after everything that was collected. bos: what it uses. */
+bool sug_submit(struct sug_context *ctx, struct drm_sugilite_submit *job, struct sug_bo **bos, unsigned count);
+/* Room for data the chip reads. Returns the place for the processor. */
+void *sug_stream(struct sug_context *ctx, uint32_t size, uint32_t align, uint32_t *address);
+void sug_save_state(struct sug_context *ctx);
+
+#endif

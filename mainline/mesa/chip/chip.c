@@ -122,10 +122,11 @@ struct run {
 
 static struct vec texture(struct chip *c, unsigned unit, const float *at, const float *size);
 
-static struct vec operand(struct run *q, uint32_t file, uint32_t number, uint32_t selector, uint32_t built, bool negative, int at, bool sync)
+/* care: the components that matter. The others may be anything. */
+static struct vec operand(struct run *q, uint32_t file, uint32_t number, uint32_t selector, uint32_t built, bool negative, int at, bool sync, uint32_t care)
 {
 	static const float known[4] = { 0, .5f, 1, NAN }; struct chip *c = q->c; struct vec s = { { NAN, NAN, NAN, NAN } }, o; bool used = false;
-	F(i, 4) used |= !(built & (i == 3 ? 2 : 1));
+	F(i, 4) if (care >> i & 1) used |= !(built & (i == 3 ? 2 : 1));
 	if (!used) {}
 	else if (file == 0) { if (number >= TEMPS) bad(c, "%x: r%u", at, number); else { s = q->r[number]; if (q->ready[number] > at) bad(c, "%x: r%u is not ready", at, number); } }
 	else if (file == 2) { if (number > 1) bad(c, "%x: a%u", at, number); else s = q->a[number]; }
@@ -171,7 +172,7 @@ static void go(struct run *q, int runs, uint32_t start)
 		}
 		if (op == 0x0e) { F(i, runs) F(k, 4) if (hi >> (4 + k) & 1) q[i].a[n & 1].x[k] = lo; continue; }
 		if (!c->table_written[lo & 127]) bad(c, "%x: operand entry %u was never set", here, lo & 127);
-		uint32_t fa = BITS(hi, 5, 7) << 1, na = lo >> 28, fb = BITS(lo, 20, 23), nb = BITS(lo, 12, 19), relative = BITS(lo, 24, 27), mask = BITS(t, 26, 29); bool sync = hi >> 29 & 1;
+		uint32_t fa = BITS(hi, 5, 7) << 1, na = lo >> 28, fb = BITS(lo, 20, 23), nb = BITS(lo, 12, 19), relative = BITS(lo, 24, 27), mask = BITS(t, 26, 29), care = op == 2 ? 15 : op == 4 || op == 5 || op == 7 || op == 8 ? 1 : mask; bool sync = hi >> 29 & 1;
 		bool two = op == 1 || op == 3 || op == 0xf || op == 0x1c || op == 0x1d || op == 0x1e;
 		if (fa == 8) na |= (hi & 15) << 4;
 		if (two && fa == 8 && (fb & 8)) bad(c, "%x: two constants", here);
@@ -179,7 +180,7 @@ static void go(struct run *q, int runs, uint32_t start)
 		if (op == 0x20) {
 			unsigned unit = BITS(lo, 18, 20); struct vec p[4]; float size[4] = { 0 };
 			if (!q->pixel || BITS(hi, 14, 16) != unit) { bad(c, "%x: texture unit %u and %u", here, unit, BITS(hi, 14, 16)); return; }
-			F(i, runs) p[i] = operand(q + i, fa, na, BITS(t, 13, 20), BITS(t, 21, 22), t >> 25 & 1, here, sync);
+			F(i, runs) p[i] = operand(q + i, fa, na, BITS(t, 13, 20), BITS(t, 21, 22), t >> 25 & 1, here, sync, 15);
 			F(k, 2) { size[k] = p[1].x[k] - p[0].x[k]; size[2 + k] = p[2].x[k] - p[0].x[k]; }
 			F(i, runs) { q[i].v[n] = texture(c, unit, p[i].x, size); q[i].loading |= 1u << n; }
 			continue;
@@ -187,8 +188,8 @@ static void go(struct run *q, int runs, uint32_t start)
 		F(i, runs) {
 			struct run *p = q + i; struct vec a, b = { { 0 } }, o; struct vec *to; unsigned na_ = na;
 			if (fa == 8 && (relative & 1)) na_ += p->a[relative >> 3].x[relative >> 1 & 3];
-			a = operand(p, fa, na_, BITS(t, 13, 20), BITS(t, 21, 22), t >> 25 & 1, here, sync);
-			if (two) b = operand(p, fb == 9 ? 8 : fb, fb == 9 ? nb + (int)p->a[1].x[0] : nb, BITS(t, 0, 7), BITS(t, 8, 9), t >> 12 & 1, here, sync);
+			a = operand(p, fa, na_, BITS(t, 13, 20), BITS(t, 21, 22), t >> 25 & 1, here, sync, care);
+			if (two) b = operand(p, fb == 9 ? 8 : fb, fb == 9 ? nb + (int)p->a[1].x[0] : nb, BITS(t, 0, 7), BITS(t, 8, 9), t >> 12 & 1, here, sync, care);
 			switch (op) {
 			case 0x01: F(k, 4) o.x[k] = a.x[k] + b.x[k]; break;
 			case 0x02: o.x[0] = a.x[0] + a.x[1] + a.x[2] + a.x[3]; F(k, 4) o.x[k] = o.x[0]; break;
@@ -240,7 +241,7 @@ static struct vec texel(struct chip *c, const uint8_t *p, uint32_t format, int x
 	case 3: v = p[2 * i] | p[2 * i + 1] << 8; return (struct vec){ { (v >> 11) / 31.f, (v >> 5 & 63) / 63.f, (v & 31) / 31.f, 1 } };
 	case 2: v = p[2 * i] | p[2 * i + 1] << 8; return (struct vec){ { (v >> 11) / 31.f, (v >> 6 & 31) / 31.f, (v >> 1 & 31) / 31.f, v & 1 } };
 	case 4: v = p[2 * i] | p[2 * i + 1] << 8; F(k, 4) o.x[k] = (v >> (12 - 4 * k) & 15) / 15.f; return o;
-	case 5: v = p[2 * i] | p[2 * i + 1] << 8; return (struct vec){ { (v >> 8) / 255.f, (v >> 8) / 255.f, (v >> 8) / 255.f, (v & 255) / 255.f } };
+	case 5: v = p[2 * i]; return (struct vec){ { v / 255.f, v / 255.f, v / 255.f, p[2 * i + 1] / 255.f } };
 	case 7: return (struct vec){ { p[i] / 255.f, p[i] / 255.f, p[i] / 255.f, 1 } };
 	default: return (struct vec){ { 0, 0, 0, p[i] / 255.f } };
 	}
@@ -391,7 +392,7 @@ static float number(const uint8_t *p, uint32_t type, int k)
 	case 0: return (int8_t)p[k]; case 8: return fmaxf(-1, (int8_t)p[k] / 127.f);
 	case 1: return p[k]; case 9: return p[k] / 255.f;
 	case 2: memcpy(&s, p + 2 * k, 2); return s; case 10: memcpy(&s, p + 2 * k, 2); return fmaxf(-1, s / 32767.f);
-	case 7: memcpy(&s, p + 2 * k, 2); return (uint16_t)s; case 11: memcpy(&s, p + 2 * k, 2); return (uint16_t)s / 65535.f;
+	case 7: memcpy(&s, p + 2 * k, 2); return (uint16_t)s; case 15: memcpy(&s, p + 2 * k, 2); return (uint16_t)s / 65535.f;
 	default: memcpy(&f, p + 4 * k, 4); return f;
 	}
 }
@@ -436,7 +437,7 @@ static void draw(struct chip *c)
 			if (r[0x20d] >> 16 && r[0x20d] >> 16 != 1u << (streams - 1)) bad(c, "register 20d is %08x", r[0x20d]);
 			F(e, many) {
 				uint32_t k = first + e, to = BITS(r[0x204 + k / 8], k % 8 * 4, k % 8 * 4 + 3), type = BITS(r[0x206 + k / 8], k % 8 * 4, k % 8 * 4 + 3), comps = BITS(r[0x208], 2 * k, 2 * k + 1) + 1, offset = BITS(r[0x209 + k / 4], k % 4 * 8, k % 4 * 8 + 7), size = ((type & 7) == 3 ? 4 : (type & 7) == 2 || (type & 7) == 7 ? 2 : 1) * comps; const uint8_t *p;
-				if (type > 3 && type != 7 && (type < 8 || type > 11)) bad(c, "vertex type %u", type);
+				if (type > 3 && type != 7 && type != 15 && (type < 8 || type > 10)) bad(c, "vertex type %u", type);
 				if (offset + size > stride) bad(c, "element %u at %u, %u bytes, in %u", k, offset, size, stride);
 				if (!(p = memory(c, r[0x216 + s] + (same ? 0 : n) * stride + offset, size, "a vertex"))) { free(v); return; }
 				F(j, 4) q.v[to].x[j] = j < (int)comps ? number(p, type, j) : j == 3;
@@ -493,3 +494,5 @@ int chip_draw(struct chip *c, uint32_t address, uint32_t entries)
 	if (c->reg[0x10] != 0x12345678 || !c->written[0x10] || !c->written[0x116] || !c->written[0x117] || !c->written[0x44]) bad(c, "the list has no end");
 	return c->errors;
 }
+
+uint32_t chip_register(const struct chip *c, unsigned number) { return number < REGS ? c->reg[number] : 0; }

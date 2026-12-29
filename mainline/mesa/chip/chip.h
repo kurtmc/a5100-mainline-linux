@@ -14,4 +14,7 @@ struct chip *chip_new(chip_memory memory, void *data);
 int chip_fill(struct chip *c, uint32_t start, uint32_t end, uint32_t value, uint32_t control);
 int chip_copy(struct chip *c, uint32_t from, uint32_t to, uint32_t size_to, uint32_t size_from, uint32_t config, uint32_t length, uint32_t gap_from, uint32_t gap_to);
 int chip_draw(struct chip *c, uint32_t address, uint32_t entries);
+/* What a register holds after the last job */
+uint32_t chip_register(const struct chip *c, unsigned number);
+
 #endif

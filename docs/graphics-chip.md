@@ -22,7 +22,7 @@ A list is made of entries of 8 bytes. The lowest 3 bits of the first word say wh
 | 6 | registers in a row, starting with the named one |
 | 7 | the first value for the named register, all others for the next one |
 
-For 6 and 7, bits 4 to 11 are the number of entries of two more values that follow. The draw itself is register 0x202, after everything else. The list ends with 0x116 (the address of a free place >> 4), 0x117 = 1, 0x044 = 0 and 0x010 = 0x12345678.
+For 6 and 7, bits 4 to 11 are the number of entries of two more values that follow. The draw itself is register 0x202, after everything else. More draws can follow in the same list, with only the changed registers before each (recorded). The list ends with 0x116 (the address of a free place >> 4), 0x117 = 1, 0x044 = 0 and 0x010 = 0x12345678.
 
 ## Registers
 
@@ -50,7 +50,7 @@ For 6 and 7, bits 4 to 11 are the number of entries of two more values that foll
 | 0x202 | number of vertices; bit 28: numbers of 16 bits. Starts the draw |
 | 0x203 | address of the vertex numbers, 0 without |
 | 0x204, 0x205 | for each vertex element, 4 bits: the register it goes to |
-| 0x206, 0x207 | for each element, 4 bits: 0 byte, 1 unsigned byte, 2 short, 3 floating point, 7 unsigned short; add 8 to scale integers to 1 |
+| 0x206, 0x207 | for each element, 4 bits: 0 byte, 1 unsigned byte, 2 short, 3 floating point, 7 unsigned short; add 8 to scale integers to 1 (15 is a guess) |
 | 0x208 | for each element, 2 bits: components - 1 |
 | 0x209-0x20c | for each element, 8 bits: its place in the stream's vertex |
 | 0x20d | streams - 1. Bit 15 + streams when the last stream holds one value for all vertices |
@@ -73,7 +73,7 @@ For 6 and 7, bits 4 to 11 are the number of entries of two more values that foll
 | 0x580 | texture units in use, a bit for each |
 | 0x583 | the same bits, and again << 16 |
 
-For texture unit u, from 0x581 + 11u: +3 0x11 (only for unit 0), +5 and +6 the size, width << 16 | height, +7 (smaller pictures) << 16, +8 the address >> 3, +14 the format (0x19 RGBA8, 3 RGB565, 2 RGB5A1, 4 RGBA4, 5 brightness and alpha, 7 brightness, 8 alpha). 0x5dd + u: bit 0 on, bit 1 and 2 smooth when larger and smaller, bit 24 smooth between sizes, bits 8-11 and 12-15 outside the picture for t and s (0 last point, 2 repeat, 3 mirror). The smallest size of a texture has 8 points.
+For texture unit u, from 0x581 + 11u: +3 0x11 (only for unit 0), +5 and +6 the size, width << 16 | height, +7 (smaller pictures) << 16, +8 the address >> 3, +14 the format (0x19 RGBA8, 3 RGB565, 2 RGB5A1, 4 RGBA4, 5 brightness and alpha, a byte each in this order, 7 brightness, 8 alpha). 0x5dd + u: bit 0 on, bit 1 and 2 smooth when larger and smaller, bit 24 smooth between sizes, bits 8-11 and 12-15 outside the picture for t and s (0 last point, 2 repeat, 3 mirror). The smallest size of a texture has 8 points.
 
 Register space (read, fits the recorded values). With `in`, `out` and `v` for the vertex program and `p` kept registers for the pixel program, n = 256 / (in + out + v + 4p) groups run at a time. 0x408 = n << 16, 0x409 = n << 16 | n in, 0x40a = 0, 0x40b = 0, 0x40c = 0, 0x40d = n << 16 | n (in + out), 0x40e = 0, 0x40f = 0, 0x410 = 4n << 16 | n (in + out + v).
 

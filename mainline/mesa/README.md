@@ -1,0 +1,17 @@
+# OpenGL ES 2.0 for SUGILITE with Mesa
+
+A Gallium driver for the graphics chip of Sony's CXD90014 cameras. `docs/graphics-chip.md` describes the chip, `mainline/drivers/sugilite` is the kernel's side.
+
+- `sugilite/`: the driver. `sug_compile.c` makes programs for the chip from NIR, `sug_draw.c` writes the lists, `sug_resource.c` goes between lines and tiles.
+- `winsys/`, `mesa.patch`: how it is tied into Mesa 26.3.3. `apply.sh MESA` does it all.
+- `chip/`: the chip as a program. It runs whole lists and complains about everything that was never seen.
+- `shim/`: a pretended kernel driver with that program behind it, so that the driver runs on a PC (Mesa's drm-shim).
+
+On a PC: `apply.sh`, then build Mesa with `-Dgallium-drivers=sugilite,softpipe -Dtools=drm-shim -Dplatforms= -Dgles2=enabled` into `build/mesa/x86`, and compile `tools/gpu/es2test.c` to `build/gpu/es2test`.
+
+- `tools/gpu/es2test.py` draws small scenes with the driver on the pretended chip and with Mesa's softpipe, and compares them.
+- `tools/gpu/replay.py` records the same scenes and runs their jobs on the real chip of a camera.
+
+`SUG_DEBUG=code,nir,draws,sync` prints more.
+
+Missing: points and lines, cube maps, derivatives, `gl_FrontFacing`, stencil per side, blend minimum and maximum, depth range and offset.

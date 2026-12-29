@@ -1,0 +1,110 @@
+--- a/meson.build
++++ b/meson.build
+@@ -230,6 +230,7 @@
+ with_gallium_svga = gallium_drivers.contains('svga')
+ with_gallium_virgl = gallium_drivers.contains('virgl')
+ with_gallium_lima = gallium_drivers.contains('lima')
++with_gallium_sugilite = gallium_drivers.contains('sugilite')
+ with_gallium_zink = gallium_drivers.contains('zink')
+ with_gallium_d3d12 = gallium_drivers.contains('d3d12')
+ with_gallium_asahi = gallium_drivers.contains('asahi')
+@@ -262,6 +263,7 @@
+   with_gallium_freedreno,
+   with_gallium_lima,
+   with_gallium_panfrost,
++  with_gallium_sugilite,
+   with_gallium_v3d,
+   with_gallium_vc4,
+ ].contains(true)
+--- a/meson.options
++++ b/meson.options
+@@ -87,7 +87,7 @@
+     'all', 'auto',
+     'asahi', 'crocus', 'd3d12', 'ethosu', 'etnaviv', 'freedreno', 'i915', 'iris',
+     'lima', 'llvmpipe', 'nouveau', 'panfrost', 'r300', 'r600', 'radeonsi',
+-    'rocket', 'softpipe', 'svga', 'tegra', 'v3d', 'vc4', 'virgl', 'zink',
++    'rocket', 'softpipe', 'sugilite', 'svga', 'tegra', 'v3d', 'vc4', 'virgl', 'zink',
+   ],
+   description : 'List of gallium drivers to build. If this is set to auto ' +
+                 'all drivers applicable to the target OS/architecture ' +
+--- a/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
++++ b/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
+@@ -88,6 +88,7 @@
+    &ethosu_driver_descriptor,
+    &tegra_driver_descriptor,
+    &lima_driver_descriptor,
++   &sugilite_driver_descriptor,
+    &zink_driver_descriptor,
+    &kmsro_driver_descriptor,
+ };
+@@ -378,6 +379,9 @@
+ #if defined GALLIUM_LIMA
+       "lima",
+ #endif
++#if defined GALLIUM_SUGILITE
++      "sugilite",
++#endif
+ #if defined GALLIUM_PANFROST
+       "panfrost",
+       "panthor",
+--- a/src/gallium/auxiliary/target-helpers/drm_helper.h
++++ b/src/gallium/auxiliary/target-helpers/drm_helper.h
+@@ -417,6 +417,22 @@
+ DRM_DRIVER_DESCRIPTOR_STUB(lima)
+ #endif
+ 
++#ifdef GALLIUM_SUGILITE
++#include "sugilite/drm/sugilite_drm_public.h"
++
++static struct pipe_screen *
++pipe_sugilite_create_screen(int fd, const struct pipe_screen_config *config)
++{
++   struct pipe_screen *screen = sugilite_drm_screen_create(fd, config);
++   return screen ? debug_screen_wrap(screen) : NULL;
++}
++
++DRM_DRIVER_DESCRIPTOR(sugilite, NULL, 0)
++
++#else
++DRM_DRIVER_DESCRIPTOR_STUB(sugilite)
++#endif
++
+ #ifdef GALLIUM_ZINK
+ #include "zink/zink_public.h"
+ 
+--- a/src/gallium/auxiliary/target-helpers/drm_helper_public.h
++++ b/src/gallium/auxiliary/target-helpers/drm_helper_public.h
+@@ -26,6 +26,7 @@
+ extern const struct drm_driver_descriptor ethosu_driver_descriptor;
+ extern const struct drm_driver_descriptor tegra_driver_descriptor;
+ extern const struct drm_driver_descriptor lima_driver_descriptor;
++extern const struct drm_driver_descriptor sugilite_driver_descriptor;
+ extern const struct drm_driver_descriptor zink_driver_descriptor;
+ extern const struct drm_driver_descriptor kmsro_driver_descriptor;
+ 
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -184,6 +184,12 @@
+ else
+   driver_lima = declare_dependency()
+ endif
++if with_gallium_sugilite
++  subdir('winsys/sugilite/drm')
++  subdir('drivers/sugilite')
++else
++  driver_sugilite = declare_dependency()
++endif
+ if with_gallium_rocket
+   subdir('winsys/rocket/drm')
+   subdir('drivers/rocket')
+--- a/src/gallium/targets/dri/meson.build
++++ b/src/gallium/targets/dri/meson.build
+@@ -60,7 +60,7 @@
+     driver_swrast, driver_r300, driver_r600, driver_radeonsi, driver_nouveau,
+     driver_kmsro, driver_v3d, driver_vc4, driver_freedreno, driver_etnaviv,
+     driver_tegra, driver_i915, driver_svga, driver_virgl,
+-    driver_panfrost, driver_iris, driver_lima, driver_zink, driver_d3d12,
++    driver_panfrost, driver_iris, driver_lima, driver_sugilite, driver_zink, driver_d3d12,
+     driver_asahi, driver_crocus, driver_rocket, driver_ethosu
+   ],
+   install : true,
