@@ -22,6 +22,8 @@ TAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', '
 
 def ports():
     """The camera's serial ports in the order of their USB interfaces. The first one is the console."""
+    if os.path.exists(os.path.join(os.path.dirname(TAKE), 'NO_CAMERA')):
+        sys.exit('this copy of the project must not talk to the camera')
     device = lambda p: '/sys/class/tty/%s/device/' % os.path.basename(p)
     ours = [p for p in glob.glob('/dev/ttyACM*') if 'PRODUCT=525/a4a7' in open(device(p) + 'uevent').read()]
     return sorted(ours, key=lambda p: int(open(device(p) + 'bInterfaceNumber').read(), 16))
