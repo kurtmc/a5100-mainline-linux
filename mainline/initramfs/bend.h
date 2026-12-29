@@ -2,7 +2,7 @@
 /*
  * How much the kit lens bends lines, compared with 16 mm. Everything that takes the bend out was recorded there: 11x11 values for the shift across in the front end (live view, 0xf3884010, chain.h) and in the unit that develops
  * a photo (0xf3894010), and as many for the shift down in live view's correction list (0xf3887010, correct.h). The photo's shift down is ours (unbend.h).
- * With the wish "bend_follows" the values of these tables shrink with the bend when the lens zooms. Sony's software surely changes them then, but nobody has recorded with which values, so that is off until it was tried on the camera.
+ * With the wish "bend_follows" the values of these tables shrink with the bend when the lens zooms. Sony's software probably changes them then, but nobody has recorded that, so this is off until it was tried on the camera.
  */
 #include "divide.h"
 
