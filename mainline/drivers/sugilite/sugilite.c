@@ -13,6 +13,7 @@
 #include <drm/drm_print.h>
 #include <drm/gpu_scheduler.h>
 #include <linux/delay.h>
+#include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <linux/file.h>
 #include <linux/interrupt.h>
@@ -429,7 +430,77 @@ static void bo_close(struct drm_gem_object *obj, struct drm_file *file)
 	dma_fence_put(last);
 }
 
+static void bo_sync(struct drm_gem_dma_object *bo, u32 to, size_t offset, size_t size)
+{
+	struct device *dev = bo->base.dev->dev;
+
+	if (!bo->map_noncoherent || !size)
+		return;	/* uncached: nothing to do */
+	if (to == SUGILITE_SYNC_FOR_CHIP)
+		dma_sync_single_range_for_device(dev, bo->dma_addr, offset, size, DMA_TO_DEVICE);
+	else
+		dma_sync_single_range_for_cpu(dev, bo->dma_addr, offset, size, DMA_FROM_DEVICE);
+}
+
+/* Shared buffers are the usual ones of DRM, and DMA_BUF_IOCTL_SYNC works on them. Programs without this device need it. */
+static int share_begin(struct dma_buf *buf, enum dma_data_direction dir)
+{
+	struct drm_gem_object *obj = buf->priv;
+
+	if (dir != DMA_TO_DEVICE)
+		bo_sync(to_drm_gem_dma_obj(obj), SUGILITE_SYNC_FOR_CPU, 0, obj->size);
+	return 0;
+}
+
+static int share_end(struct dma_buf *buf, enum dma_data_direction dir)
+{
+	struct drm_gem_object *obj = buf->priv;
+
+	if (dir != DMA_FROM_DEVICE)
+		bo_sync(to_drm_gem_dma_obj(obj), SUGILITE_SYNC_FOR_CHIP, 0, obj->size);
+	return 0;
+}
+
+static const struct dma_buf_ops share_ops = {
+	.attach = drm_gem_map_attach,
+	.detach = drm_gem_map_detach,
+	.map_dma_buf = drm_gem_map_dma_buf,
+	.unmap_dma_buf = drm_gem_unmap_dma_buf,
+	.release = drm_gem_dmabuf_release,
+	.mmap = drm_gem_dmabuf_mmap,
+	.vmap = drm_gem_dmabuf_vmap,
+	.vunmap = drm_gem_dmabuf_vunmap,
+	.begin_cpu_access = share_begin,
+	.end_cpu_access = share_end,
+};
+
+static struct dma_buf *bo_export(struct drm_gem_object *obj, int flags)
+{
+	struct dma_buf_export_info info = {
+		.exp_name = KBUILD_MODNAME,
+		.owner = THIS_MODULE,
+		.ops = &share_ops,
+		.size = obj->size,
+		.flags = flags,
+		.priv = obj,
+		.resv = obj->resv,
+	};
+
+	return drm_gem_dmabuf_export(obj->dev, &info);
+}
+
+static struct drm_gem_object *bo_import(struct drm_device *drm, struct dma_buf *buf)
+{
+	struct drm_gem_object *obj = buf->priv;
+
+	if (buf->ops != &share_ops || obj->dev != drm)
+		return drm_gem_prime_import(drm, buf);
+	drm_gem_object_get(obj);
+	return obj;
+}
+
 static const struct drm_gem_object_funcs bo_funcs = {
+	.export = bo_export,
 	.free = drm_gem_dma_object_free,
 	.close = bo_close,
 	.print_info = drm_gem_dma_object_print_info,
@@ -517,20 +588,14 @@ static int gem_sync_ioctl(struct drm_device *drm, void *data, struct drm_file *f
 {
 	struct drm_sugilite_gem_sync *a = data;
 	struct drm_gem_object *obj = drm_gem_object_lookup(file, a->handle);
-	struct drm_gem_dma_object *bo;
 	int ret = 0;
 
 	if (!obj)
 		return -ENOENT;
-	bo = to_drm_gem_dma_obj(obj);
 	if (a->to > SUGILITE_SYNC_FOR_CHIP || a->offset > obj->size || a->size > obj->size - a->offset)
 		ret = -EINVAL;
-	else if (!bo->map_noncoherent || !a->size)
-		;	/* nothing to do */
-	else if (a->to == SUGILITE_SYNC_FOR_CHIP)
-		dma_sync_single_range_for_device(drm->dev, bo->dma_addr, a->offset, a->size, DMA_TO_DEVICE);
 	else
-		dma_sync_single_range_for_cpu(drm->dev, bo->dma_addr, a->offset, a->size, DMA_FROM_DEVICE);
+		bo_sync(to_drm_gem_dma_obj(obj), a->to, a->offset, a->size);
 	drm_gem_object_put(obj);
 	return ret;
 }
@@ -580,6 +645,7 @@ static const struct drm_driver driver = {
 	.open = file_open,
 	.postclose = file_close,
 	.gem_create_object = bo_object,
+	.gem_prime_import = bo_import,
 	.gem_prime_import_sg_table = drm_gem_dma_prime_import_sg_table,
 	.ioctls = ioctls,
 	.num_ioctls = ARRAY_SIZE(ioctls),

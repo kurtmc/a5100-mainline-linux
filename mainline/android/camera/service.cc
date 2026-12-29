@@ -333,14 +333,21 @@ static void to_yuv(const uint8_t* from, int from_width, const Cut& c, uint8_t* t
 struct Mapped {
     uint8_t* at = nullptr;
     int size = 0, width = 0, height = 0, stride = 0, format = 0;
+    buffer sync{};  // only for picture_sync()
     explicit Mapped(const NativeHandle& h) {
         const int* n = h.ints.data();
         if (h.fds.size() != 1 || int(h.ints.size()) != INTS || n[0] != PICTURE_MAGIC) return;
         size = n[1], width = n[2], height = n[3], stride = n[4], format = n[5];
         void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, h.fds[0].get(), 0);
         if (p != MAP_FAILED) at = static_cast<uint8_t*>(p);
+        sync.chip = n[6];
+        sync.fd = sync.chip ? fcntl(h.fds[0].get(), F_DUPFD_CLOEXEC, 0) : -1;
     }
-    ~Mapped() { if (at) munmap(at, size); }
+    void written() const { picture_sync(&sync, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE); }
+    ~Mapped() {
+        if (at) munmap(at, size);
+        if (sync.fd >= 0) close(sync.fd);
+    }
 };
 
 class Session : public BnCameraDeviceSession {
@@ -439,6 +446,7 @@ class Session : public BnCameraDeviceSession {
                 Cut c(hardware.about(), o.to->width, o.to->height);
                 if (o.to->format == HAL_PIXEL_FORMAT_YCbCr_420_888) to_yuv(picture, hardware.about().width, c, o.to->at, o.to->stride, o.to->height);
                 else to_rgba(picture, hardware.about().width, c, o.to->at, o.to->stride);
+                o.to->written();
             } else {
                 error(w.number, o.stream, ErrorCode::ERROR_BUFFER);
             }

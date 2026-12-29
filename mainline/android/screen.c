@@ -39,6 +39,7 @@ struct layer {
 	const struct buffer *buffer;
 	struct region visible, damage;		/* on the screen; in the buffer */
 	int damaged;				/* the whole buffer */
+	int fresh;				/* the graphics chip may have written it since the processor read it */
 };
 
 static struct {
@@ -51,6 +52,7 @@ static struct {
 	struct layer layers[LAYERS], *order[LAYERS];
 	int count, all, off;		/* all: draw the whole screen */
 	const struct buffer *target;
+	int target_fresh;
 	struct region dirty;
 	HWC2_PFN_VSYNC vsync;
 	hwc2_callback_data_t vsync_data;
@@ -207,6 +209,15 @@ static void show(void)
 	struct drm_clip_rect clips[RECTS];
 	struct drm_mode_fb_dirty_cmd dirty = { .fb_id = s.picture, .num_clips = s.dirty.n, .clips_ptr = (uintptr_t)clips };
 
+	for (int i = 0; i < s.count && s.dirty.n; i++) {
+		struct layer *l = s.order[i];
+		int client = l->type == HWC2_COMPOSITION_CLIENT, *fresh = client ? &s.target_fresh : &l->fresh;
+		const struct buffer *b = client ? s.target : l->buffer;
+
+		if (l->type == HWC2_COMPOSITION_SOLID_COLOR || !*fresh || !usable(b)) continue;
+		picture_sync(b, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+		*fresh = 0;
+	}
 	for (int i = 0; i < s.dirty.n; i++) {
 		struct rect r = s.dirty.r[i];
 
@@ -243,6 +254,7 @@ SETTER(layer_buffer, buffer_handle_t buffer, int32_t fence)
 	take(fence);
 	LAYER;
 	l->buffer = (const struct buffer *)buffer;
+	l->fresh = 1;
 	return 0;
 }
 SETTER(layer_damage, hwc_region_t damage) { LAYER; l->damaged = !damage.numRects; l->damage = region_of(damage); return 0; }
@@ -347,6 +359,7 @@ static int32_t client_target(dev *device, display which, buffer_handle_t target,
 	take(fence);
 	LOCKED;
 	s.target = (const struct buffer *)target;
+	s.target_fresh = 1;
 	return 0;
 }
 

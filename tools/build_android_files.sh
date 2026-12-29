@@ -2,7 +2,7 @@
 # Build our own programs for Android into build/android/vendor-files and build/android/system-files, in the folders they have in the images. A file that did not change keeps its date. Needs tools/fetch_android_interfaces.sh, and libbinder_ndk.so of the system image in vendor/android/tree2.
 set -euo pipefail
 p=$(cd "$(dirname "$0")/.." && pwd); m=$p/mainline/android; a=$p/vendor/android/src/aosp; o=$p/build/android; n=$(ls -d ~/Android/Sdk/ndk/28.* | sort -V | tail -1)/toolchains/llvm/prebuilt/linux-x86_64/bin
-f="--target=armv7a-linux-androideabi33 -mcpu=cortex-a5 -mfpu=vfpv4-d16 -mfloat-abi=softfp -mllvm -post-RA-scheduler=0 -O2 -Wall -Wno-unused-parameter -fPIC -fvisibility=hidden -I$a/libhardware/include -I$a/core/libcutils/include -I$a/core/libutils/include -I$a/core/libsystem/include -I$a/native/libs/nativebase/include -I$a/native/libs/arect/include"
+f="--target=armv7a-linux-androideabi33 -mcpu=cortex-a5 -mfpu=vfpv4-d16 -mfloat-abi=softfp -mllvm -post-RA-scheduler=0 -O2 -Wall -Wno-unused-parameter -fPIC -fvisibility=hidden -I$n/../sysroot/usr/include/drm -I$a/libhardware/include -I$a/core/libcutils/include -I$a/core/libutils/include -I$a/core/libsystem/include -I$a/native/libs/nativebase/include -I$a/native/libs/arect/include"
 put() { mkdir -p "$(dirname "$2")"; cmp -s "$1" "$2" || cp "$1" "$2"; }
 mkdir -p "$o"/{new,vendor-files/lib/hw,system-files,host-files/usr/share/camera}
 for x in gralloc.default:gralloc hwcomposer.waydroid:screen; do  # in the place of Waydroid's
