@@ -32,7 +32,7 @@ NAMES = {0x01: 'add', 0x02: 'sum', 0x03: 'mul', 0x04: 'rcp', 0x05: 'rsq', 0x07: 
 FLOW = {1: 'call', 2: 'ret', 3: 'jump', 4: 'end', 5: 'ret5', 6: 'set6', 13: 'endif'}
 FILES = {0: 'r', 2: 'a', 4: 'v', 8: 'c', 9: 'c[a1.x]+'}
 RESULTS = {0: 'r', 4: 'a', 8: 'v'}
-COMPARE = {0: '.0', 1: 'lt', 3: 'ge', 4: 'eq'}
+COMPARE = {0: 'lt', 1: 'le', 2: 'gt', 3: 'ge', 4: 'eq', 5: 'ne'}
 BUILT_IN = (0.0, 0.5, 1.0, None)
 
 
@@ -75,7 +75,7 @@ def text(lo, hi, table):
 
 class Run:
     """Runs a program with what is known. Registers are lists of four numbers. The meanings that a test has to decide between are attributes."""
-    compare = {1: lambda p, q: p < q, 3: lambda p, q: p >= q, 4: lambda p, q: p == q}
+    compare = {0: lambda p, q: p < q, 1: lambda p, q: p <= q, 2: lambda p, q: p > q, 3: lambda p, q: p >= q, 4: lambda p, q: p == q, 5: lambda p, q: p != q}
     select = staticmethod(lambda flag, p, q: p if flag else q)
     enter = staticmethod(lambda wanted: not wanted)     # an "if" jumps over its block when its condition holds
 

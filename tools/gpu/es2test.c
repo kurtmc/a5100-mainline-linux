@@ -133,6 +133,13 @@ static void two_textures(void)
 	GLuint p; texture(16, 8, GL_RGBA, GL_UNSIGNED_BYTE, 4, GL_LINEAR, GL_REPEAT); glActiveTexture(GL_TEXTURE1); texture(8, 8, GL_ALPHA, GL_UNSIGNED_BYTE, 1, GL_NEAREST, GL_REPEAT); glActiveTexture(GL_TEXTURE0);
 	p = program(PLAIN, "varying vec4 v; uniform sampler2D s, q; void main() { gl_FragColor = texture2D(s, v.xy) * texture2D(q, v.yx).a; }"); glUniform1i(glGetUniformLocation(p, "s"), 0); glUniform1i(glGetUniformLocation(p, "q"), 1); quad();
 }
+/* A question of one's own: OWN='c = texture2D(q, v.yx);' es2test FOLDER own. v is the place, s and q are the two textures, u is .25 .5 .75 1. */
+static void own(void)
+{
+	char fs[4000]; const char *text = getenv("OWN"); GLuint p; texture(16, 8, GL_RGBA, GL_UNSIGNED_BYTE, 4, GL_LINEAR, GL_REPEAT); glActiveTexture(GL_TEXTURE1); texture(8, 8, GL_ALPHA, GL_UNSIGNED_BYTE, 1, GL_NEAREST, GL_REPEAT); glActiveTexture(GL_TEXTURE0);
+	snprintf(fs, sizeof fs, "varying vec4 v; uniform vec4 u; uniform sampler2D s, q; void main() { vec4 c = vec4(0., 0., 0., 1.); %s gl_FragColor = c; }", text ? text : "c.rg = v.xy;");
+	p = program(PLAIN, fs); glUniform4f(glGetUniformLocation(p, "u"), .25f, .5f, .75f, 1); glUniform1i(glGetUniformLocation(p, "s"), 0); glUniform1i(glGetUniformLocation(p, "q"), 1); quad();
+}
 static void place_from_texture(void) { texture(16, 8, GL_RGBA, GL_UNSIGNED_BYTE, 4, GL_LINEAR, GL_REPEAT); program(PLAIN, "varying vec4 v; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, texture2D(s, v.xy).xy * .5 + v.xy); }"); quad(); }
 static void projected(void) { texture(16, 8, GL_RGBA, GL_UNSIGNED_BYTE, 4, GL_LINEAR, GL_REPEAT); program(PLAIN, "varying vec4 v; uniform sampler2D s; void main() { gl_FragColor = texture2DProj(s, vec3(v.xy, 1. + v.x)); }"); quad(); }
 static void to_texture(void)
@@ -180,7 +187,7 @@ static const struct { const char *name; void (*draw)(void); } scenes[] = {
 	SCENE(clear), SCENE(clear_part), SCENE(clear_mask), SCENE(triangle), SCENE(view), SCENE(view_outside), SCENE(scissor), SCENE(cull), SCENE(cull_front), SCENE(same_value), SCENE(perspective), SCENE(clipped), SCENE(vertex_types), SCENE(odd_types), SCENE(far_apart),
 	SCENE(indexed), SCENE(indexed_8), SCENE(indexed_32), SCENE(indexed_buffer), SCENE(fan), SCENE(blend), SCENE(blend_other), SCENE(masked), SCENE(depths), SCENE(stencils), SCENE(nearest), SCENE(smooth), SCENE(mirror), SCENE(odd_size), SCENE(format_rgb), SCENE(format_565), SCENE(format_4444),
 	SCENE(format_5551), SCENE(format_a), SCENE(format_l), SCENE(format_la), SCENE(smaller), SCENE(part_of_texture), SCENE(two_textures), SCENE(place_from_texture), SCENE(projected), SCENE(to_texture), SCENE(copied), SCENE(arithmetic), SCENE(divided), SCENE(powers), SCENE(stepped), SCENE(waves),
-	SCENE(signs), SCENE(chosen), SCENE(compared), SCENE(repeated), SCENE(lengths), SCENE(mixes), SCENE(thrown_away), SCENE(on_screen), SCENE(many_values), SCENE(array), SCENE(matrix), SCENE(many_varyings), SCENE(swapped), SCENE(many_draws),
+	SCENE(signs), SCENE(chosen), SCENE(compared), SCENE(repeated), SCENE(lengths), SCENE(mixes), SCENE(thrown_away), SCENE(on_screen), SCENE(many_values), SCENE(array), SCENE(matrix), SCENE(many_varyings), SCENE(swapped), SCENE(many_draws), SCENE(own),
 };
 
 int main(int argc, char **argv)

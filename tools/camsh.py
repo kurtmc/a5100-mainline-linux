@@ -5,6 +5,7 @@ send is the fast way for large files. It needs a kernel with a second serial por
 """
 import array
 import base64
+import fcntl
 import glob
 import hashlib
 import itertools
@@ -51,6 +52,9 @@ class Camera:
         if port is None:
             port = (ports() or sys.exit('the camera is not running the mainline kernel'))[0]
         self.fd, self.buffer, self.count = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), b'', 0
+        try: fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('waiting for another program that talks to the camera', file=sys.stderr, flush=True); fcntl.flock(self.fd, fcntl.LOCK_EX)
         tty.setraw(self.fd, termios.TCSANOW)
         for _ in range(10):  # drop old output, then wait for our own answer
             termios.tcflush(self.fd, termios.TCIFLUSH)

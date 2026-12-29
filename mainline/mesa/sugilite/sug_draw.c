@@ -217,13 +217,17 @@ static void
 write_textures(struct sug_context *ctx, struct util_dynarray *l, uint32_t units)
 {
    static const uint8_t wrap[8] = { [PIPE_TEX_WRAP_REPEAT] = 2, [PIPE_TEX_WRAP_CLAMP_TO_EDGE] = 0, [PIPE_TEX_WRAP_CLAMP] = 0, [PIPE_TEX_WRAP_CLAMP_TO_BORDER] = 0, [PIPE_TEX_WRAP_MIRROR_REPEAT] = 3, [PIPE_TEX_WRAP_MIRROR_CLAMP] = 3, [PIPE_TEX_WRAP_MIRROR_CLAMP_TO_EDGE] = 3, [PIPE_TEX_WRAP_MIRROR_CLAMP_TO_BORDER] = 3 };
+   uint32_t used = 0;
 
    if (!units) {
       sug_reg(l, 0x580, 0);
       return;
    }
-   sug_reg(l, 0x580, units | 8);
+   u_foreach_bit(u, units) used |= u << 4 * u;
+   sug_reg(l, 0x580, 9);
    sug_reg(l, 0x584, 0x11);
+   sug_reg(l, 0x581, used);     /* the settings that each unit uses */
+   sug_reg(l, 0x582, used);
    sug_reg(l, 0x583, units | units << 16);
    u_foreach_bit(u, units) {
       const struct pipe_sampler_view *v = ctx->views[u];
@@ -236,10 +240,6 @@ write_textures(struct sug_context *ctx, struct util_dynarray *l, uint32_t units)
          while (first + levels <= last && w >> levels >= 8 && h >> levels >= 8) levels++;
       sug_use(ctx, r->bo);
       sug_reg(l, 0x5dd + u, 1 | (s->mag_img_filter == PIPE_TEX_FILTER_LINEAR) << 1 | (s->min_img_filter == PIPE_TEX_FILTER_LINEAR) << 2 | wrap[s->wrap_t] << 8 | wrap[s->wrap_s] << 12 | (s->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR) << 24);
-      if (!u) {
-         sug_reg(l, at, 0);
-         sug_reg(l, at + 1, 0);
-      }
       sug_reg(l, at + 4, 0);
       sug_reg(l, at + 5, r->level[first].stride << 16 | align(h, 8));
       sug_reg(l, at + 6, w << 16 | h);
@@ -248,7 +248,7 @@ write_textures(struct sug_context *ctx, struct util_dynarray *l, uint32_t units)
       sug_reg(l, at + 14, sug_format(v->format)->texture);
    }
    for (unsigned u = 0; u < SUG_UNITS; u++) if (!(units >> u & 1)) sug_reg(l, 0x58f + 11 * u, 0);
-   sug_reg(l, 0x580, units);
+   sug_reg(l, 0x580, 1);
 }
 
 static void
@@ -264,6 +264,10 @@ write_constants(struct sug_context *ctx, struct util_dynarray *l, int s, const s
    if (p->view >= 0) {
       const float view[4] = { ctx->viewport.scale[0] < 0 ? -1 : 1, ctx->viewport.scale[1] < 0 ? -1 : 1, 1, 1 };
       sug_constant(l, first + p->view, view);
+   }
+   if (p->window >= 0) {
+      const float window[4] = { ctx->viewport.scale[0], ctx->viewport.scale[1], ctx->viewport.translate[0], ctx->viewport.translate[1] };
+      sug_constant(l, first + p->window, window);
    }
 }
 
@@ -506,7 +510,7 @@ draw_one(struct sug_context *ctx, const struct pipe_draw_info *info, const struc
    sug_reg(l, 0x203, numbers);
    sug_reg(l, 0x401, info->mode == MESA_PRIM_TRIANGLES ? 0x3020 : 0x20);
    sug_reg(l, 0x404, info->mode == MESA_PRIM_TRIANGLES ? 0x20 : info->mode == MESA_PRIM_TRIANGLE_STRIP ? 0x21 : 0x22);
-   sug_reg(l, 0x202, draw->count | (wide ? 1u << 28 : 0));
+   sug_reg(l, 0x202, draw->count | (info->index_size ? 1u << 31 : 0) | (wide ? 1u << 28 : 0));
    ctx->batch.draws++;
    if (ctx->fb.nr_cbufs && ctx->fb.cbufs[0].texture) sug_resource_drawn(sug_resource(ctx->fb.cbufs[0].texture));
    if (sug_debug & SUG_DEBUG_DRAWS)
@@ -558,7 +562,7 @@ clear(struct pipe_context *pctx, unsigned buffers, uint32_t color_mask, uint8_t 
       sug_resource_drawn(r);
    }
    if ((buffers & PIPE_CLEAR_DEPTHSTENCIL) && z->texture && sug_resource_tiles(ctx, sug_resource(z->texture)))
-      fill(ctx, z, (uint32_t)(CLAMP(depth, 0, 1) * 0xffffff) | stencil << 24, (buffers & PIPE_CLEAR_DEPTH ? 7 : 0) | (buffers & PIPE_CLEAR_STENCIL ? 8 : 0));
+      fill(ctx, z, (uint32_t)(CLAMP(depth, 0, 1) * 0xffffff) << 8 | (stencil & 255), (buffers & PIPE_CLEAR_DEPTH ? 14 : 0) | (buffers & PIPE_CLEAR_STENCIL ? 1 : 0));
 }
 
 static void

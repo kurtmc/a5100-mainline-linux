@@ -19,7 +19,7 @@
 struct nir_shader;
 
 enum { SUG_LEVELS = 13, SUG_UNITS = 8, SUG_CONSTANTS = 256, SUG_CODE = 1024, SUG_TABLE = 128, SUG_IO = 16 };
-enum { SUG_DEBUG_CODE = 1, SUG_DEBUG_NIR = 2, SUG_DEBUG_DRAWS = 4, SUG_DEBUG_SYNC = 8 };
+enum { SUG_DEBUG_CODE = 1, SUG_DEBUG_NIR = 2, SUG_DEBUG_DRAWS = 4, SUG_DEBUG_SYNC = 8, SUG_DEBUG_SIZES = 16, SUG_DEBUG_WIDE = 32 };
 extern uint32_t sug_debug;
 
 /* --- Memory --- */
@@ -113,9 +113,10 @@ struct sug_program {
    unsigned uniforms, constants;        /* the first ones are the program's, the others are "fixed" */
    float (*fixed)[4];
    int view;                    /* the constant that turns the picture upside down, or -1 */
+   int window;                  /* the one with half the size and the middle of the view, or -1 */
    unsigned inputs, outputs, kept;
    uint32_t units;
-   bool places, kills, depth;
+   bool kills, depth;
    uint8_t slot[SUG_IO];        /* vertex program: which varying each output is; pixel program: each input */
    char *error;
 };

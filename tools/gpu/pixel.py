@@ -29,6 +29,7 @@ def lines(tiled, width=WIDTH, height=HEIGHT):
 
 class Frame:
     """The recorded frame for a memory that starts at base."""
+    width, height, first, table = WIDTH, HEIGHT, FIRST, {}
     def __init__(self, path, base):
         self.base = base; self.fills = []; self.writes = []
         for kind, address, entries, data in records(path):
@@ -42,16 +43,33 @@ class Frame:
         room = gpu.Room(start=self.base); room.data = bytearray(self.memory)
         word = lambda x: x if isinstance(x, int) else struct.unpack('<I', struct.pack('<f', x))[0]
         for n, code in enumerate(programs):
-            place = room.space(WIDTH * HEIGHT * 4, 256); room.fill(self.base + place, self.base + place + WIDTH * HEIGHT * 4, 0x7f7f7f7f)
-            w = [(r, registers.get(r, v) if r != 0x112 else (self.base + place) >> 4) for r, v in self.writes if r != 0x202]
-            w += [(0x458, FIRST)] + [(0x459, x) for pair in code for x in pair]
+            size = self.width * self.height * 4; place = room.space(size, 256); room.fill(self.base + place, self.base + place + size, 0x7f7f7f7f)
+            w = [(r, registers.get(r, v) if r not in (0x111, 0x112) else (self.base + place) >> 4) for r, v in self.writes if r != 0x202]
+            w += [(0x458, self.first)] + [(0x459, x) for pair in code for x in pair]
             for k, v in table.items(): w += [(0x460, k), (0x461, v)]
             for k, v in constants.items(): w += [(0x450, k)] + [(0x451 + i, word(x)) for i, x in enumerate(v)]
             w += [x for x in self.writes if x[0] == 0x202]
-            room.draw(w); room.keep(place, WIDTH * HEIGHT * 4)
+            room.draw(w); room.keep(place, size)
         for i, (moved, kind, words) in enumerate(room.jobs):
             if kind == gpu.FILL: room.jobs[i] = (0, kind, words)
         return room
+
+
+class Mine(Frame):
+    """The last draw of a scene of es2test, as the Mesa driver sets it up. v1 is the varying. kept: the v registers of a pixel"""
+    width, height, first = 96, 64, 0x100
+
+    def __init__(self, scene, base, kept=7):
+        import replay
+        self.base, memory, draw = base, bytearray(32 << 20), None
+        for kind, place, size, data in replay.records(replay.record(scene, base)[0]):
+            if kind == 1: memory[place:place + size] = data
+            if kind == 2 and place == 2: draw = struct.unpack_from('<2I', data); kept_memory = bytes(memory)
+        w = list(flat(kept_memory, base, *draw)); cut = next(i for i, x in enumerate(w) if x[0] == 0x116); r = dict(w)
+        streams = {0x216 + i: r[0x216 + i] for i in range((r[0x20d] & 15) + 1)}; self.memory = b''.join(kept_memory[s - base:s - base + 1024] for s in streams.values())
+        ins, outs = (r[0x405] & 15) + 1, (r[0x405] >> 4 & 15) + 1; more = (r[0x406] & 255) + 1; n = min(256 // (ins + outs + more + 4 * kept), 16)
+        change = {k: base + 1024 * i for i, k in enumerate(streams)} | {0x443: self.first, 0x406: (kept - 1) << 24 | more - 1, 0x408: n << 16, 0x409: n << 16 | n * ins, 0x40d: n << 16 | n * (ins + outs), 0x410: 4 * n << 16 | n * (ins + outs + more)}
+        self.writes = [(k, change.get(k, v)) for k, v in w[:cut]]; self.groups = n
 
 
 def record(base, script='full.gl'):
@@ -62,11 +80,11 @@ def record(base, script='full.gl'):
 
 
 class Chip:
-    def __init__(self):
-        self.camera = gpu.Camera(); self.frame = record(self.camera.place()); self.runs = 0
+    def __init__(self, scene=None, kept=7):
+        self.camera = gpu.Camera(); self.frame = Mine(scene, self.camera.place(), kept) if scene else record(self.camera.place()); self.runs = 0
 
     def pictures(self, programs, **more):
-        """Each program's picture as 2048 words 0xAABBGGRR, or None if the chip did not finish."""
+        """Each program's picture as words 0xAABBGGRR, or None if the chip did not finish."""
         room = self.frame.room(programs, **more); self.runs += 1
         _, results, parts = self.camera.run(room)
-        return [lines(p) if results[2 * i + 1][0] == 1 else None for i, p in enumerate(parts)]
+        return [lines(p, self.frame.width, self.frame.height) if results[2 * i + 1][0] == 1 else None for i, p in enumerate(parts)]

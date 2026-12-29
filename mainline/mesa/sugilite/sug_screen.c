@@ -14,6 +14,8 @@
 uint32_t sug_debug;
 static const struct debug_named_value debug_options[] = {
    { "code", SUG_DEBUG_CODE, "print the finished programs" },
+   { "sizes", SUG_DEBUG_SIZES, "print only how long the finished programs are" },
+   { "wide", SUG_DEBUG_WIDE, "leave places empty after every instruction, to find timing errors" },
    { "nir", SUG_DEBUG_NIR, "print the programs before they are translated" },
    { "draws", SUG_DEBUG_DRAWS, "print each draw, and why one was left out" },
    { "sync", SUG_DEBUG_SYNC, "wait for each job" },
@@ -47,8 +49,8 @@ sug_format(enum pipe_format format)
    case PIPE_FORMAT_R8_UNORM: return &r;
    case PIPE_FORMAT_I8_UNORM: return &i;
    case PIPE_FORMAT_A8_UNORM: return &a;
-   case PIPE_FORMAT_Z24_UNORM_S8_UINT:
-   case PIPE_FORMAT_Z24X8_UNORM: return &depth;
+   case PIPE_FORMAT_S8_UINT_Z24_UNORM:
+   case PIPE_FORMAT_X8Z24_UNORM: return &depth;
    default: return NULL;
    }
 }

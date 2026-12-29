@@ -50,7 +50,7 @@ For 6 and 7, bits 4 to 11 are the number of entries of two more values that foll
 | 0x111, 0x112 | addresses of the depth and the colour buffer >> 4 |
 | 0x113 | their size, height << 16 \| width |
 | 0x115 | 1 |
-| 0x202 | number of vertices; bit 28: numbers of 16 bits. Starts the draw |
+| 0x202 | number of vertices; bit 28: numbers of 16 bits; bit 31: use the vertex numbers at 0x203. Starts the draw |
 | 0x203 | address of the vertex numbers, 0 without |
 | 0x204, 0x205 | for each vertex element, 4 bits: the register it goes to |
 | 0x206, 0x207 | for each element, 4 bits: 0 byte, 1 unsigned byte, 2 short, 3 floating point, 7 unsigned short; add 8 to scale bytes and shorts to 1, 11 unsigned short scaled to 1. 15 stops the chip and with it the whole camera |
@@ -73,8 +73,9 @@ For 6 and 7, bits 4 to 11 are the number of entries of two more values that foll
 | 0x450-0x454 | number of a constant, then x, y, z, w for it and the next ones |
 | 0x458, 0x459 | number of an instruction, then the words, low one first |
 | 0x460, 0x461 | number in the operand table, then the values |
-| 0x580 | texture units in use, a bit for each |
-| 0x583 | the same bits, and again << 16 |
+| 0x580 | 1 with textures, 0 without. 9 while the registers below are written |
+| 0x581, 0x582 | 4 bits for each unit in use: the settings that it uses. 0x3210 for four units |
+| 0x583 | the units in use, a bit for each, and again << 16 |
 
 For texture unit u, from 0x581 + 11u: +3 0x11 (only for unit 0), +5 and +6 the size, width << 16 | height, +7 (smaller pictures) << 16, +8 the address >> 3, +14 the format (0x19 RGBA8, 3 RGB565, 2 RGB5A1, 4 RGBA4, 5 brightness and alpha, a byte each in this order, 7 brightness, 8 alpha). 0x5dd + u: bit 0 on, bit 1 and 2 smooth when larger and smaller, bit 24 smooth between sizes, bits 8-11 and 12-15 outside the picture for t and s (0 last point, 2 repeat, 3 mirror). The smallest size of a texture has 8 points.
 
@@ -91,13 +92,30 @@ Vertex and pixel programs share one set of instructions, the program memory, 256
 - Output 0 is the position. The outputs become the pixel program's v registers of the same number. Components that a vertex array does not have are 0, 0, 0, 1.
 - For constants, bits 24-27 mean: bit 0 relative, bits 1 and 2 the component of a0, or of a1 with bit 3.
 - Operation 11 makes a whole number for an address register. It cannot be used as a floating point number afterwards (on the chip: rounding with it gave values close to 0).
-- Pixel program: v0 is the place on the screen and also the depth that gets written. The colour goes to v1.
+- Pixel program: v0 holds 0, 0, the depth, 1, and its z is the depth that gets written. The place on the screen is not there, so a program that needs it gets it from the vertex program. The colour goes to v1.
 - `sum` adds the components of one operand. With `mul` it makes a dot product.
-- `tex` writes a v register, and the first instruction that reads it has bit 29 set. The r registers survive that wait. The unit's number is in bits 18-20 of the low word and 14-16 of the high word.
+- `tex` writes a v register, and the first instruction that reads it has bit 29 set. The unit's number is in bits 18-20 of the low word and 14-16 of the high word.
 - `cmp` sets four flags. `select` picks between two operands by them. `skipif` and `jumpif` test them.
-- `rcp`, `rsq`, `exp` and `log` (base 2) use the first component. Recorded programs leave three empty instructions before they use the result.
+- `rcp`, `rsq`, `exp` and `log` (base 2) use the first component.
 - Operands can be negated, reordered, and replaced by 0, 1/2 or 1 for xyz or for w.
 
 The bit that gives all vertices the same value (0x20d) worked in recorded frames, but in a list of our own the second of three vertices got something else. The Mesa driver writes the value for each vertex instead.
 
-Open: whether "less than" and "at least" are strict, comparison 0 and the ones never seen, all other operations, how many r registers there are, and which operands may be used together.
+Comparisons (on the chip): 0 `<`, 1 `<=`, 2 `>`, 3 `>=`, 4 `==`, 5 `!=`. `select` takes its first operand where the comparison holds, and `kill` leaves the pixel out where it holds.
+
+Numbers have 16 bits after the point. Adding and subtracting 1.5 * 2^16 rounds to a whole number. 1/0 is infinite, infinite * 0 is 0, and the root or logarithm of -1 shows as 255 in the picture.
+
+An instruction can use one constant and one v register, each with two different orders of components. Two different constants or two different v registers give wrong results. r0 to r7 are eight registers for each pixel, and r8 to r11 are r0 to r3 again. Constants with a number from an address register did not work in pixel programs in any way that was tried.
+
+### When a result may be used
+
+The chip does not check any of this. It just calculates with something else. Measured with whole pictures on the chip (`tools/gpu/timing.py` searches for rules that are missing here):
+
+- A result in an r register: at once.
+- A result in a v register: after one empty place.
+- An instruction that reads a v register and writes one of the registers it reads, r or v, goes wrong if the second before it wrote a v register, whichever.
+- An instruction that reads a v register goes wrong if the two before it both wrote v registers, and also if the one before it read and wrote v registers and the third before it wrote one. `tex` does not count as a write here, and an instruction that waits for a texture may come at once.
+- `rcp`, `rsq`, `exp`, `log`: after three empty places. Two of them have to start at least four places apart. The result must go to an r register. It is lost if the instruction three places later also writes an r register. The end of the program does not wait for them.
+- While a program waits for a texture, other pixels run and use the same r registers and flags. Both are lost, even for the instruction that waits. v registers are safe. The instruction that waits must write an r register or nothing. If it writes a v register, some pixels go wrong.
+
+Open: sine, derivatives, cube maps, which side of a triangle a pixel is on, and the size of the program memory.

@@ -114,7 +114,7 @@ make(struct sug_context *ctx, struct sug_program *vs, struct sug_program *fs)
    sug_after(&list, 0x460, 0, table, entries);
    for (unsigned s = 0; s < 2; s++) {
       const struct sug_program *p = s ? fs : vs;
-      for (unsigned c = p->uniforms; c < p->constants; c++) if ((int)c != p->view) sug_constant(&list, c + (s ? vs->constants : 0), p->fixed[c - p->uniforms]);
+      for (unsigned c = p->uniforms; c < p->constants; c++) if ((int)c != p->view && (int)c != p->window) sug_constant(&list, c + (s ? vs->constants : 0), p->fixed[c - p->uniforms]);
    }
    sug_reg(&list, 0x442, 0);
    sug_reg(&list, 0x443, vs->length);

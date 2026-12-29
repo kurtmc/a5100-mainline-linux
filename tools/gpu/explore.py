@@ -40,6 +40,12 @@ class Program:
     def cmp(self, kind, a, b, mask='xyzw'): return self.op('cmp', 'r0.' + mask, a, b, kind=kind)
     def nops(self, n=3): self.code += [NOP] * n; return self
     def raw(self, lo, hi): self.code.append((lo, hi)); return self
+    @classmethod
+    def loads(cls, constants={}):
+        """What the chip has to know for these programs, for Chip.pictures"""
+        if E0 + len(cls.table) > 128: raise ValueError('too many operand entries')
+        return {'constants': {C0 + k: v for k, v in constants.items()}, 'table': {E0 + k: v for k, v in enumerate(cls.table)}}
+
     def out(self, a, wait=False): self.op('mov', 'v1', a, wait=wait); self.code += [NOP, END]; return self
 
 

@@ -12,9 +12,8 @@
 #include "compiler/nir/nir_builder.h"
 #include "util/ralloc.h"
 
-enum op { ADD = 0x01, SUM = 0x02, MUL = 0x03, RCP = 0x04, RSQ = 0x05, EXP = 0x07, LOG = 0x08, MOV = 0x0c, SELECT = 0x0f, ROUND = 0x11, MAX = 0x1c, MIN = 0x1d, CMP = 0x1e, TEX = 0x20, KILL = 0x2a,
-          FETCH = 0x100 /* a constant whose number is calculated */ };
-enum { LT = 1, GE = 3, EQ = 4 };
+enum op { ADD = 0x01, SUM = 0x02, MUL = 0x03, RCP = 0x04, RSQ = 0x05, EXP = 0x07, LOG = 0x08, MOV = 0x0c, SELECT = 0x0f, MAX = 0x1c, MIN = 0x1d, CMP = 0x1e, TEX = 0x20, KILL = 0x2a };
+enum { LT, LE, GT, GE, EQ, NE };
 enum file { TEMP = 0, ADDRESS = 2, INOUT = 4, CONSTANT = 8 };
 enum { TEMPS = 8, NEVER = 1 << 30 };
 
@@ -360,9 +359,9 @@ do_alu(struct compiler *c, const nir_alu_instr *alu)
    case nir_op_fexp2: r = scalar(c, EXP, all(a.p[0])); break;
    case nir_op_flog2: r = scalar(c, LOG, all(a.p[0])); break;
    case nir_op_ffloor: {
-      /* The chip's own rounding makes whole numbers for addresses only. A large number leaves no room for the fraction. */
-      struct operand large = all(number(12582912)), t = calculate(c, ADD, a, large, mask);
-      t = calculate(c, ADD, t, all(number(-12582912)), mask);
+      /* The chip's own rounding makes whole numbers for addresses only. The fraction of a number has 16 bits: 1.5 * 2^16 leaves no room for it. */
+      struct operand large = all(number(98304)), t = calculate(c, ADD, a, large, mask);
+      t = calculate(c, ADD, t, all(number(-98304)), mask);
       r = choose(c, LT, a, t, calculate(c, ADD, t, all(number(-1)), mask), t, mask);
       break;
    }
@@ -403,24 +402,28 @@ do_intrinsic(struct compiler *c, const nir_intrinsic_instr *in)
    switch (in->intrinsic) {
    case nir_intrinsic_load_input:
    case nir_intrinsic_load_frag_coord: {
-      unsigned reg = 0, first = 0;
-      if (in->intrinsic == nir_intrinsic_load_frag_coord)
-         c->p->places = true;
-      else {
-         if (!nir_src_is_const(in->src[0])) { fail(c, "an input whose number is calculated"); return; }
-         first = nir_intrinsic_component(in);
-         if (c->pixel) {
-            unsigned slot = nir_intrinsic_io_semantics(in).location + nir_src_as_uint(in->src[0]);
-            for (reg = 1; reg < c->p->inputs && c->p->slot[reg] != slot; reg++) {}
-            if (reg >= SUG_IO) { fail(c, "too many inputs"); return; }
-            c->p->slot[reg] = slot;
-         } else
-            reg = nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]);
-         if (reg >= SUG_IO) { fail(c, "too many inputs"); return; }
-         c->p->inputs = MAX2(c->p->inputs, reg + 1);
-      }
+      bool place = in->intrinsic == nir_intrinsic_load_frag_coord;
+      unsigned reg, first = place ? 0 : nir_intrinsic_component(in);
+      if (!place && !nir_src_is_const(in->src[0])) { fail(c, "an input whose number is calculated"); return; }
+      if (c->pixel) {
+         unsigned slot = place ? VARYING_SLOT_POS : nir_intrinsic_io_semantics(in).location + nir_src_as_uint(in->src[0]);
+         for (reg = 1; reg < c->p->inputs && c->p->slot[reg] != slot; reg++) {}
+         if (reg < SUG_IO) c->p->slot[reg] = slot;
+      } else
+         reg = nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]);
+      if (reg >= SUG_IO) { fail(c, "too many inputs"); return; }
+      c->p->inputs = MAX2(c->p->inputs, reg + 1);
       int v = input(c, reg);
       for (unsigned k = 0; k < in->def.num_components; k++) def[k] = (struct part){ .kind = VALUE, .n = v, .c = first + k };
+      if (place) {
+         /* The chip gives only the depth, in v0. The vertex program sends the place on the screen, times w. */
+         struct operand at = result(v, 15), w = all(scalar(c, RCP, all(at.p[3])).p[0]);
+         a = calculate(c, MUL, at, w, 3);
+         def[0] = a.p[0];
+         def[1] = a.p[1];
+         def[2] = (struct part){ .kind = VALUE, .n = input(c, 0), .c = 2 };
+         def[3] = w.p[0];
+      }
       break;
    }
    case nir_intrinsic_load_front_face: def[0] = number(1); break;
@@ -432,14 +435,15 @@ do_intrinsic(struct compiler *c, const nir_intrinsic_instr *in)
          for (unsigned k = 0; k < in->def.num_components; k++) def[k] = (struct part){ .kind = CONST, .n = base, .c = k };
          break;
       }
-      unsigned mask = BITFIELD_MASK(in->def.num_components);
-      int v = new_value(c, mask);
-      a = make_fit(c, all(c->def[in->src[0].ssa->index][0]), 15);
-      if (uses_const(&a, 15)) a = own_register(c, &a, 15);
-      i = emit(c, FETCH, v, mask);
-      i->s[0] = a;
-      EACH(k, mask) i->s[1].p[k] = (struct part){ .kind = CONST, .n = base, .c = k };
-      a = result(v, mask);
+      /* The chip did not follow a calculated number in any way that was tried. So the number is compared with each possible one. */
+      unsigned mask = BITFIELD_MASK(in->def.num_components), many = nir_intrinsic_range(in);
+      struct operand which = all(c->def[in->src[0].ssa->index][0]);
+      if (!many || many > 32 || base + many > c->p->uniforms) { fail(c, "one of %u uniforms from %u", many, base); return; }
+      for (unsigned n = 0; n < many; n++) {
+         struct operand one = { 0 };
+         EACH(k, mask) one.p[k] = (struct part){ .kind = CONST, .n = base + n, .c = k };
+         a = n ? choose(c, EQ, which, all(number(n)), one, a, mask) : one;
+      }
       memcpy(def, a.p, sizeof a.p);
       break;
    }
@@ -451,7 +455,7 @@ do_intrinsic(struct compiler *c, const nir_intrinsic_instr *in)
          if (location == FRAG_RESULT_COLOR || location == FRAG_RESULT_DATA0) reg = 1;
          else if (location == FRAG_RESULT_DEPTH) { reg = 0; first = 2; c->p->depth = true; }
       } else
-         for (unsigned k = 0; k < c->p->outputs; k++) if (c->p->slot[k] == location) reg = k;
+         for (unsigned k = 0; k < c->p->outputs && reg < 0; k++) if (c->p->slot[k] == location) reg = k;
       if (reg < 0)
          break;
       for (unsigned k = 0; k < in->num_components; k++)
@@ -462,21 +466,18 @@ do_intrinsic(struct compiler *c, const nir_intrinsic_instr *in)
    case nir_intrinsic_demote:
       i = emit(c, KILL, -1, 1);
       i->kind = EQ;
-      i->s[2] = all(number(0));
-      i->s[3] = all(number(1));
+      i->s[2] = i->s[3] = all(number(0));
       c->p->kills = true;
       break;
    case nir_intrinsic_terminate_if:
    case nir_intrinsic_demote_if:
-      /* the pixel stays where the comparison holds */
+      /* the pixel goes where the comparison holds */
       a = all(c->def[in->src[0].ssa->index][0]);
-      if (!find_compare(c, &a, 1, &cmp) || (!cmp.invert && cmp.kind == EQ)) {
+      if (!find_compare(c, &a, 1, &cmp)) {
          a = make_fit(c, a, 1);
-         cmp = (struct cmp){ true, EQ, true, a, all(number(0)) };
-         cmp.invert = true;
-      } else if (!cmp.invert) {
-         cmp.kind = cmp.kind == LT ? GE : LT;
-      }
+         cmp = (struct cmp){ true, NE, false, a, all(number(0)) };
+      } else if (cmp.invert)
+         cmp.kind = cmp.kind == LT ? GE : cmp.kind == GE ? LT : NE;
       i = emit(c, KILL, -1, 1);
       i->kind = cmp.kind;
       i->s[2] = cmp.a;
@@ -515,9 +516,10 @@ do_texture(struct compiler *c, const nir_tex_instr *tex)
 /* --- Joining values --- */
 
 static bool broadcasts(enum op op) { return op == SUM || op == RCP || op == RSQ || op == EXP || op == LOG; }
+static bool is_slow(unsigned op) { return op == RCP || op == RSQ || op == EXP || op == LOG; }
 static unsigned operands(enum op op) { return op == SELECT ? 15 : op == KILL ? 12 : op == ADD || op == MUL || op == MIN || op == MAX ? 3 : 1; }
-/* The components of its operands that an instruction looks at. FETCH: s[1] is no register. */
-static unsigned care_of(const struct ins *i) { return broadcasts(i->op) || i->op == TEX || i->op == FETCH ? 15 : i->mask; }
+/* The components of its operands that an instruction looks at. */
+static unsigned care_of(const struct ins *i) { return broadcasts(i->op) || i->op == TEX ? 15 : i->mask; }
 
 static bool
 reads(const struct ins *i, int v)
@@ -576,17 +578,17 @@ join(struct compiler *c)
          struct ins *i = INS(c, m);
          if (c->inputs[d->reg] >= 0 && m != n && reads(i, c->inputs[d->reg])) ok = false;
       }
-      if (made->op == FETCH && d->output) ok = false;
       new = *made;
       new.to = mov->to;
       new.mask = mov->mask;
       if (!broadcasts(made->op)) {
-         EACH(s, made->op == FETCH ? 2 : operands(made->op)) {
+         EACH(s, operands(made->op)) {
             memset(&new.s[s], 0, sizeof new.s[s]);
             EACH(k, mov->mask) new.s[s].p[k] = made->s[s].p[mov->s[0].p[k].c];
             ok &= fits(&new.s[s], mov->mask);
          }
-      }
+      } else if (d->inout && is_slow(made->op))
+         ok = false;
       if (!ok)
          continue;
       *made = new;
@@ -608,6 +610,24 @@ lives(struct compiler *c)
       unsigned care = care_of(i);
       EACH(s, operands(i->op)) EACH(k, care) if (i->s[s].p[k].kind == VALUE) VAL(c, i->s[s].p[k].n)->last = MAX2(VAL(c, i->s[s].p[k].n)->last, n);
       if (i->to >= 0) VAL(c, i->to)->first = MIN2(VAL(c, i->to)->first, n);
+   }
+}
+
+/*
+ * While a program waits for a texture, the chip runs others, and they use the same r registers. Only v registers belong to a pixel.
+ * So what is made before such a wait and used after it goes there. The wait is at the first instruction that reads the texture's result.
+ */
+static void
+keep_over_waits(struct compiler *c)
+{
+   lives(c);
+   for (int n = 0; n < COUNT(c); n++) {
+      const struct ins *i = INS(c, n);
+      int wait = NEVER;
+      if (i->op != TEX) continue;
+      for (int m = n + 1; m < COUNT(c) && wait == NEVER; m++) if (reads(INS(c, m), i->to)) wait = m;
+      if (wait == NEVER) continue;
+      for (int v = 0; v < VALUES(c); v++) if (!VAL(c, v)->input && !VAL(c, v)->output && VAL(c, v)->first < wait && VAL(c, v)->last >= wait && VAL(c, v)->last != NEVER) VAL(c, v)->inout = true;
    }
 }
 
@@ -669,7 +689,7 @@ give_registers(struct compiler *c)
 
 /*
  * A vertex program finds in v0 where its outputs (x) and its inputs (y) are and has to put that into a0. An operand A is relative to a0.x
- * with 1 in bits 24 to 27, to a0.y with 2, to a1.x with 9. With bit 31 of the high word this is about the result instead.
+ * with 1 in bits 24 to 27, to a0.y with 2. With bit 31 of the high word this is about the result instead.
  */
 #define OUTPUT_LO (1u << 24)
 #define OUTPUT_HI (1u << 31)
@@ -748,19 +768,66 @@ code_operand(struct writer *w, const struct operand *o, unsigned care)
    return d;
 }
 
+/*
+ * May the next instruction not come yet? All measured on the chip:
+ * - The slow unit takes a new operation only every fourth place.
+ * - Its result arrives with that of the instruction three places later. If both go to r registers, the slow one is lost.
+ * - An instruction that reads a v register and writes one of the registers it reads, r or v, gets something else if the second before
+ *   it wrote any v register.
+ * - An instruction that reads a v register gets something else if the two before it wrote v registers, and also if the one before it
+ *   read and wrote v registers and the third before it wrote one. One that waits for a texture may come at once,
+ *   and a texture's result does not count as written.
+ */
+static bool
+too_early(const struct writer *w, enum op op, enum file file, bool reads_v, bool same)
+{
+   const struct sug_program *p = w->c->p;
+   unsigned before[4] = { 0 };
+   bool writes_v = op == TEX || (file == INOUT && op != CMP), read[4] = { false }, wrote[4] = { false };
+
+   for (unsigned i = 1; i < 4 && i <= p->length; i++) {
+      uint32_t lo = p->code[p->length - i][0], hi = p->code[p->length - i][1];
+      before[i] = hi >> 20 & 63;
+      wrote[i] = before[i] && before[i] != TEX && before[i] != CMP && before[i] != KILL && (hi >> 16 & 15) == 8;
+      read[i] = before[i] && before[i] != KILL && ((hi >> 5 & 7) == INOUT >> 1 || ((operands(before[i]) & 2 || before[i] == CMP) && (lo >> 20 & 15) == INOUT));
+   }
+   if (is_slow(op) && (is_slow(before[1]) || is_slow(before[2]) || is_slow(before[3]))) return true;
+   if (!is_slow(op) && !writes_v && is_slow(before[3])) return true;
+   if (reads_v && same && wrote[2]) return true;
+   return reads_v && wrote[1] && (wrote[2] || (read[1] && wrote[3]));
+}
+
 static void
 instruction(struct writer *w, enum op op, enum file file, unsigned to, unsigned kind, unsigned mask, const struct coded *a, const struct coded *b, uint32_t lo, uint32_t hi)
 {
    static const uint8_t index[] = { [TEMP] = 0, [ADDRESS] = 1, [INOUT] = 2 };
    uint32_t value, care = 15u << 26;
-   int now = w->c->p->length, slow = broadcasts(op) && op != SUM ? 4 : 1;
+   int now = w->c->p->length, slow = is_slow(op) ? 4 : 1;     /* places until an r register may be read */
+   bool reads_v = false, same = false;
    bool wait = a->wait || (b && b->wait);
+   struct coded after[2];
+
+   /* An instruction that waits for a texture must not write a v register. A move that writes nothing waits for it. */
+   if (wait && file == INOUT) {
+      after[0] = *a;
+      if (b) after[1] = *b;
+      for (int s = 0; s < (b ? 2 : 1); s++) {
+         if (after[s].wait) instruction(w, MOV, TEMP, 0, 0, 0, &after[s], NULL, 0, 0);
+         after[s].wait = false;
+      }
+      a = &after[0];
+      b = b ? &after[1] : NULL;
+      wait = false;
+   }
 
    for (int s = 0; s < 2; s++) {
       const struct coded *o = s ? b : a;
-      if (o && o->file != CONSTANT && o->known != o->known_care) now = MAX2(now, w->ready[index[o->file]][o->number]);
+      if (!o || o->file == CONSTANT || o->known == o->known_care) continue;
+      now = MAX2(now, w->ready[index[o->file]][o->number]);
+      reads_v |= o->file == INOUT;
+      same |= o->file == file && op != CMP && o->number == to;
    }
-   while ((int)w->c->p->length < now) word(w, 0, 0);
+   while ((int)w->c->p->length < now || too_early(w, op, file, reads_v && !wait, same)) word(w, 0, 0);
    if (wait) {
       if (a->wait) w->loading &= ~(1u << a->number);
       if (b && b->wait) w->loading &= ~(1u << b->number);
@@ -770,6 +837,7 @@ instruction(struct writer *w, enum op op, enum file file, unsigned to, unsigned 
    lo |= table_entry(w, value, care) | (uint32_t)a->relative << 24 | (a->number & 15) << 28 | (b ? b->number << 12 | b->file << 20 : 0);
    hi |= (uint32_t)op << 20 | kind << 16 | to << 8 | (a->file >> 1) << 5 | (a->file == CONSTANT ? a->number >> 4 : 0) | (uint32_t)wait << 29;
    word(w, lo, hi);
+   if (sug_debug & SUG_DEBUG_WIDE) for (int n = 0; n < 5; n++) word(w, 0, 0);
    if (op != CMP && op != TEX) w->ready[index[file]][to] = MAX2(w->ready[index[file]][to], (int)w->c->p->length - 1 + (file == INOUT ? MAX2(slow, 2) : slow));
 }
 
@@ -799,13 +867,23 @@ code_pair(struct writer *w, const struct operand *s, unsigned mask, struct coded
    return true;
 }
 
+/* Waits for textures that these operands need. A move that writes nothing does it. */
+static void
+settle(struct writer *w, const struct operand *s, unsigned which, unsigned care)
+{
+   EACH(n, which) {
+      struct coded a = code_operand(w, &s[n], care);
+      if (a.wait) instruction(w, MOV, TEMP, 0, 0, 0, &a, NULL, 0, 0);
+   }
+}
+
 static void
 copy_out(struct writer *w, unsigned to, unsigned mask)
 {
    struct coded a = { .file = TEMP, .number = TEMPS - 1, .sel = 0xe4 };
    EACH(k, mask) { a.sel_care |= 3 << 2 * k; a.known_care |= k == 3 ? 2 : 1; }
    a.neg_care = true;
-   instruction(w, MOV, INOUT, to, 8, mask, &a, NULL, OUTPUT_LO, OUTPUT_HI);
+   instruction(w, MOV, INOUT, to, 8, mask, &a, NULL, w->c->pixel ? 0 : OUTPUT_LO, w->c->pixel ? 0 : OUTPUT_HI);
 }
 
 static void
@@ -829,23 +907,29 @@ write_code(struct compiler *c, struct writer *w)
          memset(i.s, 0, sizeof i.s);
          EACH(k, old.mask) {
             mask |= 1 << to->place[k];
-            for (int s = i.op == FETCH ? 1 : 0; s < 4; s++) i.s[s].p[to->place[k]] = old.s[s].p[k];
+            for (int s = 0; s < 4; s++) i.s[s].p[to->place[k]] = old.s[s].p[k];
          }
-         if (i.op == FETCH) i.s[0] = old.s[0];
       } else if (to) {
          EACH(k, i.mask) mask |= 1 << to->place[k];
       } else {
          mask = i.mask;
       }
 
-      /* A vertex program cannot go from an input or a calculated constant to an output at once */
+      /* A vertex program cannot go from an input to an output at once, and a slow result only goes to an r register */
       if (output) {
          unsigned care = broadcasts(i.op) ? 15 : mask;
-         through = i.op == FETCH || uses_inout(c, &i.s[0], care) || (operands(i.op) & 2 && uses_inout(c, &i.s[1], care));
-         if (through && !c->scratch) { w->conflict = true; return; }
+         through = uses_inout(c, &i.s[0], care) || (operands(i.op) & 2 && uses_inout(c, &i.s[1], care));
       }
+      through |= file == INOUT && is_slow(i.op);
+      if (through && !c->scratch) { w->conflict = true; return; }
       if (through) { file = TEMP; reg = TEMPS - 1; kind = 0; }
       const uint32_t out_lo = output && !through ? OUTPUT_LO : 0, out_hi = output && !through ? OUTPUT_HI : 0;
+
+      /* A wait forgets r registers and the result of a comparison */
+      if (i.op == SELECT) settle(w, i.s, 15, mask);
+      else if (i.op == TEX) settle(w, i.s, 1, 15);
+      else if (operands(i.op) == 3 && w->loading) settle(w, i.s, 3, mask);
+      else if (i.op == KILL) settle(w, i.s, 12, mask);
 
       if (i.op == SELECT || i.op == KILL) {
          struct coded a, b;
@@ -853,17 +937,6 @@ write_code(struct compiler *c, struct writer *w)
             return;
          instruction(w, CMP, TEMP, 0, i.kind, mask, &a, &b, 0, 0xff00);
          if (i.op == KILL) { word(w, 2, 0x02a7f000); word(w, 0, 0x5000); word(w, 0, 0xd000); continue; }
-      }
-      if (i.op == FETCH) {
-         struct coded a = code_operand(w, &i.s[0], 15), b;
-         instruction(w, ROUND, ADDRESS, 1, 4, 1, &a, NULL, 0, 0);
-         w->ready[1][1] = c->p->length + 1;
-         while ((int)c->p->length < w->ready[1][1]) word(w, 0, 0);
-         b = code_operand(w, &i.s[1], mask);
-         b.relative = 9;
-         instruction(w, MOV, file, reg, kind, mask, &b, NULL, 0, 0);
-         if (through) copy_out(w, to->reg, mask);
-         continue;
       }
 
       struct coded a, b;
@@ -887,13 +960,14 @@ write_code(struct compiler *c, struct writer *w)
 static void
 print(struct compiler *c)
 {
-   static const char *names[0x101] = { [ADD] = "add", [SUM] = "sum", [MUL] = "mul", [RCP] = "rcp", [RSQ] = "rsq", [EXP] = "exp", [LOG] = "log", [MOV] = "mov", [SELECT] = "select", [MAX] = "max", [MIN] = "min", [TEX] = "tex", [KILL] = "kill", [FETCH] = "fetch" };
+   static const char *kinds[] = { "  where a<b:", "  where a<=b:", "  where a>b:", "  where a>=b:", "  where a==b:", "  where a!=b:" };
+   static const char *names[0x40] = { [ADD] = "add", [SUM] = "sum", [MUL] = "mul", [RCP] = "rcp", [RSQ] = "rsq", [EXP] = "exp", [LOG] = "log", [MOV] = "mov", [SELECT] = "select", [MAX] = "max", [MIN] = "min", [TEX] = "tex", [KILL] = "kill" };
    for (int n = 0; n < COUNT(c); n++) {
       struct ins *i = INS(c, n);
       fprintf(stderr, "%3d %-6s", n, names[i->op]);
       if (i->to >= 0) { fprintf(stderr, " %d", i->to); fprintf(stderr, "(%s%u).", VAL(c, i->to)->inout ? "v" : "r", VAL(c, i->to)->reg); EACH(k, i->mask) fputc("xyzw"[k], stderr); }
-      EACH(s, operands(i->op) | (i->op == FETCH ? 2 : 0)) {
-         fputs(s == 2 ? i->kind == LT ? "  where a<b:" : i->kind == GE ? "  where a>=b:" : "  where a==b:" : ",", stderr);
+      EACH(s, operands(i->op)) {
+         fputs(s == 2 ? kinds[i->kind] : ",", stderr);
          EACH(k, care_of(i)) {
             const struct part *p = &i->s[s].p[k];
             if (p->kind == NUMBER) fprintf(stderr, " %g", p->f);
@@ -955,6 +1029,17 @@ compile(nir_shader *nir, struct sug_program *p, bool pixel, bool swap)
          view.p[k] = (struct part){ .kind = CONST, .n = p->view, .c = k };
       }
       memcpy(position.p, c.out[0], sizeof position.p);
+      for (unsigned o = 1; o < p->outputs; o++) if (p->slot[o] == VARYING_SLOT_POS) {
+         /* (x * scale + w * middle, w), with scale and middle in the constant "window" */
+         struct operand scale = view, middle = view, place;
+         p->window = p->constants++;
+         for (int k = 0; k < 4; k++) p->fixed[p->window - p->uniforms][k] = INFINITY;
+         EACH(k, 3) { scale.p[k] = (struct part){ .kind = CONST, .n = p->window, .c = k }; middle.p[k] = (struct part){ .kind = CONST, .n = p->window, .c = 2 + k }; }
+         place = calculate(&c, ADD, calculate(&c, MUL, position, scale, 3), calculate(&c, MUL, all(position.p[3]), middle, 3), 3);
+         c.out[o][0] = place.p[0];
+         c.out[o][1] = place.p[1];
+         c.out[o][3] = position.p[3];
+      }
       position = calculate(&c, MUL, position, view, 15);
       memcpy(c.out[0], position.p, sizeof position.p);
       for (unsigned o = 1; o < p->outputs; o++) for (int k = 0; k < 4; k++) if (c.out[o][k].kind == NOTHING) c.out[o][k] = number(k == 3);
@@ -996,6 +1081,7 @@ compile(nir_shader *nir, struct sug_program *p, bool pixel, bool swap)
    drop_unused(&c);
    join(&c);
    join(&c);
+   keep_over_waits(&c);
    for (int try = 0; try < 2; try++) {
       if (!give_registers(&c))
          break;
@@ -1006,6 +1092,8 @@ compile(nir_shader *nir, struct sug_program *p, bool pixel, bool swap)
          break;
       c.scratch = true;
    }
+   /* the end does not wait for slow results */
+   for (int f = 0; f < 3; f++) for (int r = 0; r <= SUG_IO; r++) while (!p->error && (int)p->length < w.ready[f][r]) word(&w, 0, 0);
    word(&w, 0, 0);
    word(&w, 0, 0x4000);
    p->kept = 1;
@@ -1014,8 +1102,9 @@ compile(nir_shader *nir, struct sug_program *p, bool pixel, bool swap)
       for (int v = 0; v < VALUES(&c); v++) if (VAL(&c, v)->inout && VAL(&c, v)->first != NEVER) p->kept = MAX2(p->kept, VAL(&c, v)->reg + 1u);
    }
    for (int i = 0; i < SUG_CONSTANTS * 4; i++) if (isnan(p->fixed[0][i])) p->fixed[0][i] = 0;
+   if (sug_debug & (SUG_DEBUG_CODE | SUG_DEBUG_SIZES))
+      mesa_logi("sugilite: %s program: %u instructions, %u operand entries, %u uniforms, %u constants, %u inputs, %u kept%s%s", pixel ? "pixel" : "vertex", p->length, p->entries, p->uniforms, p->constants, p->inputs, p->kept, p->error ? ": " : "", p->error ? p->error : "");
    if (sug_debug & SUG_DEBUG_CODE) {
-      fprintf(stderr, "%s program: %u instructions, %u operand entries, %u uniforms, %u constants, %u inputs, %u kept%s%s\n", pixel ? "pixel" : "vertex", p->length, p->entries, p->uniforms, p->constants, p->inputs, p->kept, p->error ? ": " : "", p->error ? p->error : "");
       print(&c);
       for (unsigned i = 0; i < p->length; i++) fprintf(stderr, "code %08x_%08x %08x\n", p->code[i][0], p->code[i][1], p->table[p->code[i][0] & 127]);
    }
@@ -1115,6 +1204,7 @@ sug_compile_vs(void *mem, const nir_shader *nir, const struct sug_vs_key *key)
    struct sug_program *p = rzalloc(mem, struct sug_program);
    nir_shader *s = nir_shader_clone(p, nir);
 
+   p->window = -1;
    p->outputs = key->slots + 1;
    p->slot[0] = VARYING_SLOT_POS;
    memcpy(p->slot + 1, key->slot, key->slots);
@@ -1136,7 +1226,7 @@ sug_compile_fs(void *mem, const nir_shader *nir, const struct sug_fs_key *key)
       if (memcmp(key->swizzle[u], same, 4)) { tex.swizzle_result |= 1 << u; memcpy(tex.swizzles[u], key->swizzle[u], 4); }
    }
    p->inputs = 1;
-   p->view = -1;
+   p->view = p->window = -1;
    NIR_PASS(_, s, nir_lower_tex, &tex);
    finish(s);
    compile(s, p, true, key->swap);
