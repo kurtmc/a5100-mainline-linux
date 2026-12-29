@@ -9,11 +9,26 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
 
 APP = "local.a5100.camera"
-# After Menu: the settings in the order of the app's list, those that count in the mode. The first is the mode: Auto P A S M.
-MENU = {"P": "mode iso brighter drive focus area metering white flash info grid shape size quality".split(), "A": "mode aperture iso brighter drive focus area metering white flash info grid shape size quality".split()}
-MENU["S"] = ["time" if s == "aperture" else s for s in MENU["A"]]
-MENU["M"] = "mode time aperture iso brighter drive focus area metering white flash info grid shape size quality".split()  # with ISO Auto
-MENU["Auto"] = "mode drive focus area flash info grid shape size quality".split()
+# After Menu: the settings in the order of the app's list, and the modes in which each counts. M with ISO Auto.
+ORDER = [
+    ("mode", "Auto P A S M"),
+    ("time", "S M"),
+    ("aperture", "A M"),
+    ("iso", "P A S M"),
+    ("brighter", "P A S M"),
+    ("drive", "Auto P A S M"),
+    ("focus", "Auto P A S M"),
+    ("area", "Auto P A S M"),
+    ("metering", "P A S M"),
+    ("white", "P A S M"),
+    ("flash", "Auto P A S M"),
+    ("info", "Auto P A S M"),
+    ("grid", "Auto P A S M"),
+    ("shape", "Auto P A S M"),
+    ("size", "Auto P A S M"),
+    ("quality", "Auto P A S M"),
+]
+MENU = {mode: [name for name, modes in ORDER if mode in modes.split()] for mode in ("Auto", "P", "A", "S", "M")}
 
 
 def pick(mode, **steps):
