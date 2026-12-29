@@ -36,6 +36,19 @@ static void sensitivity(void)
 		CHECK(e.gain <= stops(AUTO_ISO) - stops(100), "the camera chose ISO %d by itself\n", ISO(e.gain));
 		CHECK(e.time <= stops(20000) || e.gain == stops(AUTO_ISO) - stops(100), "%d us although there is more gain than ISO %d\n", amount(e.time), ISO(e.gain));
 	}
+	for (int k = 0; k < 200000; k++) {	/* ISO Auto minimum and maximum, and the time that a hand can hold */
+		struct live_wish w = { .iso_least = isos[rand() % 26], .iso_most = isos[rand() % 26], .time_us = rand() & 1 ? 0 : 4000 };
+		int most = w.iso_most > w.iso_least ? w.iso_most : w.iso_least, need = rand() % (34 * STOP), slow;
+		struct exposure e;
+
+		camera.state.focal = 160 + rand() % 2000;
+		slow = 1000000 * 10. / 1.5 / camera.state.focal;
+		slow = slow > 20000 ? 20000 : slow;
+		e = decide(&w, need, &camera, &off);
+		most = most > 25600 ? 25600 : most;
+		CHECK(e.gain >= stops(w.iso_least > 25600 ? 25600 : w.iso_least) - stops(100) - 1 && e.gain <= stops(most) - stops(100) + 1, "ISO %d, not %d to %d\n", ISO(e.gain), w.iso_least, w.iso_most);
+		CHECK(w.time_us || (int)amount(e.time) <= slow + slow / 60 || e.gain >= stops(most) - stops(100) - 1, "%d us at %d/10 mm, although ISO %d is below %d\n", amount(e.time), camera.state.focal, ISO(e.gain), most);
+	}
 }
 
 int main(void)

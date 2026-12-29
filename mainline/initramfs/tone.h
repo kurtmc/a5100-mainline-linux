@@ -95,5 +95,5 @@ static inline unsigned int tone_pair(const struct tone *t, unsigned int bright, 
 static void tone_words(unsigned int *uyvy, unsigned int count, const struct tone *t)
 {
 	for (; count; count--, uyvy++)
-		*uyvy = tone_pair(t, bytes13(*uyvy) << 4, bytes02(*uyvy) << 4 | t->rest);
+		*uyvy = tone_pair(t, bytes13(*uyvy) << 4, (bytes02(*uyvy) << 4) + t->rest);
 }

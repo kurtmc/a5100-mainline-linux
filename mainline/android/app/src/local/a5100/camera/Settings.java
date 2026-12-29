@@ -18,6 +18,7 @@ final class Settings {
     static final CaptureRequest.Key<Integer> ISO = new CaptureRequest.Key<>("local.a5100.iso", Integer.class), KELVIN = new CaptureRequest.Key<>("local.a5100.kelvin", Integer.class),
             METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
             PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
+    static final CaptureRequest.Key<Integer> ISO_LEAST = new CaptureRequest.Key<>("local.a5100.isoLeast", Integer.class), ISO_MOST = new CaptureRequest.Key<>("local.a5100.isoMost", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);
     static final CaptureResult.Key<Integer> PHOTO_ISO = new CaptureResult.Key<>("local.a5100.photoIso", Integer.class), OFF = new CaptureResult.Key<>("local.a5100.off", Integer.class);
@@ -41,6 +42,7 @@ final class Settings {
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
+    final Setting isoLeast, isoMost;
     final List<Setting> all = new ArrayList<>();
     final boolean canFocus, canZoom, canFlash, canAperture;
     private final SharedPreferences saved;
@@ -108,6 +110,11 @@ final class Settings {
         peakingColour = add("peakingColour", "Peaking colour", new int[] {0xffffff, 0x0000ff, 0x00ffff}, new String[] {"White", "Red", "Yellow"}, 0x0000ff); // blue, green, red
         assist = add("assist", "Focus magnifier", new int[] {0, 1}, new String[] {"Centre button", "With the wheel"}, 1);
         metering = add("metering", "Metering", new int[] {0, 1, 2}, new String[] {"Multi", "Centre", "Spot"}, 0);
+        v = java.util.Arrays.copyOfRange(iso.values(), 1, iso.size());
+        n = new String[v.length];
+        for (int i = 0; i < v.length; i++) n[i] = Integer.toString(v[i]);
+        isoLeast = add("isoLeast", "ISO Auto minimum", v, n, 100);
+        isoMost = add("isoMost", "ISO Auto maximum", v, n, 3200);
         white = add("white", "White balance", new int[] {CaptureRequest.CONTROL_AWB_MODE_AUTO, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
                 CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, -KELVIN_BY_HAND}, new String[] {"AWB", "Daylight", "Shade", "Cloudy", "Lamp", "Fluor.", "Kelvin"}, CaptureRequest.CONTROL_AWB_MODE_AUTO);
         v = new int[75];
@@ -142,6 +149,7 @@ final class Settings {
         if (s == time) return m == S || m == M;
         if (s == aperture) return canAperture && (m == A || m == M);
         if (s == iso || s == metering || s == white) return m != AUTO;
+        if (s == isoLeast || s == isoMost) return m != AUTO && iso.value() == 0;
         if (s == brighter) return m == P || m == A || m == S || m == M && iso.value() == 0;
         if (s == kelvin) return m != AUTO && white.value() == -KELVIN_BY_HAND;
         if (s == focus) return canFocus;
@@ -173,6 +181,8 @@ final class Settings {
         b.set(APERTURE, counts(aperture) ? aperture.value() / 100f : m == P && shift != 0 ? shifted() : 0f);
         b.set(ISO, counts(iso) ? iso.value() : 0);
         b.set(METERING, counts(metering) ? metering.value() : 0);
+        b.set(ISO_LEAST, counts(isoLeast) ? isoLeast.value() : 0);
+        b.set(ISO_MOST, counts(isoMost) ? isoMost.value() : 0);
         b.set(LINES, shape.value());
         b.set(HALF, size.value());
         b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());

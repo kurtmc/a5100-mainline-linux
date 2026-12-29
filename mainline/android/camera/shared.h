@@ -24,6 +24,7 @@ struct live_wish {
 	unsigned int kelvin;			/* white balance, 0: the camera decides */
 	unsigned int hold;			/* HOLD_: stays as it is now */
 	unsigned int metering, spot_x, spot_y;	/* METER_SPOT: where, in thousandths of the picture */
+	unsigned int iso_least, iso_most;	/* what the camera may choose. 0: ISO 100 and 3200 */
 	unsigned int focus, distance;		/* FOCUS_BY_HAND: distance in thousandths of a dioptre, 0 is far away */
 	unsigned int focus_x, focus_y, focus_size;	/* what to look at, in thousandths. Size 0: the camera decides */
 	unsigned int focus_start, focus_stop;	/* one more each time */

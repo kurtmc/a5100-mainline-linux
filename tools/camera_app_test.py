@@ -20,6 +20,8 @@ ORDER = [
     ("focus", "Auto P A S M"),
     ("area", "Auto P A S M"),
     ("metering", "P A S M"),
+    ("isoLeast", "P A S M"),  # only with ISO Auto
+    ("isoMost", "P A S M"),
     ("white", "P A S M"),
     ("flash", "Auto P A S M"),
     ("info", "Auto P A S M"),
@@ -51,7 +53,10 @@ CASES = {
     "first": ([], [photo(20005, 510, 350, 0, distance=1000)]),
     "auto": (pick("Auto"), [photo(20005, 510, 350, 0)]),
     "iso": (["DPAD_RIGHT"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(63488, 160, 350, 0)]),  # the button on the right opens the ISO dial, three more steps turn it to 160
-    "iso most": (pick("P", iso=25), [photo(398, 25600, 350, 0)]),
+    "iso25600": (pick("P", iso=25), [photo(398, 25600, 350, 0)]),
+    "least": (pick("P", isoLeast=10), [photo(10159, 1000, 350, 0)]),
+    "most": (pick("P", isoMost=-12), [photo(50800, 200, 350, 0)]),
+    "darkest": (pick("S", time=9, isoMost=9), [photo(1953, 5210, 350, 0)]),
     "brighter": (["DPAD_DOWN"] + ["DPAD_RIGHT"] * 3 + ["BACK"], [photo(20005, 1010, 350, 3)]),
     "darker": (["DPAD_DOWN"] + ["DPAD_LEFT"] * 4 + ["BACK"], [photo(20005, 200, 350, -4)]),
     "aperture": (pick("A", aperture=2), [photo(20005, 2015, 710, 0)]),  # from f/5.6 on
