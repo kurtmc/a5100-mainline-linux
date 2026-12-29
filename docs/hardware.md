@@ -10,6 +10,7 @@ Addresses are physical. "Measured" means seen on a camera, "traced" means read f
 - A normal start turns on two kinds of watchdog, 500 ms each (`wdt.c` in Sony's kernel). Every core has its own (0xf8000620). A second one watches the whole camera (0xf2402000), and only core 0 feeds it, from its timer tick. All must be fed or stopped during the switch.
 - Sony's kernel log at 0x834e0000 (128 KB) survives restarts. It shows how far a failed switch got.
 - Writing the L2 controller's offset 0x77c throws away unsaved data. 0x7fc saves it first. On a running system the first one resets the camera.
+- Measured (`tools/memory_speed.c`): an instruction takes 2.0 ns. An access that depends on the one before takes 6 ns in the first-level cache, 42 to 52 ns in the second-level cache and 190 to 300 ns in memory.
 - Restart: write 0x11 to 0xf2915044.
 
 ## Clocks and pins

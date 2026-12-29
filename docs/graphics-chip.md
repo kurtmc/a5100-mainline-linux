@@ -87,6 +87,8 @@ The copy engine converts between tiles and lines only right if the width is a mu
 
 The chip has no memory protection. The kernel driver only lets fills, copies and lists start and end in RAM, but it does not read the addresses inside of a list.
 
+The chip needs memory in one piece. Linux can lend an area for that to other uses until it is needed (CMA), but on this small machine it does not always get it back in time: after 8 to 13 starts of apps under load a window got no memory, and SurfaceFlinger ended itself. So the kernel driver takes 16 MB for uncached and 24 MB for cached buffers when it starts (`pool_mb`), and asks Linux only for what does not fit. Android uses 23 to 35 MB of it. `/sys/kernel/debug/dri/*/memory` shows the use.
+
 ## Instructions
 
 Vertex and pixel programs share one set of instructions, the program memory, 256 constants and an operand table of 128 entries. `tools/gpu/isa.py` describes the bits. It is not the instruction set of the PICA200.
