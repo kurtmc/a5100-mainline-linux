@@ -72,6 +72,7 @@ static int own_device(const char *device)
 		unlink(new);
 		if (chown(path, 0, 1004) || chmod(path, 0660) || link(path, new))
 			printf("Android will not see the input device of our own\n");
+		unlink(path);	/* else an Android that could open it gets everything twice */
 		break;
 	}
 	rest(1500);	/* until Android has seen it */

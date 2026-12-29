@@ -71,14 +71,18 @@ enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_AP
     OWN_ISO_LEAST, OWN_ISO_MOST,
     OWN_NOISE,
     OWN_RANGE,
-    OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
+    OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE,
+    OWN_ZEBRA,
+    OWN_END };
 static const struct { const char* name; int type; char use; } OWN[] = {  // use: q in requests, r in results, c a property of the camera
     {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'}, {"lines", TYPE_INT32, 'q'}, {"half", TYPE_INT32, 'q'}, {"peaking", TYPE_INT32, 'q'}, {"closer", TYPE_INT32, 'q'},
     {"isoLeast", TYPE_INT32, 'q'}, {"isoMost", TYPE_INT32, 'q'},
     {"noise", TYPE_INT32, 'q'},
     {"range", TYPE_INT32, 'q'},
     {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
-    {"able", TYPE_INT32, 'c'}};
+    {"able", TYPE_INT32, 'c'},
+    {"zebra", TYPE_INT32, 'q'},
+};
 static_assert(sizeof OWN / sizeof *OWN == OWN_END - OWN_TIME);
 static const char OWN_SECTION[] = "local.a5100";
 
@@ -255,6 +259,7 @@ static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     p.set<int32_t>(OWN_NOISE, {NOISE_NORMAL});
     p.set<int32_t>(OWN_RANGE, {RANGE_OFF});
     p.set<float>(OWN_APERTURE, {0});
+    p.set<int32_t>(OWN_ZEBRA, {0});
     p.bytes(ANDROID_CONTROL_AE_LOCK, {0});
     p.bytes(ANDROID_CONTROL_AE_ANTIBANDING_MODE, {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
     p.bytes(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, {ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE});
@@ -445,7 +450,8 @@ struct Cut {
 };
 
 // peaking: 0, or a limit << 24 and the colour of sharp edges as blue, green, red. Only for our own app, whose picture needs no scaling.
-static void to_rgba(const uint8_t* from, int from_width, int from_height, const Cut& c, uint8_t* to, int stride, uint32_t peaking) {
+// zebra: 0, or how bright a point is that gets stripes
+static void to_rgba(const uint8_t* from, int from_width, int from_height, const Cut& c, uint8_t* to, int stride, uint32_t peaking, uint32_t zebra) {
     for (int j = 0; j < c.height; j++) {
         const uint8_t* row = from + c.y[j] * from_width * 2;
         uint32_t* out = reinterpret_cast<uint32_t*>(to) + j * stride;
@@ -456,6 +462,7 @@ static void to_rgba(const uint8_t* from, int from_width, int from_height, const 
         if (c.whole) {
             const uint32_t* pairs = reinterpret_cast<const uint32_t*>(row) + c.x[0] / 2;
             colour_line(out, pairs, c.width);
+            if (zebra) zebra_line(out, pairs, c.width, zebra, j);
             if (peaking >> 24 && c.y[j] && c.y[j] < from_height - 1) peak_line(out, pairs, from_width, c.width, peaking >> 24, peaking | 0xff000000u);
             continue;
         }
@@ -628,7 +635,7 @@ class Session : public BnCameraDeviceSession {
             if (good) {
                 Cut c(hardware.about(), o.to->width, o.to->height);
                 if (o.to->format == HAL_PIXEL_FORMAT_YCbCr_420_888) to_yuv(picture, hardware.about().width, c, o.to->at, o.to->stride, o.to->height);
-                else to_rgba(picture, hardware.about().width, hardware.about().height, c, o.to->at, o.to->stride, settings.get<int32_t>(OWN_PEAKING, 0));
+                else to_rgba(picture, hardware.about().width, hardware.about().height, c, o.to->at, o.to->stride, settings.get<int32_t>(OWN_PEAKING, 0), settings.get<int32_t>(OWN_ZEBRA, 0));
                 o.to->written();
             } else {
                 error(w.number, o.stream, ErrorCode::ERROR_BUFFER);
