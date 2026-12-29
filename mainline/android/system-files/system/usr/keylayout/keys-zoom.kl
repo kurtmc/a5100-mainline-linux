@@ -1,2 +1,5 @@
 key 418   ZOOM_IN
 key 419   ZOOM_OUT
+# the lever pushed all the way. The camera app tells them apart by their number
+key 202   ZOOM_IN
+key 203   ZOOM_OUT

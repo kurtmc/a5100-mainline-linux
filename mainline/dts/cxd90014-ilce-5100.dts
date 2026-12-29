@@ -150,13 +150,13 @@
 
 		button-wide-fast {
 			label = "Zoom out, fast";
-			linux,code = <KEY_ZOOMOUT>;
+			linux,code = <KEY_PROG4>;
 			press-threshold-microvolt = <215000>;
 		};
 
 		button-tele-fast {
 			label = "Zoom in, fast";
-			linux,code = <KEY_ZOOMIN>;
+			linux,code = <KEY_PROG3>;
 			press-threshold-microvolt = <317000>;
 		};
 

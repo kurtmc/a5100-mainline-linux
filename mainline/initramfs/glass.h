@@ -135,6 +135,23 @@ static void finder_wish(struct finder *f, struct lens *l, volatile struct live_s
 	state->focus_number = f->started;
 }
 
+/* The zoom runs: every focal length has its own places for the focus, so a search now would find nothing */
+static void finder_rest(struct finder *f, volatile struct live_state *state)
+{
+	if (f->search.state == SEARCH_RESTS)
+		return;
+	f->search.state = SEARCH_RESTS;
+	state->focus = FOCUS_RESTS;
+}
+
+static void finder_zoomed(struct finder *f, struct lens *l, volatile struct live_state *state, unsigned int closest)
+{
+	if (f->mode == FOCUS_BY_HAND)
+		finder_send(f, l, glass_place(l, f->distance, closest));
+	else if (!f->locked)
+		state->focus = FOCUS_RESTS;	/* FOCUS_FOLLOW searches again */
+}
+
 static void finder_picture(struct finder *f, struct lens *l, volatile struct live_state *state, const struct live_wish *w, unsigned int at, unsigned int sharp)
 {
 	int is;
@@ -166,7 +183,7 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 	static struct finder f;
 	static struct live_wish wish;
 	unsigned int seen = 0, moved = 0, since = now_us(), now;
-	int priority = 9, state = -1, asked = 0;
+	int priority = 9, state = -1, asked = 0, zoomed = 0;
 
 	use_cores(4);
 	syscall(__NR_sched_setscheduler, 0, 1 /* SCHED_FIFO */, &priority);
@@ -184,12 +201,12 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 			since = now;
 		}
 		if (l.state != LENS_RUNS) {
-			s->able &= ~(ABLE_APERTURE | ABLE_FOCUS);
+			s->able &= ~(ABLE_APERTURE | ABLE_FOCUS | ABLE_ZOOM);
 			g->aperture = g->steady = g->searching = 0;
 			f.search.state = SEARCH_RESTS;
 			f.distance = ~0u;
 			s->state.focus = FOCUS_RESTS;
-			asked = 0;
+			asked = zoomed = 0;
 			if ((l.state == LENS_NONE || l.state == LENS_GONE) && now - since > (l.state == LENS_NONE ? 1000000 : 30000000)) {	/* is there one now? */
 				since = now;
 				if (!pin_get(LENS_IS_THERE))
@@ -209,7 +226,7 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 		s->closest = CLOSEST;
 		s->state.distance = l.focus <= l.focus_far ? 0 : divide((l.focus - l.focus_far) * CLOSEST, l.focus_near - l.focus_far);
 		__sync_synchronize();
-		s->able |= (l.widest < l.narrowest ? ABLE_APERTURE : 0) | (lens_able(&l, 0x1d) ? ABLE_FOCUS : 0);
+		s->able |= (l.widest < l.narrowest ? ABLE_APERTURE : 0) | (lens_able(&l, 0x1d) ? ABLE_FOCUS : 0) | (l.id == LENS_KIT && lens_able(&l, 0x1e) ? ABLE_ZOOM : 0);
 
 		if (g->open && g->open != asked) {
 			asked = g->open;
@@ -225,13 +242,21 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 
 		if (wishes_read(s, &wish, &seen))
 			finder_wish(&f, &l, &s->state, &wish, CLOSEST);
+		lens_zoom(&l, g->resting || !(s->able & ABLE_ZOOM) ? 0 : wish.zoom);
+		if (l.zooms)
+			finder_rest(&f, &s->state);
+		else if (zoomed) {
+			printf("zoom: %u.%u mm\n", l.focal / 10, l.focal % 10);
+			finder_zoomed(&f, &l, &s->state, CLOSEST);
+		}
+		zoomed = l.zooms;
 		if (!f.there && (((int)l.focus - f.goal < 3 && f.goal - (int)l.focus < 3) || now - f.sent > ARRIVES))
 			f.there = now | 1;
 		if (g->resting && f.there)
 			f.there = now | 1;
 		if (g->picture != f.picture) {
 			f.picture = g->picture;
-			if (!g->resting)
+			if (!g->resting && !l.zooms)
 				finder_picture(&f, &l, &s->state, &wish, g->picture_at, g->sharp);
 		}
 		g->searching = f.search.state != SEARCH_RESTS;

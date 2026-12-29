@@ -69,10 +69,10 @@ def fetch(cam, sh):
     if not fetch_writes(cam, sh): return False
     for name, area in MEMORY.items(): copy(cam, sh, name + '.mem', *area)
     return True
-def record(what, fetch):
+def record(what, fetch, seconds=400):
     """Start the watcher, wait until the camera has reported the cable as out and in again, and fetch."""
     service(start); h.wait_usb('054c:08e7', 30)
-    say('READY: the camera reports the cable as out by itself, brings up live view and ' + what); end = time.time() + 400; gone = None
+    say('READY: the camera reports the cable as out by itself, brings up live view and ' + what); end = time.time() + seconds; gone = None
     while time.time() < end:  # out means gone for 8 s, the camera also drops off for a second by itself
         if '054c:08e7' in h.usb():
             if gone and time.time() - gone > 8: break

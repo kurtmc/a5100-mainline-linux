@@ -25,6 +25,7 @@ static unsigned int body_size, body_from, body_until;
 static enum { OFF, RISES, RAISED, LINE, PORT, LISTENS, RUNS, FASTER, FASTER_PORT, STUCK } lens = OFF;
 static unsigned int lens_fast, lens_talks, lens_line, event_at, sim_sync, syncs, silent, order, talk_until;
 static unsigned int sim_number = 0xa9, sim_aperture = 0x13c5, sim_wanted = 0x13bd, sim_focus = 0x4042, sim_target = 0x4042, sim_moves, sim_starts, sim_sleeps, sim_03, sim_04, sim_said, motor_at, sim_cuts, sim_new /* since it had no supply: only the low speed until 0c */, supply = 1, supply_at, sim_away;	/* sim_away: the program under test does not look, bytes may get lost */
+static unsigned int sim_zoom, sim_zoom_end, sim_zooms, sim_zoom_stops, sim_focal = 1650;	/* 1/100 mm */
 #define SIM_FAR 0x3ef4
 #define SIM_NEAR 0x42c6
 
@@ -135,6 +136,14 @@ static void sim_hears(void)
 			FAIL("04 begins %u us after the sync", since);
 		if (length > 22) {
 			p += 13;
+			if (*p == 0x1e) {	/* as recorded: ffff or 0000, and 700, 1465 or 0 */
+				unsigned int end = p[1] | p[2] << 8, speed = p[3] | p[4] << 8;
+				if ((end != 0 && end != 0xffff) || (speed != 700 && speed != 1465 && speed) || (!speed && (end || !sim_zoom)))
+					FAIL("zoom to %x with speed %u", end, speed);
+				sim_zoom = speed; sim_zoom_end = end; sim_zooms++; sim_zoom_stops += !speed;
+				p += 5; length -= 5;
+				if (length == 22) goto zoomed;
+			}
 			if (*p == 0x1d && length == 27) {
 				int v = (short)(p[1] | p[2] << 8);
 				if (p[3] || (p[4] && p[4] != 4))
@@ -149,6 +158,7 @@ static void sim_hears(void)
 				FAIL("part %02x behind 04, %u bytes in all", *p, length);
 			}
 		}
+zoomed:
 		sim_04++; silent = 0;
 	} else {
 		FAIL("part %02x", b[5]);
@@ -167,7 +177,12 @@ static void sim_picture(void)
 	sim_focus += left > 90 ? 90 : left < -90 ? -90 : left;
 	if (sim_aperture < (sim_wanted < 0x13c5 ? 0x13c5 : sim_wanted)) sim_aperture += 21;	/* a real lens moved 21 in a picture */
 	if (sim_aperture > (sim_wanted < 0x13c5 ? 0x13c5 : sim_wanted)) sim_aperture = sim_wanted < 0x13c5 ? 0x13c5 : sim_wanted;
+	if (sim_zoom) {	/* the real one took 135 pictures from end to end with 700 and 64 with 1465 */
+		unsigned int step = sim_zoom == 700 ? 24 : 50;
+		sim_focal = sim_zoom_end ? (sim_focal + step > 4850 ? 4850 : sim_focal + step) : sim_focal < 1650 + step ? 1650 : sim_focal - step;
+	}
 	memcpy(b, real_05, 96);
+	b[24] = sim_focal / 10; b[25] = sim_focal / 10 >> 8;
 	b[0] = b[2] = sim_aperture; b[1] = b[3] = sim_aperture >> 8;
 	sim_say(1, sim_number, 5, b, 96, 15000);
 	memcpy(b, real_06, 39);

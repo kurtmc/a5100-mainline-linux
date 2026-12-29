@@ -58,6 +58,7 @@ int main(int argc, char **argv)
 	run(500);
 	CHECK(l.aperture == 0x13c5 && l.wanted == 0x13bd, "aperture %x after opening\n", l.aperture);
 	lens_aperture(&l, 20 * 384);
+	run(100);
 	CHECK(l.wanted == 0x1900, "the lens would close to %x\n", l.wanted);
 	CHECK(lens_focus_to(&l, 0), "no focus\n");
 	run(500);
@@ -68,6 +69,22 @@ int main(int argc, char **argv)
 	CHECK(l.focus == SIM_FAR + 60, "focus %x\n", l.focus);
 	lens_focus_to(&l, 0x7fff); run(100); lens_focus_stop(&l); run(200);
 	CHECK(l.focus > SIM_FAR + 60 && l.focus < SIM_NEAR && sim_focus == sim_target, "focus %x, no stop\n", l.focus);
+	run(300);
+	lens_aperture(&l, 0);
+	lens_zoom(&l, 1); run(1000);
+	CHECK(l.focal > 260 && l.focal < 320 && sim_zoom == 700, "%u after a second of slow zoom\n", l.focal);
+	lens_zoom(&l, 0); run(200);
+	unsigned int rests = l.focal, stops = sim_zoom_stops;
+	run(500);
+	CHECK(l.focal == rests && stops == 1 && sim_zoom_stops == 1, "zoom %u then %u, %u stops\n", rests, l.focal, sim_zoom_stops);
+	lens_zoom(&l, 2); run(1500);
+	CHECK(l.focal == 485 && l.widest == 0x13bd + 344 && l.wanted == l.widest, "long end: %u, f %x, asked %x\n", l.focal, l.widest, l.wanted);
+	unsigned int orders = sim_zooms;
+	run(500); lens_zoom(&l, 0); run(200);
+	CHECK(sim_zooms == orders && sim_zoom_stops == 1, "%u orders at the end, %u stops\n", sim_zooms - orders, sim_zoom_stops);
+	lens_zoom(&l, -2); lens_focus_by(&l, 5); run(1600);
+	CHECK(l.focal == 165 && l.widest == 0x13bd && l.wanted == 0x13bd, "short end: %u, f %x\n", l.focal, l.widest);
+	lens_zoom(&l, 0);
 	run(6000);	/* the numbers begin again after ef */
 	if (getenv("LEAVES")) {
 		sim_away = 1;

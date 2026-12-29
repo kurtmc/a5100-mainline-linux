@@ -35,8 +35,8 @@ def selftest(cam):
     adc, bank = (lambda ch, v: 'mem w 0x%x %d' % (0xf2407100 + 4 * ch, v)), (lambda b, v: 'mem w 0x%x 0x%x' % (0xf2910050 + 0x100 * b, v))
     rest = lambda ch: adc(ch, 1022)
     cases = [('KEY_ENTER', adc(1, 0), rest(1)), ('KEY_UP', adc(1, 177), rest(1)), ('KEY_RIGHT', adc(1, 677), rest(1)), ('KEY_DOWN', adc(1, 506), rest(1)),
-             ('KEY_LEFT', adc(1, 354), rest(1)), ('KEY_HELP', adc(0, 10), rest(0)), ('KEY_ZOOMOUT', adc(3, 481), rest(3)), ('KEY_ZOOMOUT', adc(3, 199), rest(3)),
-             ('KEY_ZOOMOUT', adc(3, 249), rest(3)), ('KEY_ZOOMIN', adc(3, 410), rest(3)), ('KEY_ZOOMIN', adc(3, 317), rest(3)),
+             ('KEY_LEFT', adc(1, 354), rest(1)), ('KEY_HELP', adc(0, 10), rest(0)), ('KEY_ZOOMOUT', adc(3, 481), rest(3)), ('KEY_PROG4', adc(3, 199), rest(3)),
+             ('KEY_PROG4', adc(3, 249), rest(3)), ('KEY_ZOOMIN', adc(3, 410), rest(3)), ('KEY_PROG3', adc(3, 317), rest(3)),
              ('KEY_CAMERA_FOCUS', bank(0, 0xe508), bank(0, 0xed0a)), ('KEY_CAMERA', bank(0, 0xcd0a), bank(0, 0xed0a)), ('KEY_RECORD', bank(10, 0), bank(10, 0x400))]
     bad = 0
     for want, press, release in cases:

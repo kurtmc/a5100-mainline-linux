@@ -30,8 +30,8 @@ static unsigned int *memory(unsigned int a)
 	static char *lists;
 
 	if (!lists)
-		lists = mmap(0, 0x20000, PROT_READ | PROT_WRITE, MAP_SHARED, open(MEM, O_RDWR), 0x96190000);
-	return (unsigned int *)(lists + a - 0x96190000);
+		lists = mmap(0, 0x100000, PROT_READ | PROT_WRITE, MAP_SHARED, open(MEM, O_RDWR), 0x96100000);
+	return (unsigned int *)(lists + a - 0x96100000);
 }
 
 static int listed(const unsigned int (*list)[2], unsigned int n, unsigned int a, unsigned int v)
@@ -116,7 +116,7 @@ static unsigned int rd(unsigned int a)
 	case 0xf3441320: return 0x92ec0000;
 	case 0xf38812a0: return *reg(a) ? *reg(a) : 0x14a28800;
 	}
-	return a >= 0x96190000 && a < 0x961b0000 ? *memory(a) : sim_rd(a);
+	return a >= 0x96100000 && a < 0x96200000 ? *memory(a) : sim_rd(a);
 }
 
 /* Walk the list like the DMA channel does. Returns which raw picture goes where. */
@@ -125,7 +125,7 @@ static void fix(void)
 	unsigned int e = list_at - 16, from = 0, to = 0, strips = 0, n = 0;
 
 	for (; e; e = *memory(e + 8), n++) {
-		if (e < 0x96190000 || e >= 0x961a4000 || n > 65) FAIL("list leads to %x", e);
+		if (e < 0x96100000 || e >= 0x96200000 || n > 65) FAIL("list leads to %x", e);
 		if (*memory(e + 4) != 0xf388b000) continue;
 		if (!strips++) { from = memory(*memory(e))[1]; to = memory(*memory(e))[6]; }
 	}
@@ -155,7 +155,7 @@ static int sim_play(const unsigned int *op, unsigned int count)
 static void wr(unsigned int a, unsigned int v)
 {
 	if (photo_step) FAIL("live view writes %x before it has its settings again", a);
-	if (a >= 0x96190000 && a < 0x961a4000) {
+	if (a >= 0x96100000 && a < 0x96200000) {
 		if (fix_until) FAIL("list changed while it is used");
 		*memory(a) = v;
 	} else if (a == 0x94ad1800) {

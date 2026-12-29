@@ -17,6 +17,8 @@
 #define LENS_OUT	LENS_MEMORY
 #define LENS_IN		(LENS_MEMORY + 0x400)
 #define LENS_IN_SIZE	512		/* as Sony has it */
+#include "divide.h"
+
 #define LENS_PORT	0xf2001000u
 #define LENS_DMA	0xf0102000u
 #define LENS_KIT	0x8019		/* E PZ 16-50mm F3.5-5.6 OSS */
@@ -27,7 +29,7 @@ enum lens_state { LENS_NONE, LENS_SLEEP, LENS_SLEEPS, LENS_PARKED, LENS_REST, LE
 struct lens {
 	enum lens_state state;		/* LENS_RUNS: everything below is true */
 	unsigned int id, type;
-	unsigned int aperture, widest, narrowest;	/* in 256ths of a stop, f/1 is 4096. lens_stops() gives the unit of light.h. widest is that of the shortest focal length */
+	unsigned int aperture, widest, narrowest;	/* in 256ths of a stop, f/1 is 4096. lens_stops() gives the unit of light.h. widest is that of the focal length now */
 	unsigned int focus, focus_far, focus_near;	/* the motor's position */
 	unsigned int focus_flags, distance;	/* as the lens sends them: 06 byte 0 and 05 bytes 20 and 21 */
 	unsigned int focal, focal_marked;	/* mm * 10 */
@@ -35,8 +37,9 @@ struct lens {
 	unsigned int pictures, sent, bad, lost, tries;	/* messages 05, messages of the camera, damaged ones, pictures without an answer from us, starts */
 	unsigned int faults;		/* messages in which the lens reports a fault of its own, the last one is in fault[] */
 	unsigned char fault[7];
+	int zoom, zooms;		/* what lens_zoom() was told, and what the motor was told last. 0: rests */
 
-	unsigned int since, stepped, sending, fast, asked, answer, number, heard, news, stale, sync, said, turn, order_size, wanted, pin_7_11, polite, refused, cold;
+	unsigned int since, stepped, sending, fast, asked, answer, number, heard, news, stale, sync, said, turn, order_size, wanted, wide_open, aim, zoom_focal, zoom_still, pin_7_11, polite, refused, cold;
 	unsigned char reply[256], order[LENS_ORDER], in[LENS_IN_SIZE + 64];
 };
 
@@ -394,7 +397,7 @@ static void lens_answered(struct lens *l)
 		}
 		break;
 	case ASK_RANGE:
-		l->widest = two(r + 1);
+		l->widest = l->wide_open = two(r + 1);
 		l->narrowest = two(r + 3);
 		if (!l->wanted)
 			l->wanted = l->widest;
@@ -413,6 +416,45 @@ static void lens_answered(struct lens *l)
 	}
 }
 
+/*
+ * The aperture that is wide open at a focal length, in 256ths of a stop more than at the short end. What Sony's software asked for while the kit lens zoomed; the way back differs by up to 41 from the way out.
+ * For another lens it stays that of the short end, and the lens opens as far as it can.
+ */
+static unsigned int lens_narrows(const struct lens *l)
+{
+	static const unsigned short focal[] = { 165, 180, 200, 230, 260, 300, 340, 370, 420, 485 }, more[] = { 0, 22, 56, 122, 166, 203, 281, 312, 331, 344 };
+
+	if (l->id != LENS_KIT || l->focal <= focal[0])
+		return 0;
+	for (unsigned int i = 1; i < sizeof(focal) / sizeof(focal[0]); i++)
+		if (l->focal < focal[i])
+			return more[i - 1] + divide((more[i] - more[i - 1]) * (l->focal - focal[i - 1]), focal[i] - focal[i - 1]);
+	return more[9];
+}
+
+/*
+ * The zoom motor: an order with every picture while it runs, 1e, the end to go to (ffff long, 0000 short), the speed. A light push of the lever is 700 and a full one 1465, there is no other in the recording.
+ * One order with speed 0 stops the lens on its way. At the end Sony's software just sends no more.
+ */
+static unsigned int lens_zoom_order(struct lens *l, unsigned char *p)
+{
+	unsigned int speed = l->zoom == 0 ? 0 : l->zoom == 1 || l->zoom == -1 ? 700 : 1465, end = l->zoom > 0 ? 0xffff : 0;
+
+	l->zoom_still = l->focal == l->zoom_focal ? l->zoom_still + 1 : 0;
+	l->zoom_focal = l->focal;
+	if (l->zoom && (l->zoom_still > 25 || (l->id == LENS_KIT && (l->zoom > 0 ? l->focal >= 485 : l->focal <= 165)))) {	/* it is there */
+		l->zooms = 0;
+		return 0;
+	}
+	if (!l->zoom && !l->zooms)
+		return 0;
+	p[0] = 0x1e;
+	p[1] = end; p[2] = end >> 8;
+	p[3] = speed; p[4] = speed >> 8;
+	l->zooms = l->zoom;
+	return 5;
+}
+
 /* The camera's part of a picture. The values that are not explained are those of Sony's live view. */
 static void lens_speak(struct lens *l, unsigned int sync_at)
 {
@@ -424,6 +466,8 @@ static void lens_speak(struct lens *l, unsigned int sync_at)
 		l->turn = 0;
 	}
 	if (l->turn == 0 && l->news && us >= 8500 && us < 14000) {	/* Sony: 8500 to 9500 us after the sync, then 10000 to 11500 */
+		l->widest = l->wide_open + lens_narrows(l);
+		l->wanted = l->aim < l->widest ? l->widest : l->aim > l->narrowest ? l->narrowest : l->aim;
 		unsigned char p[24] = { 0x03, 0x3f, 0x75, 0, l->wanted, l->wanted >> 8, l->wanted, l->wanted >> 8, 0x1c, 0, 0, 2, 0, 0, 2, 0, 3, 1, 0, 0, 0, 0x2f, 0x15, 0x16 };
 
 		p[12] = p[13] = l->pictures & 1;
@@ -431,11 +475,12 @@ static void lens_speak(struct lens *l, unsigned int sync_at)
 		l->news = 0;
 		l->turn = 1;
 	} else if (l->turn == 1 && us >= 10000 && us < 16000) {
-		unsigned char p[14 + LENS_ORDER] = { 0x04, 0, 0, 0x19, 0x83, 0, 0, 0x33, 0x1b, 0, 0, 0x31 };
+		unsigned char p[14 + 5 + LENS_ORDER] = { 0x04, 0, 0, 0x19, 0x83, 0, 0, 0x33, 0x1b, 0, 0, 0x31 };
+		unsigned int n = 14 + lens_zoom_order(l, p + 14);
 
 		for (unsigned int i = 0; i < l->order_size; i++)	/* [1967c8] */
-			p[14 + i] = l->order[i];
-		lens_send(l, 1, l->number, p, 14 + l->order_size);
+			p[n++] = l->order[i];
+		lens_send(l, 1, l->number, p, n);
 		l->order_size = 0;
 		l->turn = 2;
 	}
@@ -621,9 +666,7 @@ static int lens_stops(unsigned int aperture) { return ((int)aperture - 4096) * 3
 /* The aperture from now on, in 384ths of a stop from f/1. The lens closes and opens it by itself, lens.aperture tells where it is. */
 static void lens_aperture(struct lens *l, int stops)
 {
-	unsigned int v = 4096 + stops * 2 / 3;
-
-	l->wanted = v < l->widest ? l->widest : v > l->narrowest ? l->narrowest : v;
+	l->aim = 4096 + stops * 2 / 3;
 }
 
 /* Is there a part n that the lens knows? [1ada2c] */
@@ -655,6 +698,15 @@ static int lens_focus_stop(struct lens *l)
 	l->order[0] = 0x1c;
 	l->order_size = 1;
 	return 1;
+}
+
+/* The zoom from now on: 1 longer, -1 shorter, 2 and -2 fast, 0 stop. At the end it rests until it is told something else. */
+static void lens_zoom(struct lens *l, int speed)
+{
+	if (l->state != LENS_RUNS || !lens_able(l, 0x1e) || speed == l->zoom)
+		return;
+	l->zoom = speed > 2 ? 2 : speed < -2 ? -2 : speed;
+	l->zoom_still = 0;
 }
 
 /* NULL: one that this program has no name for, then id and focal length have to do */

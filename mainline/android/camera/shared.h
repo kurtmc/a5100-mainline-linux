@@ -28,7 +28,7 @@ struct live_wish {
 	unsigned int focus_x, focus_y, focus_size;	/* what to look at, in thousandths. Size 0: the camera decides */
 	unsigned int focus_start, focus_stop;	/* one more each time */
 	unsigned int flash;
-	int zoom;				/* the speed of the lens motor. Above 0: closer */
+	int zoom;				/* 1: closer, 2: closer and fast, -1 and -2: wider, 0: rests */
 	unsigned int quality;			/* of the photo's JPEG file */
 	unsigned int lines;			/* of the photo, from its middle: LINES_16_9. Anything else: all */
 	unsigned int half;			/* 1: the photo gets half of the width and height */

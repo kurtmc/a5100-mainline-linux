@@ -1,16 +1,16 @@
 #pragma once
 /*
  * The first step from a raw picture to a visible one: the raw engine corrects it to 1024x684, in 16 strips. A DMA channel feeds the engine from a list that Sony's software left in memory.
- * There are two lists, so that one can be ready for each raw buffer. They lead to places in the memory that Linux uses. Those are replaced, and nothing starts unless every address is above that memory.
+ * There are two lists, so that one can be ready for each raw buffer. Sony's software has many places for lists and takes the next two whenever live view starts, so we look for them. They lead to places in the memory that Linux uses. Those are replaced, and nothing starts unless every address is above that memory.
  * The result is in a packed format. The display's camera layer reads it (view.c), and so do the scalers (colour.c). The includer has rd() and wr().
  */
 #include "colour.h"
 #include "clocks.h"
 
-#define LIST_A		0x96190180u
-#define LIST_B		0x96199980u
-#define LIST_DATA	0x96190000u
-#define LIST_DATA_END	0x961a4000u
+#define LIST_PLACES		0x96144000u	/* for lists. Seen in the ones from 9617d000 to 961e5800 */
+#define LIST_PLACES_END	0x96200000u
+#define LIST_PLACE		0x9800u
+#define LIST_START	0x180u		/* before it and after it are the words that it sends */
 #define ENTRIES		66		/* two for the whole picture, then four for each strip */
 #define STRIPS		16
 #define ON_BUS(a)	((a) - 0x80000000u)
@@ -33,10 +33,24 @@ static void stop(const char *why, unsigned int a, unsigned int b)
 	exit(1);
 }
 
+static unsigned int correct_list[2];
+
+/* The lists whose first entry sends one word to 0xf3886018. The other kind there begins with 121 words to 0xf3884010. */
+static void correct_find(void)
+{
+	int n = 0;
+
+	for (unsigned int a = LIST_PLACES + LIST_START; a < LIST_PLACES_END && n < 2; a += LIST_PLACE)
+		if (rd(a + 4) == 0xf3886018 && (rd(a + 12) & 0xfff) == 1 && rd(a + 8) == a + 16)
+			correct_list[n++] = a;
+	if (n < 2)
+		stop("lists for the correction, found only", n, 0);
+}
+
 /* Lead a list from the raw picture to the place for the corrected one, and end it after this picture. */
 static void correct_prepare(unsigned int list, unsigned int raw, unsigned int fixed)
 {
-	unsigned int entry = list, strip = 0;
+	unsigned int entry = list, strip = 0, data = list - LIST_START;
 
 	if ((rd(0xf2a300b0) | SHUTTER_CLOCKS) != 0xf7ffffee || rd(0xf2a30020) != 0x0107030e)
 		stop("the clocks of live view are not on", rd(0xf2a300b0), rd(0xf2a30020));
@@ -49,7 +63,7 @@ static void correct_prepare(unsigned int list, unsigned int raw, unsigned int fi
 			if (to != 0xf3886018 || words != 1)
 				stop("first entry", to, words);
 			wr(entry, FILL);
-		} else if (from < LIST_DATA || from + 4 * words > LIST_DATA_END || from & 3 || to >> 16 != 0xf388) {
+		} else if (from < data || from + 4 * words > data + LIST_PLACE || from & 3 || to >> 16 != 0xf388) {
 			stop("entry", entry, from);
 		}
 		if (i < ENTRIES - 1 && rd(entry + 8) != entry + 16)

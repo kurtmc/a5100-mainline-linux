@@ -6,7 +6,7 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 |---|---|
 | Start | 99 s from the start script to the home screen, measured on the camera |
 | Touch, home screen, Settings, Files, Gallery | work |
-| Camera app of this repository | live view on the whole screen, autofocus, modes Auto, P, A, S and M, ISO, exposure compensation, focus modes and areas, metering, white balance, self-timer, bracketing, 3:2 and 16:9. In the emulator only so far: focus peaking and a magnifier for focusing by hand, photos with 6 megapixels, JPEG quality. 3 to 4 s until a photo is saved |
+| Camera app of this repository | live view on the whole screen, autofocus, modes Auto, P, A, S and M, ISO, exposure compensation, focus modes and areas, metering, white balance, self-timer, bracketing, 3:2 and 16:9. In the emulator only so far: focus peaking and a magnifier for focusing by hand, photos with 6 megapixels, JPEG quality. Power zoom with two speeds is written and tested with a pretend lens only. 3 to 4 s until a photo is saved |
 | Photo viewer of this repository ("Playback") | works |
 | The camera's buttons in the camera app | the shutter button, half and full, was pressed by hand. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
 | Wi-Fi | Android's own settings page finds networks on the camera. Joining one with a password works in the emulator, not tried on the camera yet |

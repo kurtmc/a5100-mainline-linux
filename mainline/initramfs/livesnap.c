@@ -10,11 +10,8 @@
 #define PASSES		24
 #define UNPLUG_ROUND	6	/* about 30 seconds after the start. Service mode, which needs the cable, is over by then */
 #define PRESSES		12
-#define GPIO		0xf2910000u	/* bank 0, see gpio-cxd90014.c */
-#define HALF		(1u << 1)	/* low while the button is half pressed */
 #define RESERVE		(argc > 4 ? strtoul(argv[4], 0, 10) : 40000)	/* KB */
 
-struct when { long sec, usec; };
 static const struct { const char *name; unsigned int start, end; } areas[] = {
 	{ "program", 0x82d90000, 0x84141000 },
 	{ "work", 0x8e680000, 0x90000000 },
@@ -27,50 +24,8 @@ static unsigned int sums[2][MAX_PAGES];
 static unsigned char changed[MAX_PAGES];
 static volatile unsigned int *map[AREAS];
 static char text[65536];
-static int out;
 
-/* Calls that Sony's 3.0 kernel has. The newer ones nolibc would use for time are missing there. */
-static long call3(long nr, void *a, void *b, void *c)
-{
-	register long r7 asm("r7") = nr;
-	register long r0 asm("r0") = (long)a;
-	register long r1 asm("r1") = (long)b;
-	register long r2 asm("r2") = (long)c;
-
-	asm volatile("svc 0" : "+r"(r0) : "r"(r7), "r"(r1), "r"(r2) : "memory");
-	return r0;
-}
-
-static long call2(long nr, void *a, void *b)
-{
-	return call3(nr, a, b, 0);
-}
-
-static void ms(unsigned int n)
-{
-	struct { long sec, nsec; } t = { n / 1000, (n % 1000) * 1000000 };
-
-	call2(162, &t, 0);
-}
-
-static unsigned int now(void)
-{
-	static struct when first;
-	struct when t;
-
-	call2(78, &t, 0);
-	if (!first.sec)
-		first = t;
-	return (t.sec - first.sec) * 1000 + (t.usec - first.usec) / 1000;
-}
-
-static void say(const char *what, unsigned int a, unsigned int b)
-{
-	char line[128];
-	int n = snprintf(line, sizeof(line), "%u ms: %s %u %u\n", now(), what, a, b);
-
-	write(out, line, n);
-}
+#include "onsony.h"
 
 static int file(const char *dir, const char *name, int n)
 {
@@ -147,34 +102,6 @@ static void unplug(const char *dir)
 	if (got > 0)
 		got = -call3(128, text, (void *)got, "");
 	say("unplug.ko returned", got, 0);
-}
-
-/* Pull the line low for a moment, as the button does. Pressing the real button meanwhile does no harm, it connects the same line to ground. */
-static void half_press(void)
-{
-	int mem = open("/dev/mem", O_RDWR | O_SYNC, 0);
-	volatile unsigned int *gpio = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, mem, GPIO);
-	unsigned int output, line;
-
-	close(mem);
-	if (gpio == MAP_FAILED) {
-		say("cannot map the button", 0, 0);
-		return;
-	}
-	output = gpio[0] & HALF;
-	line = gpio[0x10 / 4] & HALF;
-	if (output || !line) {		/* not an input, or pressed already */
-		say("no press, output and line", output, line);
-	} else {
-		gpio[0x48 / 4] = HALF;	/* level low */
-		gpio[0x04 / 4] = HALF;	/* output */
-		ms(400);
-		line = gpio[0x10 / 4] & HALF;
-		gpio[0x08 / 4] = HALF;	/* input again */
-		ms(1);
-		say("half press, line during and after", line, gpio[0x10 / 4] & HALF);
-	}
-	munmap((void *)gpio, PAGE);
 }
 
 /* A cheap sum of every page: 16 words spread over it, at a different place on each odd pass. */

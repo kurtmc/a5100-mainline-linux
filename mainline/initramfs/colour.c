@@ -113,7 +113,8 @@ int main(int argc, char **argv)
 	}
 	if (rd(0xf3881200) & 1)
 		stop("a raw picture is being written", rd(0xf3881200), 0);
-	correct_prepare(LIST_A, raw, FIXED);
+	correct_find();
+	correct_prepare(correct_list[0], raw, FIXED);
 	if (file)
 		load(file, raw);
 	fixed = area(FIXED, FIXED_SIZE);
@@ -122,9 +123,9 @@ int main(int argc, char **argv)
 	mark(colour, COLOUR_SIZE);
 	printf("DMA channel 0 before: %x %x %x %x %x, raw engine status %x\n", rd(0xf0103100), rd(0xf0103104), rd(0xf0103108), rd(0xf010310c), rd(0xf0103110), rd(0xf3881000));
 
-	correct_start(LIST_A);
+	correct_start(correct_list[0]);
 	t = wait_for(0xf3881000, PASS_DONE);
-	printf("step 1: %u us, status %x, DMA at entry %d, config %x, corrected picture written %u%%\n", t, rd(0xf3881000), ((int)rd(0xf0103108) - (int)LIST_A) / 16, rd(0xf0103110), percent_written(fixed, FIXED_SIZE));
+	printf("step 1: %u us, status %x, DMA at entry %d, config %x, corrected picture written %u%%\n", t, rd(0xf3881000), ((int)rd(0xf0103108) - (int)correct_list[0]) / 16, rd(0xf0103110), percent_written(fixed, FIXED_SIZE));
 	if (!correct_done())
 		return 3;
 	if (only_first)

@@ -13,7 +13,7 @@
 static const struct { const char *name, *device; unsigned int code; } button[] = {
 	{ "centre", "keys-pad", 28 }, { "up", "keys-pad", 103 }, { "left", "keys-pad", 105 }, { "right", "keys-pad", 106 }, { "down", "keys-pad", 108 },
 	{ "menu", "ilce5100-front", 139 }, { "play", "ilce5100-front", 207 }, { "flash", "ilce5100-front", 148 }, { "help", "keys-help", 138 },
-	{ "wide", "keys-zoom", 0x1a3 }, { "tele", "keys-zoom", 0x1a2 }, { "movie", "keys-gpio", 167 }, { "half", "keys-gpio", 0x210 }, { "full", "keys-gpio", 212 },
+	{ "wide", "keys-zoom", 0x1a3 }, { "tele", "keys-zoom", 0x1a2 }, { "tele-fast", "keys-zoom", 202 }, { "wide-fast", "keys-zoom", 203 }, { "movie", "keys-gpio", 167 }, { "half", "keys-gpio", 0x210 }, { "full", "keys-gpio", 212 },
 };
 #define BUTTONS (sizeof(button) / sizeof(*button))
 static int ends[BUTTONS];	/* when a held button goes up, in ms. 0: it is up */

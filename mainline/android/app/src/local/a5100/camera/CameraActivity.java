@@ -57,7 +57,7 @@ import java.util.Locale;
 public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "a5100";
     static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
-    private static final int ZOOM_SPEED = 3;
+    private static final int FAST_IN = 202, FAST_OUT = 203; // the zoom lever pushed all the way, see keys-zoom.kl
     private static final long FOCUS_PATIENCE = 3000, CLOSER_AFTER_WHEEL = 2000; // ms
 
     private final HandlerThread thread = new HandlerThread("camera");
@@ -683,8 +683,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             case KeyEvent.KEYCODE_ENTER: if (first) centre(); return true;
             case KeyEvent.KEYCODE_NAVIGATE_PREVIOUS: wheel(-1); return true;
             case KeyEvent.KEYCODE_NAVIGATE_NEXT: wheel(1); return true;
-            case KeyEvent.KEYCODE_ZOOM_IN: if (first) zoom(ZOOM_SPEED); return true;
-            case KeyEvent.KEYCODE_ZOOM_OUT: if (first) zoom(-ZOOM_SPEED); return true;
+            case KeyEvent.KEYCODE_ZOOM_IN: if (first) zoom(event.getScanCode() == FAST_IN ? 2 : 1); return true;
+            case KeyEvent.KEYCODE_ZOOM_OUT: if (first) zoom(event.getScanCode() == FAST_OUT ? -2 : -1); return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: if (first) playback(); return true;
             case KeyEvent.KEYCODE_MEDIA_RECORD: if (first) column.say("no video yet"); return true;
             case KeyEvent.KEYCODE_BACK:

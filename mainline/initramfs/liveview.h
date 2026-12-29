@@ -26,7 +26,7 @@
 #define TEXT_SIZE	(640 * 480 * 2)
 #define RAW_ADDRESS	0xf38812a0	/* where the writer puts the raw picture, from the start of the RAM */
 
-static const struct buffer { unsigned int raw, list, fixed; } buffers[2] = { { RAW_A, LIST_B, FIXED_A }, { RAW_B, LIST_A, FIXED_B } };
+static const struct buffer { unsigned int raw, fixed; } buffers[2] = { { RAW_A, FIXED_A }, { RAW_B, FIXED_B } };	/* each has the list of the same number */
 
 enum { REST = 0, SCALING, COPYING, READING };
 struct meter {
@@ -71,8 +71,9 @@ static void live_prepare(int screen)
 		stop("Sony's copy commands are not in memory", 0, 0);
 	if (screen && (addr < 0x90000000 || addr >= 0x9c000000 || addr & 4095))
 		stop("text layer at", addr, 0);
+	correct_find();
 	for (int i = 0; i < 2; i++)
-		correct_prepare(buffers[i].list, buffers[i].raw, buffers[i].fixed);
+		correct_prepare(correct_list[i], buffers[i].raw, buffers[i].fixed);
 	if (screen) {
 		p = mmap(0, TEXT_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, open(MEM, O_RDWR | O_SYNC, 0), addr);
 		if (p == MAP_FAILED)
@@ -262,7 +263,7 @@ static unsigned int live_step(struct live *l)
 		for (int i = 0; i < 2 && !l->now; i++)	/* one start only: a picture that comes while the last one is still being corrected is left out */
 			if (buffers[i].raw == raw) {
 				l->now = &buffers[i];
-				correct_start(l->now->list);
+				correct_start(correct_list[l->now - buffers]);
 			}
 	}
 	if (l->now && correct_done()) {
