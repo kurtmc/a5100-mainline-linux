@@ -19,7 +19,7 @@ This is a hardware port in progress, not a replacement for Sony's software. **It
 | Image sensor (Sony IMX210) | live view and full-size photos | 25 pictures a second in colour on the camera's screen after a switch from Sony's software during live view. Photos of 6000x4000 take 0.5 s, and 3 s for the JPEG file while live view goes on. Exposure is automatic, 1/72 s or longer with an electronic shutter. They use register lists from a recording of Sony's software. No focus yet. See `docs/hardware.md` |
 | Memory card | works | 128 GB SDXC card with exFAT, photos saved and read back with the same checksums after a power cycle of the card |
 | Touch panel | works | taps and swipes in Android on the camera |
-| Android 13 (LineageOS 20) | runs, slowly | from files on the memory card, with a camera app that takes full-size photos. No Wi-Fi and no Google apps in it yet. See `docs/android.md` |
+| Android 13 (LineageOS 20) | runs, slowly | from files on the memory card, with a camera app that takes full-size photos. Wi-Fi finds networks. No Google apps in it yet. See `docs/android.md` |
 | Battery level, sound, HDMI, sleep | not started | |
 
 Everything here was tried on **one camera with firmware 3.10**. Other models use the same chip (CXD90014, "BIONZ X"), but nothing has been tried on them.

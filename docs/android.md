@@ -9,7 +9,7 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 | Camera app of this repository | live view and full-size photos, 3 to 4 s until a photo is saved |
 | Photo viewer of this repository ("Playback") | works in the emulator, not on the camera yet |
 | The camera's shutter button in Android | wired up, not tested on the camera |
-| Wi-Fi under this kernel | not yet |
+| Wi-Fi | Android's own settings page finds networks on the camera. Joining one with a password works in the emulator, not tried on the camera yet |
 | Google Play services and Google Photos | not on the camera yet. In the emulator Google Photos opens, signing in fails |
 | Focus, short exposures, sound, sleep | not yet |
 
@@ -34,6 +34,7 @@ During a slow swipe a new picture comes every 26 ms. The chip is not the limit: 
 - **Graphics chip.** `mainline/drivers/sugilite` is the kernel driver, `mainline/mesa` the OpenGL ES driver for Mesa. `tools/android_gpu_files.py` packs what Android needs into `gpu.erofs`, and `boot.sh` lays these files over the image if the chip's driver is loaded. `a.gpu=off` starts without it.
 - **Screen.** `screen.c` is a display module (HWC2). With the graphics chip, `compose.c` lets the chip put the windows together, in the format of the screen, and the kernel driver shows the result without a copy. Without the chip the processor does it. SurfaceFlinger draws only what the module cannot. `renderengine_cpu.cc` and `hwui_cpu.cc` replace slow parts of Android's own drawing for the processor.
 - **Camera.** `mainline/initramfs/serve.c` drives the hardware and shares live view and photos through a folder. `camera/service.cc` is an Android camera service on top of it, so any app that uses Android's camera interface can work with it.
+- **Wi-Fi.** `card.sh` loads mainline's `ath6kl` with Sony's firmware from `wifi.erofs` (`tools/android_wifi_files.sh`). Waydroid's image has Android's Wi-Fi system, but not `wpa_supplicant`, so `tools/build_android_wifi.sh` builds Android's. There is no service for the Wi-Fi hardware (HAL). Android then uses the interface that `wifi.interface` names. Networks that need certificates do not work, because this build does not reach Android's key store.
 - **Memory.** Linux gets 657 MB. The picture units keep the rest.
 
 `android_fixes.py` corrects a mistake in the image: Waydroid's `libhidlbase.so` lets two threads free the same object, and then all of Android starts again.
