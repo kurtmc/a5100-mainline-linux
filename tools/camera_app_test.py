@@ -281,11 +281,11 @@ class Machine:
     def review(self):
         """The photo is shown after it was saved, and goes by itself, or with a button, which does its own work, too."""
         faults = []
-        for end, want in ([], "PICTURE"), (["DPAD_RIGHT"], "DIAL iso"):
-            self.start(pick("P", review=1) + ["CAMERA"])
+        for end, want, by, seconds in ([], "PICTURE", 1, 12), (["DPAD_RIGHT"], "DIAL iso", 2, 5):  # it is shown for 5 s, and for 10 s
+            self.start(pick("P", review=by) + ["CAMERA"])
             if wrong := self.after([], dict(reviewing="true"), 25):
                 faults.append(f"no photo to see: {wrong}")
-            if wrong := self.after(end, dict(reviewing="false", open=want)):
+            if wrong := self.after(end, dict(reviewing="false", open=want), seconds):
                 faults.append(f"after {end or 'waiting'}: {wrong}")
         self.start(pick("P", review=-1) + ["CAMERA"])
         if not self.after([], dict(reviewing="true"), 12):
