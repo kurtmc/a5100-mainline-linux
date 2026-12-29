@@ -3,11 +3,11 @@
  *
  * The events go into the real input devices, so everything after the drivers treats them like real ones. That does not work for keys-gpio: its driver
  * (gpio-keys-polled) reports the real buttons at every poll, so a press ends after some ms. For these this makes a device of its own with the same name, so that Android finds the same key layout.
- * It exists until the end of the program.
+ * It exists until the end of the program. In an emulated machine, which has none of the devices, all are made like this.
  *
  * press STEP ..   STEP: menu up left down right centre play help movie half full wide tele flash   a short press. NAME:MS holds it, and what follows goes on meanwhile
  *                       shoot      half way for 0.8 s, then all the way
- *                       wheel=N    clicks clockwise, below 0 for the other way
+ *                       wheel=N    clicks clockwise, below 0 for the other way. wheel=N:MS takes so long for each (60)
  *                       wait=MS
  */
 static const struct { const char *name, *device; unsigned int code; } button[] = {
@@ -22,26 +22,38 @@ static int ms(void) { struct timeval t; gettimeofday(&t, 0); return (t.tv_sec & 
 
 static void rest(int time);
 
-#define OWN_FILE "/dev/input/press"
+#define OWN_FILE "/dev/input/press-"
+#define WHEEL "ilce5100-wheel"
+static struct { const char *name; int fd; } own[5];
 
-/* A device of our own in place of keys-gpio */
-static int own_device(void)
+/* A device of our own in place of this one */
+static int own_device(const char *device)
 {
-	char path[64], name[64];
-	static struct { char name[80]; unsigned short id[4]; unsigned int effects; int axes[4 * 64]; } about = { "keys-gpio", { 0x19 /* BUS_HOST */ } };	/* struct uinput_user_dev */
-	static int fd = -1;
+	char path[64], name[64], new[96];
+	static struct { char name[80]; unsigned short id[4]; unsigned int effects; int axes[4 * 64]; } about = { "", { 0x19 /* BUS_HOST */ } };	/* struct uinput_user_dev */
+	unsigned int n = 0;
+	int fd;
 
-	if (fd >= 0)
-		return fd;
+	for (; own[n].name; n++)
+		if (!strcmp(own[n].name, device))
+			return own[n].fd;
+	snprintf(about.name, sizeof(about.name), "%s", device);
 	fd = open("/dev/uinput", O_WRONLY);
-	ioctl(fd, 0x40045564, 1);	/* UI_SET_EVBIT, EV_KEY */
+	if (!strcmp(device, WHEEL)) {
+		ioctl(fd, 0x40045564, 2);	/* UI_SET_EVBIT, EV_REL */
+		ioctl(fd, 0x40045566, 8);	/* UI_SET_RELBIT, REL_WHEEL */
+	} else {
+		ioctl(fd, 0x40045564, 1);	/* EV_KEY */
+	}
 	for (unsigned int i = 0; i < BUTTONS; i++)
-		if (!strcmp(button[i].device, about.name))
+		if (!strcmp(button[i].device, device))
 			ioctl(fd, 0x40045565, button[i].code);	/* UI_SET_KEYBIT */
 	if (write(fd, &about, sizeof(about)) != sizeof(about) || ioctl(fd, 0x5501, 0)) {	/* UI_DEV_CREATE */
 		printf("no input device of our own\n");
 		exit(1);
 	}
+	own[n].name = device;
+	own[n].fd = fd;
 	/* Android may not open the new file, and it tries only when a file appears. So give it the rights of the others and let it appear again with another name. */
 	for (int i = 15; i >= 0; i--) {
 		int is, n;
@@ -53,11 +65,12 @@ static int own_device(void)
 		n = read(is, name, 63);
 		close(is);
 		name[n > 0 ? n - 1 : 0] = 0;
-		if (strcmp(name, about.name))
+		if (strcmp(name, device))
 			continue;
 		snprintf(path, 64, "/dev/input/event%d", i);
-		unlink(OWN_FILE);
-		if (chown(path, 0, 1004) || chmod(path, 0660) || link(path, OWN_FILE))
+		snprintf(new, 96, OWN_FILE "%s", device);
+		unlink(new);
+		if (chown(path, 0, 1004) || chmod(path, 0660) || link(path, new))
 			printf("Android will not see the input device of our own\n");
 		break;
 	}
@@ -71,13 +84,7 @@ static void event(const char *device, int type, int code, int value)
 	char path[64], name[64];
 	int fd = -1;
 
-	if (!strcmp(device, "keys-gpio")) {
-		if (write(own_device(), e, sizeof(e)) == sizeof(e))
-			return;
-		printf("the input device of our own does not take it\n");
-		exit(1);
-	}
-	for (int i = 0; i < 16; i++) {
+	for (int i = 0; i < 16 && strcmp(device, "keys-gpio"); i++) {
 		int n;
 
 		snprintf(path, 64, "/sys/class/input/event%d/device/name", i);
@@ -98,7 +105,9 @@ static void event(const char *device, int type, int code, int value)
 				return;
 		}
 	}
-	printf("no input device %s\n", device);
+	if (write(own_device(device), e, sizeof(e)) == sizeof(e))
+		return;
+	printf("the input device of our own does not take it\n");
 	exit(1);
 }
 
@@ -138,11 +147,11 @@ int main(int argc, char **argv)
 		if (!strncmp(argv[i], "wait=", 5)) {
 			rest(atoi(argv[i] + 5));
 		} else if (!strncmp(argv[i], "wheel=", 6)) {
-			int n = atoi(argv[i] + 6);
+			int n = atoi(argv[i] + 6), each = v ? atoi(v + 1) : 60;
 
 			for (; n; n -= n > 0 ? 1 : -1) {
-				event("ilce5100-wheel", 2, 8 /* REL_WHEEL */, n > 0 ? -1 : 1);	/* as the driver does it */
-				rest(60);
+				event(WHEEL, 2, 8 /* REL_WHEEL */, n > 0 ? -1 : 1);	/* as the driver does it */
+				rest(each);
 			}
 		} else if (!strcmp(argv[i], "shoot")) {
 			hold("half", 1000);
@@ -160,6 +169,11 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < BUTTONS; i++)
 		while (ends[i])
 			rest(5);
-	unlink(OWN_FILE);
+	for (unsigned int n = 0; own[n].name; n++) {
+		char path[96];
+
+		snprintf(path, 96, OWN_FILE "%s", own[n].name);
+		unlink(path);
+	}
 	return 0;
 }
