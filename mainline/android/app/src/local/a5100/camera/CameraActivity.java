@@ -612,9 +612,69 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         frame();
     }
 
+    private void zoom(int speed) {
+        if (session == null || !settings.canZoom) return;
+        preview.set(Settings.ZOOM, speed);
+        tell();
+    }
+
+    private Keys.Where where() {
+        return menu.isOpen() ? Keys.Where.MENU : looking ? Keys.Where.CLOSER : moving ? Keys.Where.SPOT : dial.of() != null ? Keys.Where.DIAL : Keys.Where.PICTURE;
+    }
+
+    /** by: how far the wheel turned, or -1 for up and left, 1 for down and right. */
+    private void press(int button, int by) {
+        int across = button == Keys.LEFT || button == Keys.RIGHT ? by : 0, down = by - across;
+        switch (Keys.what(where(), button)) {
+            case INFO:
+                settings.info.go((settings.info.at() + 1) % settings.info.size());
+                show();
+                break;
+            case BRIGHTER:
+                if (settings.mode.value() == Settings.M) settings.wheelIsAperture = !settings.wheelIsAperture;
+                pick(settings.mode.value() == Settings.M ? settings.main() : settings.brighter);
+                break;
+            case DRIVE: pick(settings.drive); break;
+            case ISO: pick(settings.iso); break;
+            case FOCUS:
+                if (settings.counts(settings.distance)) larger();
+                else if (settings.area.value() == Settings.SPOT && settings.counts(settings.area)) startMoving();
+                else if (settings.counts(settings.area)) pick(settings.area);
+                break;
+            case LAST: pick(settings.counts(lastDial) ? lastDial : settings.drive); break;
+            case MAIN: wheel(by); break;
+            case OTHER: walkDial(by); break;
+            case VALUE:
+                if (menu.isOpen()) menu.turn(by);
+                else dial.turn(by);
+                break;
+            case DONE:
+                if (dial.of() == settings.distance) larger();
+                else if (dial.of() == settings.area && settings.area.value() == Settings.SPOT) startMoving();
+                else close();
+                break;
+            case MOVE:
+                if (moving) moveSpot(across * 25, down * 38);
+                else {
+                    moveCloser(across, down);
+                    marks.invalidate();
+                    tell();
+                }
+                break;
+            case LARGER: larger(); break;
+            case ROW: menu.walk(by); break;
+            case PRESS: menu.press(); break;
+            case OPEN_MENU:
+                close();
+                menu.open(true);
+                break;
+            case CLOSE: close(); break;
+        }
+    }
+
+    /** The wheel, while no list is open that it could turn. */
     private void wheel(int by) {
-        if (menu.isOpen()) menu.walk(by);
-        else if (dial.of() != null) dial.turn(by);
+        if (dial.of() != null) dial.turn(by);
         else if (settings.main() != null) {
             dial.open(settings.main());
             dial.turn(by);
@@ -625,56 +685,29 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    private void zoom(int speed) {
-        if (session == null || !settings.canZoom) return;
-        preview.set(Settings.ZOOM, speed);
-        tell();
+    /** The magnifier: 2 times, 4 times, and all of the picture again. */
+    private void larger() {
+        int next = !looking ? 2 : settings.closer == 2 ? 4 : 1;
+        look(next);
+        looking = next > 1;
     }
 
-    private boolean arrow(int dx, int dy) {
-        if (menu.isOpen()) {
-            if (dy != 0) menu.walk(dy);
-            else menu.turn(dx);
-        } else if (looking) {
-            moveCloser(dx, dy);
-            marks.invalidate();
-            tell();
-        } else if (moving) moveSpot(dx * 25, dy * 38);
-        else if (dial.of() != null) {
-            if (dx != 0) dial.turn(dx);
-            else walkDial(dy);
-        } else if (dy < 0) {
-            settings.info.go((settings.info.at() + 1) % settings.info.size());
-            show();
-        } else if (dy > 0) {
-            if (settings.mode.value() == Settings.M) settings.wheelIsAperture = !settings.wheelIsAperture;
-            pick(settings.mode.value() == Settings.M ? settings.main() : settings.brighter);
-        }
-        else pick(dx > 0 ? settings.iso : settings.drive);
-        return true;
-    }
-
-    private void centre() {
-        if (menu.isOpen()) menu.press();
-        else if (settings.counts(settings.distance) && (dial.of() == null || dial.of() == settings.distance)) {
-            int next = !looking ? 2 : settings.closer == 2 ? 4 : 1;
-            look(next);
-            looking = next > 1;
-        }
-        else if (moving || !settings.counts(settings.area)) close();
-        else if (dial.of() == settings.area || dial.of() == null && settings.area.value() == Settings.SPOT) {
-            boolean spot = settings.area.value() == Settings.SPOT;
-            close();
-            moving = spot;
-            frame();
-        } else if (dial.of() != null) close();
-        else pick(settings.area);
+    /** From now on the arrows move the focus spot. */
+    private void startMoving() {
+        close();
+        moving = true;
+        frame();
     }
 
     @Override
     public boolean onKeyDown(int key, KeyEvent event) {
         if (settings == null) return super.onKeyDown(key, event);
         boolean first = event.getRepeatCount() == 0;
+        int button = Keys.button(key);
+        if (button >= 0) {
+            if (first || Keys.goesOn(button)) press(button, Keys.direction(key));
+            return true;
+        }
         switch (key) {
             case KeyEvent.KEYCODE_FOCUS: if (first) half(true); return true;
             case KeyEvent.KEYCODE_CAMERA:
@@ -685,27 +718,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                     take();
                 }
                 return true;
-            case KeyEvent.KEYCODE_DPAD_UP: return arrow(0, -1);
-            case KeyEvent.KEYCODE_DPAD_DOWN: return arrow(0, 1);
-            case KeyEvent.KEYCODE_DPAD_LEFT: return arrow(-1, 0);
-            case KeyEvent.KEYCODE_DPAD_RIGHT: return arrow(1, 0);
-            case KeyEvent.KEYCODE_DPAD_CENTER:
-            case KeyEvent.KEYCODE_ENTER: if (first) centre(); return true;
-            case KeyEvent.KEYCODE_NAVIGATE_PREVIOUS: wheel(-1); return true;
-            case KeyEvent.KEYCODE_NAVIGATE_NEXT: wheel(1); return true;
             case KeyEvent.KEYCODE_ZOOM_IN: if (first) zoom(event.getScanCode() == FAST_IN ? 2 : 1); return true;
             case KeyEvent.KEYCODE_ZOOM_OUT: if (first) zoom(event.getScanCode() == FAST_OUT ? -2 : -1); return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: if (first) playback(); return true;
             case KeyEvent.KEYCODE_MEDIA_RECORD: if (first) column.say("no video yet"); return true;
-            case KeyEvent.KEYCODE_BACK:
-                if (first && !close()) pick(settings.counts(lastDial) ? lastDial : settings.drive);
-                return true;
-            case KeyEvent.KEYCODE_MENU:
-                if (!first) return true;
-                boolean open = menu.isOpen();
-                close();
-                menu.open(!open);
-                return true;
             default: return super.onKeyDown(key, event);
         }
     }
@@ -731,7 +747,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     public boolean onGenericMotionEvent(MotionEvent e) {
         if (settings == null || e.getAction() != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e);
-        wheel(e.getAxisValue(MotionEvent.AXIS_SCROLL) + e.getAxisValue(MotionEvent.AXIS_VSCROLL) < 0 ? 1 : -1);
+        press(Keys.WHEEL, e.getAxisValue(MotionEvent.AXIS_SCROLL) + e.getAxisValue(MotionEvent.AXIS_VSCROLL) < 0 ? 1 : -1);
         return true;
     }
 }
