@@ -1,5 +1,5 @@
 /*
- * Picture memory for Android on a machine without a GPU: every buffer is a memfd that each program maps. Takes the place of gralloc.default.so, which knows only RGB formats. Camera apps
+ * Picture memory for Android for drawing with the processor: every buffer is a memfd that each program maps. Takes the place of gralloc.default.so, which knows only RGB formats. Camera apps
  * need two more: BLOB, the bytes of a JPEG file, and YUV 4:2:0.
  */
 #include <errno.h>
@@ -153,6 +153,6 @@ static int open_device(const struct hw_module_t *module, const char *name, struc
 static struct hw_module_methods_t methods = { .open = open_device };
 
 __attribute__((visibility("default"))) struct gralloc_module_t HAL_MODULE_INFO_SYM = {
-	.common = { .tag = HARDWARE_MODULE_TAG, .module_api_version = GRALLOC_MODULE_API_VERSION_0_2, .hal_api_version = 0, .id = GRALLOC_HARDWARE_MODULE_ID, .name = "Picture memory without a GPU", .author = "a5100-mainline-linux", .methods = &methods },
+	.common = { .tag = HARDWARE_MODULE_TAG, .module_api_version = GRALLOC_MODULE_API_VERSION_0_2, .hal_api_version = 0, .id = GRALLOC_HARDWARE_MODULE_ID, .name = "Picture memory for the processor", .author = "a5100-mainline-linux", .methods = &methods },
 	.registerBuffer = registered, .unregisterBuffer = unmap, .lock = lock, .unlock = unlock, .lock_ycbcr = lock_yuv,
 };

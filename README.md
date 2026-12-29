@@ -63,12 +63,12 @@ python3 tools/camsh.py run 'reboot -f'         # back to Sony's software
 
 | Path | Contents |
 |---|---|
-| `mainline/drivers`, `mainline/dts`, `mainline/mach` | the kernel port: screen, USB, pins, analogue buttons, clocks, device tree. `mainline/apply.sh` adds them to a kernel tree |
+| `mainline/drivers`, `mainline/dts`, `mainline/mach` | the kernel port: screen, graphics chip (not tried on a camera yet), USB, pins, analogue buttons, clocks, device tree. `mainline/apply.sh` adds them to a kernel tree |
 | `mainline/nloader` | module that replaces Sony's running kernel after a normal start |
 | `mainline/loader` | the same from update mode. The screen and sensor have no power there, so use `nloader` |
 | `mainline/reload` | module that replaces one mainline kernel with another |
 | `mainline/neon` | runs programs that need NEON on this processor, which has none |
-| `mainline/android` | LineageOS 20 on this kernel: how it starts, drawing without a GPU, a camera service and app. See `docs/android.md` |
+| `mainline/android` | LineageOS 20 on this kernel: how it starts, drawing with the processor, a camera service and app. See `docs/android.md` |
 | `mainline/initramfs` | the command prompt and small programs that run on the camera |
 | `emulator` | QEMU model of the chip, enough to boot Sony's kernel and rehearse the switch |
 | `tools` | build, USB and tracing tools. Each file says what it does at the top |

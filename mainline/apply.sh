@@ -44,6 +44,10 @@ grep -q ILCE5100 "$tree/drivers/input/touchscreen/Kconfig" || sed -i '0,/^config
 tiny=$tree/drivers/gpu/drm/tiny; cp "$here/drivers/cxd90014_drm.c" "$tiny/"
 grep -q DRM_CXD90014 "$tiny/Makefile" || echo 'obj-$(CONFIG_DRM_CXD90014) += cxd90014_drm.o' >> "$tiny/Makefile"
 grep -q DRM_CXD90014 "$tiny/Kconfig" || printf '\nconfig DRM_CXD90014\n\ttristate "Sony CXD90014 camera screen"\n\tdepends on DRM && MMU && ARCH_CXD90014\n\tselect DRM_CLIENT_SELECTION\n\tselect DRM_GEM_SHMEM_HELPER\n\tselect DRM_KMS_HELPER\n\thelp\n\t  The screen on the back of Sony cameras such as the ILCE-5100.\n' >> "$tiny/Kconfig"
+gpu=$tree/drivers/gpu/drm; mkdir -p "$gpu/sugilite"; cp "$here"/drivers/sugilite/{Kconfig,Makefile,sugilite.c} "$gpu/sugilite/"; cp "$here/drivers/sugilite/sugilite_drm.h" "$tree/include/uapi/drm/"
+grep -q sugilite "$gpu/Makefile" || echo 'obj-$(CONFIG_DRM_SUGILITE) += sugilite/' >> "$gpu/Makefile"
+grep -q sugilite "$gpu/Kconfig" || sed -i '0,/^source "drivers\/gpu\/drm\/tiny\/Kconfig"/s//source "drivers\/gpu\/drm\/sugilite\/Kconfig"\n&/' "$gpu/Kconfig"
+grep -q sugilite "$gpu/Kconfig"
 # NEON for processors without it.
 vfp=$tree/arch/arm/vfp; cp "$here/neon/neon.h" "$here/neon/neon_emulate.c" "$vfp/"
 grep -q neon_emulate "$vfp/vfpmodule.c" || patch -s -p1 -d "$tree" < "$here/neon/kernel.patch"

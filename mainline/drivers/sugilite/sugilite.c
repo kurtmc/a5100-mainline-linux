@@ -1,0 +1,651 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * SUGILITE by Digital Media Professionals, the graphics chip in Sony CXD90014 cameras. It is a relative of their PICA200.
+ *
+ * It has three parts: one fills memory, one copies pictures and changes their format, and one draws from a list of register
+ * numbers and values. They run one job at a time, as with Sony's software, which is also where the start-up values are from.
+ */
+#include <drm/drm_drv.h>
+#include <drm/drm_file.h>
+#include <drm/drm_gem.h>
+#include <drm/drm_gem_dma_helper.h>
+#include <drm/drm_ioctl.h>
+#include <drm/drm_print.h>
+#include <drm/gpu_scheduler.h>
+#include <linux/delay.h>
+#include <linux/dma-mapping.h>
+#include <linux/file.h>
+#include <linux/interrupt.h>
+#include <linux/io.h>
+#include <linux/module.h>
+#include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
+#include <linux/sync_file.h>
+#include <uapi/drm/sugilite_drm.h>
+
+/* Fill */
+#define FILL_START	0x0010	/* address / 8 */
+#define FILL_END	0x0014
+#define FILL_VALUE	0x0018
+#define FILL_CONTROL	0x001c
+#define FILL_RUN	0x00100001
+#define FILL_ALLOWED	0x0f000300
+
+#define STATUS		0x0034	/* a bit for each part that has finished */
+#define STATUS_DRAW	BIT(31)
+#define STATUS_COPY	BIT(30)
+#define STATUS_FILL	BIT(26)
+#define STATUS_OTHER	GENMASK(3, 0)
+
+/* Copy */
+#define COPY_FROM	0x0c00	/* address / 4 */
+#define COPY_TO		0x0c04
+#define COPY_SIZE_TO	0x0c08
+#define COPY_SIZE_FROM	0x0c0c
+#define COPY_CONFIG	0x0c10
+#define COPY_RUN	0x0c18
+#define COPY_LENGTH	0x0c20
+#define COPY_GAP_FROM	0x0c24
+#define COPY_GAP_TO	0x0c28
+
+/* Draw. The registers a list can set begin at 0x1000. */
+#define DRAW_ACK	0x1000
+#define DRAW_COUNT	0x1800	/* starts the list */
+#define DRAW_LIST	0x1804
+
+#define TIMEOUT_MS	2000
+#define IDLE_MS		100
+
+struct sugilite {
+	struct drm_device drm;
+	void __iomem *core;
+	void __iomem *ports[4];
+	void __iomem *clock;
+	void __iomem *reset;
+	int irq;
+	struct drm_gpu_scheduler sched;
+	spinlock_t fence_lock;
+	u64 fence_context;
+	u32 fence_seqno;
+	struct sugilite_job *running;	/* taken with xchg() by the one who ends it */
+};
+
+struct sugilite_file {
+	struct drm_sched_entity entity;
+	struct mutex lock;		/* order of jobs, last */
+	struct dma_fence *last;		/* of the newest job */
+};
+
+struct sugilite_job {
+	struct drm_sched_job base;
+	struct drm_sugilite_submit args;
+	struct dma_fence *done;		/* the chip has finished */
+};
+
+#define to_sugilite(d) container_of(d, struct sugilite, drm)
+#define to_job(j) container_of(j, struct sugilite_job, base)
+
+/* Power */
+
+static void ports_set(struct sugilite *s, u32 state)
+{
+	for (int i = 0; i < ARRAY_SIZE(s->ports); i++)
+		writel((readl(s->ports[i]) & ~0xf) | state, s->ports[i]);
+}
+
+/* The first register of a clock or reset block sets bits, the second one clears them. */
+static void clocks_on(struct sugilite *s)
+{
+	ports_set(s, 6);
+	writel(0x15, s->clock);
+	udelay(1);
+	writel(0x10, s->reset);
+	readl(s->clock);
+}
+
+static void clocks_off(struct sugilite *s)
+{
+	writel(0x15, s->clock + 4);
+	writel(0x10, s->reset + 4);
+	ports_set(s, 7);
+}
+
+static void core_setup(struct sugilite *s)
+{
+	static const struct { u16 reg; u32 value; } setup[] = {
+		{ 0x10c0, 0xffffffff },
+		{ 0x10c4, 0xffffffff },
+		{ 0x1000, 0 },
+		{ 0x1080, 0x12345678 },		/* the last command of a list, which asks for the interrupt */
+		{ 0x10c0, 0xfffffff0 },
+		{ 0x10d0, 0 },
+		{ 0x1100, 1 },
+		{ 0x1128, 0 },
+		{ 0x1110, 0 },
+		{ 0x1114, 0x76543210 },
+		{ 0x1118, 0xfedcba98 },
+		{ 0x1410, 0 },
+		{ 0x0050, 0x22222113 },
+		{ 0x0054, 0x80 },
+		{ 0x00c0, 4 },
+		{ 0x0c1c, 0 },
+		{ 0x0004, 0x70100 },
+		{ 0x1000, 0 },
+		{ 0x0c18, 0 },
+		{ 0x001c, 0x10000 },
+		{ 0x00c0, 0x20000000 },
+	};
+
+	for (int i = 0; i < ARRAY_SIZE(setup); i++)
+		writel(setup[i].value, s->core + setup[i].reg);
+}
+
+static int sugilite_suspend(struct device *dev)
+{
+	struct sugilite *s = dev_get_drvdata(dev);
+
+	disable_irq(s->irq);
+	clocks_off(s);
+	return 0;
+}
+
+static int sugilite_resume(struct device *dev)
+{
+	struct sugilite *s = dev_get_drvdata(dev);
+
+	clocks_on(s);
+	core_setup(s);
+	enable_irq(s->irq);
+	return 0;
+}
+
+static DEFINE_RUNTIME_DEV_PM_OPS(sugilite_pm, sugilite_suspend, sugilite_resume, NULL);
+
+/* Jobs */
+
+static const char *done_driver_name(struct dma_fence *f)
+{
+	return "sugilite";
+}
+
+static const struct dma_fence_ops done_ops = {
+	.get_driver_name = done_driver_name,
+	.get_timeline_name = done_driver_name,
+};
+
+static void job_start(struct sugilite *s, const struct drm_sugilite_submit *a)
+{
+	void __iomem *core = s->core;
+
+	switch (a->kind) {
+	case SUGILITE_FILL:
+		writel(a->fill.start >> 3, core + FILL_START);
+		writel(a->fill.end >> 3, core + FILL_END);
+		writel(a->fill.value, core + FILL_VALUE);
+		writel(a->fill.control | FILL_RUN, core + FILL_CONTROL);
+		break;
+	case SUGILITE_COPY:
+		writel(a->copy.from >> 2, core + COPY_FROM);
+		writel(a->copy.to >> 2, core + COPY_TO);
+		if (a->copy.config & SUGILITE_COPY_PLAIN) {
+			writel(a->copy.config, core + COPY_CONFIG);
+			writel(a->copy.length, core + COPY_LENGTH);
+			writel(a->copy.gap_from, core + COPY_GAP_FROM);
+			writel(a->copy.gap_to, core + COPY_GAP_TO);
+		} else {
+			writel(a->copy.size_to, core + COPY_SIZE_TO);
+			writel(a->copy.size_from, core + COPY_SIZE_FROM);
+			writel(a->copy.config, core + COPY_CONFIG);
+		}
+		writel(1, core + COPY_RUN);
+		break;
+	case SUGILITE_DRAW:
+		writel(a->draw.address, core + DRAW_LIST);
+		writel(a->draw.count, core + DRAW_COUNT);
+		break;
+	}
+}
+
+static void job_end(struct sugilite *s, struct sugilite_job *job, int error)
+{
+	if (error)
+		dma_fence_set_error(job->done, error);
+	dma_fence_signal(job->done);
+	pm_runtime_put_autosuspend(s->drm.dev);
+}
+
+static irqreturn_t sugilite_irq(int irq, void *data)
+{
+	static const u32 bit[] = { [SUGILITE_FILL] = STATUS_FILL, [SUGILITE_COPY] = STATUS_COPY, [SUGILITE_DRAW] = STATUS_DRAW };
+	struct sugilite *s = data;
+	u32 status = readl(s->core + STATUS);
+	struct sugilite_job *job;
+
+	if (!status)
+		return IRQ_NONE;
+	if (status & STATUS_DRAW)
+		writel(0, s->core + DRAW_ACK);
+	if (status & STATUS_COPY)
+		writel(0, s->core + COPY_RUN);
+	if (status & STATUS_FILL)
+		writel(0, s->core + FILL_CONTROL);
+	if (status & STATUS_OTHER) {
+		writel(1, s->core + 0x3c);
+		writel(1, s->core + 0x44);
+	}
+	job = READ_ONCE(s->running);
+	if (job && status & bit[job->args.kind] && cmpxchg(&s->running, job, NULL) == job)
+		job_end(s, job, 0);
+	return IRQ_HANDLED;
+}
+
+static struct dma_fence *sched_run(struct drm_sched_job *base)
+{
+	struct sugilite_job *job = to_job(base);
+	struct sugilite *s = container_of(base->sched, struct sugilite, sched);
+	struct dma_fence *done;
+	int ret;
+
+	if (base->s_fence->finished.error)
+		return NULL;
+	done = kzalloc(sizeof(*done), GFP_KERNEL);
+	if (!done)
+		return ERR_PTR(-ENOMEM);
+	ret = pm_runtime_resume_and_get(s->drm.dev);
+	if (ret) {
+		kfree(done);
+		return ERR_PTR(ret);
+	}
+	dma_fence_init(done, &done_ops, &s->fence_lock, s->fence_context, ++s->fence_seqno);
+	job->done = dma_fence_get(done);
+	WRITE_ONCE(s->running, job);
+	job_start(s, &job->args);
+	return done;
+}
+
+static enum drm_gpu_sched_stat sched_timedout(struct drm_sched_job *base)
+{
+	struct sugilite_job *job = to_job(base);
+	struct sugilite *s = container_of(base->sched, struct sugilite, sched);
+	const u32 *arg = (const u32 *)&job->args.fill;
+
+	if (cmpxchg(&s->running, job, NULL) != job)
+		return DRM_GPU_SCHED_STAT_NO_HANG;
+	drm_err(&s->drm, "job of kind %u did not finish, status %08x, job %08x %08x %08x %08x %08x\n", job->args.kind,
+		readl(s->core + STATUS), arg[0], arg[1], arg[2], arg[3], arg[4]);
+	drm_sched_stop(&s->sched, base);
+	disable_irq(s->irq);
+	clocks_off(s);
+	clocks_on(s);
+	core_setup(s);
+	enable_irq(s->irq);
+	job_end(s, job, -ETIMEDOUT);
+	drm_sched_start(&s->sched, -ETIMEDOUT);
+	return DRM_GPU_SCHED_STAT_RESET;
+}
+
+static void sched_free(struct drm_sched_job *base)
+{
+	struct sugilite_job *job = to_job(base);
+
+	drm_sched_job_cleanup(base);
+	dma_fence_put(job->done);
+	kfree(job);
+}
+
+static const struct drm_sched_backend_ops sched_ops = {
+	.run_job = sched_run,
+	.timedout_job = sched_timedout,
+	.free_job = sched_free,
+};
+
+static bool submit_valid(const struct drm_sugilite_submit *a)
+{
+	if (a->flags & ~(SUGILITE_FENCE_IN | SUGILITE_FENCE_OUT) || a->pad)
+		return false;
+	switch (a->kind) {
+	case SUGILITE_FILL:
+		return a->fill.start < a->fill.end && !((a->fill.start | a->fill.end) & 7) && !(a->fill.control & ~FILL_ALLOWED);
+	case SUGILITE_COPY:
+		return !((a->copy.from | a->copy.to) & 7);
+	case SUGILITE_DRAW:
+		return a->draw.count && !(a->draw.address & 15);
+	}
+	return false;
+}
+
+static int submit_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct sugilite_file *f = file->driver_priv;
+	struct drm_sugilite_submit *a = data;
+	struct sync_file *out = NULL;
+	struct sugilite_job *job;
+	struct dma_fence *in;
+	int ret, fd = -1;
+
+	if (!submit_valid(a))
+		return -EINVAL;
+	job = kzalloc(sizeof(*job), GFP_KERNEL);
+	if (!job)
+		return -ENOMEM;
+	job->args = *a;
+	ret = drm_sched_job_init(&job->base, &f->entity, 1, f, file->client_id);
+	if (ret) {
+		kfree(job);
+		return ret;
+	}
+	if (a->flags & SUGILITE_FENCE_IN) {
+		in = sync_file_get_fence(a->fence_fd);
+		ret = in ? drm_sched_job_add_dependency(&job->base, in) : -EINVAL;
+		if (ret)
+			goto fail;
+	}
+	if (a->flags & SUGILITE_FENCE_OUT) {
+		fd = get_unused_fd_flags(O_CLOEXEC);
+		if (fd < 0) {
+			ret = fd;
+			goto fail;
+		}
+	}
+
+	mutex_lock(&f->lock);
+	if (fd >= 0) {
+		/* arming cannot be undone, so the sync file comes first and gets its fence below */
+		struct dma_fence *finished = &job->base.s_fence->finished;
+
+		drm_sched_job_arm(&job->base);
+		out = sync_file_create(finished);
+	} else {
+		drm_sched_job_arm(&job->base);
+	}
+	dma_fence_put(f->last);
+	f->last = dma_fence_get(&job->base.s_fence->finished);
+	drm_sched_entity_push_job(&job->base);
+	mutex_unlock(&f->lock);
+
+	if (fd < 0)
+		return 0;
+	if (!out) {	/* the job runs, but nobody can wait for it */
+		put_unused_fd(fd);
+		return -ENOMEM;
+	}
+	fd_install(fd, out->file);
+	a->fence_fd = fd;
+	return 0;
+fail:
+	drm_sched_job_cleanup(&job->base);
+	kfree(job);
+	return ret;
+}
+
+/* Memory */
+
+/*
+ * Jobs name addresses, not buffers, so a buffer has to stay until all jobs are done that this program has started. If
+ * another program uses it too, then that one has its own handle.
+ */
+static void bo_close(struct drm_gem_object *obj, struct drm_file *file)
+{
+	struct sugilite_file *f = file->driver_priv;
+	struct dma_fence *last;
+
+	mutex_lock(&f->lock);
+	last = dma_fence_get(f->last);
+	mutex_unlock(&f->lock);
+	if (last)
+		dma_fence_wait(last, false);
+	dma_fence_put(last);
+}
+
+static const struct drm_gem_object_funcs bo_funcs = {
+	.free = drm_gem_dma_object_free,
+	.close = bo_close,
+	.print_info = drm_gem_dma_object_print_info,
+	.get_sg_table = drm_gem_dma_object_get_sg_table,
+	.vmap = drm_gem_dma_object_vmap,
+	.mmap = drm_gem_dma_object_mmap,
+	.vm_ops = &drm_gem_dma_vm_ops,
+};
+
+static struct drm_gem_object *bo_object(struct drm_device *drm, size_t size)
+{
+	struct drm_gem_dma_object *bo = kzalloc(sizeof(*bo), GFP_KERNEL);
+
+	if (!bo)
+		return ERR_PTR(-ENOMEM);
+	bo->base.funcs = &bo_funcs;
+	return &bo->base;
+}
+
+/* drm_gem_dma_create() has the choice between cached and uncached only for a whole driver. */
+static struct drm_gem_dma_object *bo_create(struct drm_device *drm, size_t size, bool cached)
+{
+	struct drm_gem_object *obj = bo_object(drm, size);
+	struct drm_gem_dma_object *bo;
+	int ret;
+
+	if (IS_ERR(obj))
+		return ERR_CAST(obj);
+	bo = to_drm_gem_dma_obj(obj);
+	bo->map_noncoherent = cached;
+	ret = drm_gem_object_init(drm, obj, size);
+	if (ret) {
+		kfree(bo);
+		return ERR_PTR(ret);
+	}
+	ret = drm_gem_create_mmap_offset(obj);
+	if (!ret) {
+		if (cached)	/* the direction has to be the one drm_gem_dma_free() gives */
+			bo->vaddr = dma_alloc_noncoherent(drm->dev, size, &bo->dma_addr, DMA_TO_DEVICE, GFP_KERNEL | __GFP_NOWARN);
+		else
+			bo->vaddr = dma_alloc_wc(drm->dev, size, &bo->dma_addr, GFP_KERNEL | __GFP_NOWARN);
+		if (!bo->vaddr)
+			ret = -ENOMEM;
+	}
+	if (ret) {
+		drm_gem_object_put(obj);
+		return ERR_PTR(ret);
+	}
+	return bo;
+}
+
+static int gem_new_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_sugilite_gem_new *a = data;
+	struct drm_gem_dma_object *bo;
+	int ret;
+
+	if (!a->size || a->size > SZ_64M || a->flags & ~SUGILITE_BO_CACHED)
+		return -EINVAL;
+	bo = bo_create(drm, PAGE_ALIGN(a->size), a->flags & SUGILITE_BO_CACHED);
+	if (IS_ERR(bo))
+		return PTR_ERR(bo);
+	a->address = bo->dma_addr;
+	a->offset = drm_vma_node_offset_addr(&bo->base.vma_node);
+	ret = drm_gem_handle_create(file, &bo->base, &a->handle);
+	drm_gem_object_put(&bo->base);
+	return ret;
+}
+
+static int gem_info_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_sugilite_gem_info *a = data;
+	struct drm_gem_object *obj = drm_gem_object_lookup(file, a->handle);
+
+	if (!obj)
+		return -ENOENT;
+	a->address = to_drm_gem_dma_obj(obj)->dma_addr;
+	a->size = obj->size;
+	a->offset = drm_vma_node_offset_addr(&obj->vma_node);
+	drm_gem_object_put(obj);
+	return 0;
+}
+
+static int gem_sync_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_sugilite_gem_sync *a = data;
+	struct drm_gem_object *obj = drm_gem_object_lookup(file, a->handle);
+	struct drm_gem_dma_object *bo;
+	int ret = 0;
+
+	if (!obj)
+		return -ENOENT;
+	bo = to_drm_gem_dma_obj(obj);
+	if (a->to > SUGILITE_SYNC_FOR_CHIP || a->offset > obj->size || a->size > obj->size - a->offset)
+		ret = -EINVAL;
+	else if (!bo->map_noncoherent || !a->size)
+		;	/* nothing to do */
+	else if (a->to == SUGILITE_SYNC_FOR_CHIP)
+		dma_sync_single_range_for_device(drm->dev, bo->dma_addr, a->offset, a->size, DMA_TO_DEVICE);
+	else
+		dma_sync_single_range_for_cpu(drm->dev, bo->dma_addr, a->offset, a->size, DMA_FROM_DEVICE);
+	drm_gem_object_put(obj);
+	return ret;
+}
+
+/* Device */
+
+static int file_open(struct drm_device *drm, struct drm_file *file)
+{
+	struct sugilite *s = to_sugilite(drm);
+	struct drm_gpu_scheduler *sched = &s->sched;
+	struct sugilite_file *f = kzalloc(sizeof(*f), GFP_KERNEL);
+	int ret;
+
+	if (!f)
+		return -ENOMEM;
+	mutex_init(&f->lock);
+	ret = drm_sched_entity_init(&f->entity, DRM_SCHED_PRIORITY_NORMAL, &sched, 1, NULL);
+	if (ret) {
+		kfree(f);
+		return ret;
+	}
+	file->driver_priv = f;
+	return 0;
+}
+
+static void file_close(struct drm_device *drm, struct drm_file *file)
+{
+	struct sugilite_file *f = file->driver_priv;
+
+	drm_sched_entity_destroy(&f->entity);
+	dma_fence_put(f->last);
+	mutex_destroy(&f->lock);
+	kfree(f);
+}
+
+static const struct drm_ioctl_desc ioctls[] = {
+	DRM_IOCTL_DEF_DRV(SUGILITE_GEM_NEW, gem_new_ioctl, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(SUGILITE_GEM_INFO, gem_info_ioctl, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(SUGILITE_GEM_SYNC, gem_sync_ioctl, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(SUGILITE_SUBMIT, submit_ioctl, DRM_RENDER_ALLOW),
+};
+
+DEFINE_DRM_GEM_DMA_FOPS(fops);
+
+static const struct drm_driver driver = {
+	.driver_features = DRIVER_GEM | DRIVER_RENDER,
+	.open = file_open,
+	.postclose = file_close,
+	.gem_create_object = bo_object,
+	.gem_prime_import_sg_table = drm_gem_dma_prime_import_sg_table,
+	.ioctls = ioctls,
+	.num_ioctls = ARRAY_SIZE(ioctls),
+	.fops = &fops,
+	.name = "sugilite",
+	.desc = "DMP SUGILITE graphics",
+	.major = 1,
+	.minor = 0,
+};
+
+static int sugilite_probe(struct platform_device *pdev)
+{
+	static const char * const ports[] = { "port0", "port1", "port2", "port3" };
+	struct device *dev = &pdev->dev;
+	struct drm_sched_init_args sched = {
+		.ops = &sched_ops,
+		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
+		.credit_limit = 1,
+		.timeout = msecs_to_jiffies(TIMEOUT_MS),
+		.name = "sugilite",
+		.dev = dev,
+	};
+	struct sugilite *s;
+	int ret;
+
+	s = devm_drm_dev_alloc(dev, &driver, struct sugilite, drm);
+	if (IS_ERR(s))
+		return PTR_ERR(s);
+	platform_set_drvdata(pdev, s);
+	spin_lock_init(&s->fence_lock);
+	s->fence_context = dma_fence_context_alloc(1);
+
+	s->core = devm_platform_ioremap_resource_byname(pdev, "core");
+	if (IS_ERR(s->core))
+		return PTR_ERR(s->core);
+	for (int i = 0; i < ARRAY_SIZE(ports); i++) {
+		s->ports[i] = devm_platform_ioremap_resource_byname(pdev, ports[i]);
+		if (IS_ERR(s->ports[i]))
+			return PTR_ERR(s->ports[i]);
+	}
+	s->clock = devm_platform_ioremap_resource_byname(pdev, "clock");
+	if (IS_ERR(s->clock))
+		return PTR_ERR(s->clock);
+	s->reset = devm_platform_ioremap_resource_byname(pdev, "reset");
+	if (IS_ERR(s->reset))
+		return PTR_ERR(s->reset);
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (ret)
+		return ret;
+	s->irq = platform_get_irq(pdev, 0);
+	if (s->irq < 0)
+		return s->irq;
+	ret = devm_request_irq(dev, s->irq, sugilite_irq, IRQF_NO_AUTOEN, "sugilite", s);
+	if (ret)
+		return ret;
+	ret = drm_sched_init(&s->sched, &sched);
+	if (ret)
+		return ret;
+	pm_runtime_set_autosuspend_delay(dev, IDLE_MS);
+	pm_runtime_use_autosuspend(dev);
+	pm_runtime_enable(dev);
+	ret = drm_dev_register(&s->drm, 0);
+	if (ret) {
+		pm_runtime_dont_use_autosuspend(dev);
+		pm_runtime_disable(dev);
+		drm_sched_fini(&s->sched);
+	}
+	return ret;
+}
+
+static void sugilite_remove(struct platform_device *pdev)
+{
+	struct sugilite *s = platform_get_drvdata(pdev);
+
+	drm_dev_unplug(&s->drm);
+	drm_sched_fini(&s->sched);
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
+	pm_runtime_disable(&pdev->dev);
+	if (!pm_runtime_status_suspended(&pdev->dev))
+		sugilite_suspend(&pdev->dev);
+}
+
+static const struct of_device_id sugilite_of_match[] = {
+	{ .compatible = "sony,cxd90014-sugilite" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, sugilite_of_match);
+
+static struct platform_driver sugilite_driver = {
+	.probe = sugilite_probe,
+	.remove = sugilite_remove,
+	.driver = {
+		.name = "sugilite",
+		.of_match_table = sugilite_of_match,
+		.pm = pm_ptr(&sugilite_pm),
+	},
+};
+module_platform_driver(sugilite_driver);
+
+MODULE_DESCRIPTION("DMP SUGILITE graphics in Sony CXD90014 cameras");
+MODULE_LICENSE("GPL");

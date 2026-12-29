@@ -15,4 +15,4 @@ missing=$(grep -vxFf "$o/.config" "$o/wanted" || true); [ -z "$missing" ] || { e
 if [ "$what" = camera ]; then
 	mk sony/cxd90014-ilce-5100.dtb; mk -j"$(nproc)" zImage modules; rm -rf "$p/build/modules-android"; mk INSTALL_MOD_PATH="$p/build/modules-android" INSTALL_MOD_STRIP=1 modules_install
 fi
-mk -j"$(nproc)" zImage; ls -l "$o/arch/arm/boot/zImage"; echo "KERNEL OK"
+mk -j"$(nproc)" zImage modules; ls -l "$o/arch/arm/boot/zImage"; echo "KERNEL OK"

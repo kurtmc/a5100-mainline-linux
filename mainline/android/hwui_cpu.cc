@@ -1,6 +1,6 @@
 // Draws the windows of Android's apps with the processor instead of OpenGL.
 //
-// The camera has no GPU that Linux can use. Android 13 would then draw every window with OpenGL on SwiftShader, which makes NEON code while it runs, and this processor has no NEON.
+// Android cannot use the camera's graphics chip yet. Android 13 would then draw every window with OpenGL on SwiftShader, which makes NEON code while it runs, and this processor has no NEON.
 // Skia, the drawing library inside libhwui.so, can also draw straight into memory. The functions here take the place of the few functions of libhwui.so that ask for OpenGL:
 //   - a window's picture comes from locking the window's next buffer (as Surface.lockCanvas does), and goes to the screen by unlocking it
 //   - layers (View.setLayerType and animations) become pictures in memory

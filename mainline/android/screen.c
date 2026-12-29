@@ -1,5 +1,5 @@
 /*
- * Android's display module (HWC2) for a machine without a GPU. SurfaceFlinger, Android's compositor, hands over every window with its place, and this file puts them together in the buffer
+ * Android's display module (HWC2) that works with the processor alone. SurfaceFlinger, Android's compositor, hands over every window with its place, and this file puts them together in the buffer
  * of the kernel's display driver. Only what changed is drawn, and only windows that are see-through are blended. SurfaceFlinger still draws what is hard: scaled and turned windows and round
  * corners. Everything between the lowest and the highest window of that kind must then come from SurfaceFlinger, too ("client"), in one more picture, the client target.
  */
@@ -593,5 +593,5 @@ failed:
 static struct hw_module_methods_t methods = { .open = open_screen };
 
 __attribute__((visibility("default"))) struct hw_module_t HAL_MODULE_INFO_SYM = {
-	.tag = HARDWARE_MODULE_TAG, .module_api_version = HWC_MODULE_API_VERSION_0_1, .id = HWC_HARDWARE_MODULE_ID, .name = "Windows onto a screen without a GPU", .author = "a5100-mainline-linux", .methods = &methods,
+	.tag = HARDWARE_MODULE_TAG, .module_api_version = HWC_MODULE_API_VERSION_0_1, .id = HWC_HARDWARE_MODULE_ID, .name = "Windows onto a screen, by the processor", .author = "a5100-mainline-linux", .methods = &methods,
 };

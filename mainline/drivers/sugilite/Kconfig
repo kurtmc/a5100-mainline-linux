@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config DRM_SUGILITE
+	tristate "DMP SUGILITE graphics in Sony CXD90014 cameras"
+	depends on DRM && OF && MMU && PM && ARCH_CXD90014
+	select DRM_GEM_DMA_HELPER
+	select DRM_SCHED
+	select SYNC_FILE
+	help
+	  The graphics chip of Sony cameras such as the ILCE-5100. It fills
+	  and copies pictures and runs OpenGL ES 2.0 command lists.
