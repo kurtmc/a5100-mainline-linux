@@ -336,6 +336,17 @@ static void hdrs(void)
 				squares(done, 40, 460, &noise1);
 				middle = mean(done, 560, 1040, 40, 760) - mean(noisy, 560, 1040, 40, 760);
 				printf(" dark %.1f became %.1f, its noise %.2f %.2f (more light alone: %.2f); middle %+.1f\n", before, after, noise0, noise1, noise0 * after / before, middle);
+				{	/* the small copy: one point is 25 of the photo */
+					static unsigned int small[WIDTH / 50 * (HEIGHT / 25)];
+					double dark = 0;
+
+					for (int i = 0; i < WIDTH / 50 * (HEIGHT / 25); i++)
+						small[i] = noisy[i / (WIDTH / 50) * 25 * (WIDTH / 2) + i % (WIDTH / 50) * 25];
+					small_finish((unsigned char *)small, WIDTH / 25, HEIGHT / 25);
+					for (int i = 0; i < WIDTH / 50 * (HEIGHT / 25); i++)
+						dark += i % (WIDTH / 50) < 8 ? (small[i] >> 24) / (8. * (HEIGHT / 25)) : 0;
+					CHECK(fabs(dark - after) < 3 + after * .1, "HDR %d: the small copy has %f in the dark, not %f\n", range, dark, after);
+				}
 				CHECK(after > before * 1.3 && noise1 < noise0 * after / before * .75, "HDR %d: dark %f to %f\n", range, before, after);
 				memcpy(first, done, sizeof(first));
 				if (range == 4) {	/* 16:9 leaves lines out, above and below */

@@ -197,6 +197,9 @@ static void hdr_prepare(const volatile unsigned int *p)
 		part->down = hdr_moved(down[0], down[1], HDR_LINES);
 		printf("HDR: %d steps, moved by %d %d\n", part->steps, part->across, part->down);
 	}
+	tone_make(&finish_lifted, finish.light + hdr.part[0].steps);	/* the small copy only gets its dark parts lifted */
+	memcpy(finish_part, hdr.part[0].much, sizeof(finish_part));
+	small_finish = finish_small;
 }
 
 /* A line of a small picture as large as the normal one, from the place where it was moved to. Points between two others are 1/4 of one and 3/4 of the other. */

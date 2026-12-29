@@ -296,7 +296,7 @@ static void finish_small(unsigned char *uyvy, unsigned int width, unsigned int l
 {
 	unsigned int *p = (unsigned int *)uyvy;
 
-	if (!finish.lift)
+	if (!finish.lift && !finish.around)
 		return tone_words(p, width * lines / 2, &finish_tone);
 	for (unsigned int y = 0; y < lines; y++)	/* one point is 25 of the photo */
 		for (unsigned int x = 0; x < width; x += 2, p++)
