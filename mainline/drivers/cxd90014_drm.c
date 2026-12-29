@@ -59,7 +59,7 @@ struct cxd90014_display {
 	struct drm_connector connector;
 	void __iomem *reader;
 	void __iomem *sio;
-	u16 __iomem *picture;
+	u16 *picture;
 	u32 picture_addr;
 	int irq;
 };
@@ -207,40 +207,53 @@ static irqreturn_t cxd90014_display_irq(int irq, void *data)
  */
 static const u8 dither[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
 
-static inline u32 screen_pixel(u32 p, u32 add, bool red_first)
+/* The mean of each of the four bytes, rounded down */
+static __always_inline u32 mean(u32 a, u32 b)
 {
-	p &= 0xffffff;
-	p += add * 0x010101 - (p >> 4 & 0x0f0f0f);
-
-	/* red, green, blue, opacity, 4 bits each */
-	if (red_first)
-		return (p << 8 & 0xf000) | (p >> 4 & 0x0f00) | (p >> 16 & 0x00f0) | 0xf;
-	return (p >> 8 & 0xf000) | (p >> 4 & 0x0f00) | (p & 0x00f0) | 0xf;
+	asm("uhadd8	%0, %1, %2" : "=r" (a) : "r" (a), "r" (b));
+	return a;
 }
 
-/* One line of the screen: line a, or the mean of the lines a and b. x1 and x2 are even. */
+/* Red, green, blue and opacity, 4 bits each, in the lower half. The upper half is not clean. */
+static __always_inline u32 screen_pixel(u32 p, u32 add, bool red_first)
+{
+	p += add - ((p & 0xf0f0f0) >> 4);
+	p &= 0xf0f0f0;
+	if (red_first)
+		return p << 8 | p >> 4 | p >> 16;
+	return (p >> 8 & 0xf000) | (p >> 4 & 0x0f00) | (p & 0x00f0);
+}
+
+/* One line of the screen: line a, or the mean of the lines a and b. x1 and x2 are multiples of 4. */
 static __always_inline void copy_line(struct cxd90014_display *d, unsigned int y, const u32 *a, const u32 *b, int x1,
 				      int x2, bool red_first)
 {
-	u32 __iomem *to = (u32 __iomem *)(d->picture + y * WIDTH + x1);
+	u32 *to = (u32 *)(d->picture + y * WIDTH + x1);
 	const u8 *add = dither[y & 3];
+	const u32 add0 = add[0] * 0x010101, add1 = add[1] * 0x010101, add2 = add[2] * 0x010101, add3 = add[3] * 0x010101;
 
-	for (int x = x1; x < x2; x += 2) {
-		u32 p = a[x], q = a[x + 1];
+	for (int x = x1; x < x2; x += 4, to += 2) {
+		u32 p = a[x], q = a[x + 1], r = a[x + 2], s = a[x + 3];
 
 		if (b) {
-			p = (p & b[x]) + ((p ^ b[x]) >> 1 & 0x7f7f7f);
-			q = (q & b[x + 1]) + ((q ^ b[x + 1]) >> 1 & 0x7f7f7f);
+			p = mean(p, b[x]);
+			q = mean(q, b[x + 1]);
+			r = mean(r, b[x + 2]);
+			s = mean(s, b[x + 3]);
 		}
-		writel_relaxed(screen_pixel(p, add[x & 2], red_first) |
-			       screen_pixel(q, add[(x & 2) + 1], red_first) << 16, to++);
+		p = screen_pixel(p, add0, red_first);
+		q = screen_pixel(q, add1, red_first);
+		r = screen_pixel(r, add2, red_first);
+		s = screen_pixel(s, add3, red_first);
+		to[0] = (p & 0xffff) | q << 16 | 0x000f000f;
+		to[1] = (r & 0xffff) | s << 16 | 0x000f000f;
 	}
 }
 
 static __always_inline void copy_lines(struct cxd90014_display *d, const void *from, unsigned int pitch, bool square,
 				       const struct drm_rect *r, bool red_first)
 {
-	int x1 = round_down(r->x1, 2), x2 = round_up(r->x2, 2);
+	int x1 = round_down(r->x1, 4), x2 = round_up(r->x2, 4);
 
 	if (!square) {
 		for (int y = r->y1; y < r->y2; y++)
@@ -321,7 +334,7 @@ static void crtc_disable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 {
 	struct cxd90014_display *d = to_display(crtc->dev);
 
-	memset_io(d->picture, 0, PITCH * HEIGHT);
+	memset(d->picture, 0, PITCH * HEIGHT);
 	msleep(40);
 	disable_irq(d->irq);
 	drm_crtc_vblank_off(crtc);
@@ -441,9 +454,9 @@ static int cxd90014_display_probe(struct platform_device *pdev)
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "picture");
 	if (!res || resource_size(res) < PITCH * HEIGHT)
 		return dev_err_probe(dev, -EINVAL, "no memory for the picture\n");
-	d->picture = devm_ioremap_wc(dev, res->start, resource_size(res));
-	if (!d->picture)
-		return -ENOMEM;
+	d->picture = devm_memremap(dev, res->start, resource_size(res), MEMREMAP_WC);
+	if (IS_ERR(d->picture))
+		return PTR_ERR(d->picture);
 	d->picture_addr = res->start;
 
 	ret = devm_clk_bulk_get_all_enabled(dev, &clks);

@@ -62,6 +62,9 @@
 /system/system_ext/priv-app/QuickAccessWallet
 /system/system_ext/priv-app/SimpleDeviceConfig
 /system/system_ext/priv-app/StorageManager
+# The home screen. The camera app brings a smaller one (HomeActivity).
+/system/system_ext/priv-app/TrebuchetQuickStep
+/system/product/overlay/TrebuchetOverlay.apk
 # Looks to choose from. Android reads every one of them at each start.
 /system/product/overlay/DisplayCutoutEmulationCorner
 /system/product/overlay/DisplayCutoutEmulationDouble

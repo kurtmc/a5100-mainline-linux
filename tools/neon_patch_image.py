@@ -6,11 +6,12 @@ Works without root: debugfs reads the files from the image and puts the new ones
 import collections, hashlib, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_hooks, neon_translate
+import android_hooks, android_memory, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
 
+C_LIBRARIES = ("/system/apex/com.android.runtime/lib/bionic/libc.so", "/system/lib/bootstrap/libc.so")  # these get faster memory functions, see android_memory.py
 HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc", "/system/bin/surfaceflinger": "renderengine_cpu.cc"}  # libraries that get functions of mainline/android before the translation
 
 
@@ -67,6 +68,12 @@ def main():
             if os.path.exists(folder + "/tree" + path):
                 with open(folder + "/tree" + path, "rb") as f:
                     data = android_hooks.hooked(f.read(), f"{neon_translate.PROJECT}/mainline/android/{hooks}")
+                with open(folder + "/tree" + path, "wb") as f:
+                    f.write(data)
+        for path in C_LIBRARIES:
+            if os.path.exists(folder + "/tree" + path):
+                with open(folder + "/tree" + path, "rb") as f:
+                    data = android_memory.patched(f.read())
                 with open(folder + "/tree" + path, "wb") as f:
                     f.write(data)
         jobs = []

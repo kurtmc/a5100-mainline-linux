@@ -5,7 +5,9 @@ p=$(cd "$(dirname "$0")/.." && pwd); m=$p/mainline/android; a=$p/vendor/android/
 f="--target=armv7a-linux-androideabi33 -mcpu=cortex-a5 -mfpu=vfpv4-d16 -mfloat-abi=softfp -mllvm -post-RA-scheduler=0 -O2 -Wall -Wno-unused-parameter -fPIC -fvisibility=hidden -I$a/libhardware/include -I$a/core/libcutils/include -I$a/core/libutils/include -I$a/core/libsystem/include -I$a/native/libs/nativebase/include -I$a/native/libs/arect/include"
 put() { mkdir -p "$(dirname "$2")"; cmp -s "$1" "$2" || cp "$1" "$2"; }
 mkdir -p "$o"/{new,vendor-files/lib/hw,system-files,host-files/usr/share/camera}
-"$n/clang" $f -shared -Wl,-s,-soname,gralloc.default.so -o "$o/new/gralloc.default.so" "$m/gralloc.c" "$m/screen.c" -llog; put "$o/new/gralloc.default.so" "$o/vendor-files/lib/hw/gralloc.default.so"
+for x in gralloc.default:gralloc hwcomposer.waydroid:screen; do  # in the place of Waydroid's
+	"$n/clang" $f -shared -Wl,-s,-soname,${x%:*}.so -o "$o/new/${x%:*}.so" "$m/${x#*:}.c" -llog; put "$o/new/${x%:*}.so" "$o/vendor-files/lib/hw/${x%:*}.so"
+done
 
 # The camera service. Its interface code is made from Android's definitions. The NDK's libbinder_ndk.so lacks what services need, the one from the image has it.
 i=$a/interfaces; g=$o/aidl; parts="camera/provider camera/device camera/common camera/metadata graphics/common common common/fmq"

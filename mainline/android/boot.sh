@@ -33,6 +33,9 @@ for d in tmp var run mnt_extra; do mount -t tmpfs -o mode=755 $d $r/$d; done
 # Android draws straight to the display driver (screen.c) and reads the touch panel and the buttons itself. 1004 is its group for input devices.
 for n in dri input; do [ -d /dev/$n ] && { mkdir $r/dev/$n; mount --bind /dev/$n $r/dev/$n; }; done
 chmod 666 /dev/dri/card0; chown 0:1004 /dev/input/event*; chmod 660 /dev/input/event*
+# Android remembers what is in each app and looks only whether a file is newer, but all files of the image have the same date. So it has to forget everything when the image is a new one (it has another UUID).
+id=$(dd if="$(arg system)" bs=16 skip=67 count=1 2> /dev/null | od -An -tx1 | tr -d ' ')
+[ "$id" = "$(cat /data/image-id 2> /dev/null)" ] || { rm -rf /data/system/package_cache; echo "$id" > /data/image-id; }
 mount --bind /data $r/data
 # Read only: Android would otherwise change settings of the real devices.
 mount -t sysfs -o ro sysfs $r/sys

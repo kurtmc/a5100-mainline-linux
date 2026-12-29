@@ -80,7 +80,15 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         all.addView(column, right);
         setContentView(all);
         hideBars();
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[] {Manifest.permission.CAMERA}, 1);
+        if (!allowed()) ask();
+    }
+
+    private boolean allowed() {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void ask() {
+        requestPermissions(new String[] {Manifest.permission.CAMERA}, 1);
     }
 
     @SuppressWarnings("deprecation") // shorter than the new way, and Android 13 still does it
@@ -117,6 +125,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         start();
+        if (!allowed()) column.say("not allowed");
     }
 
     @Override
@@ -136,7 +145,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** Opens the camera once everything it needs is there. */
     private void start() {
-        if (!resumed || !surfaceReady || opening || camera != null || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
+        if (!resumed || !surfaceReady || opening || camera != null || !allowed()) return;
         CameraManager manager = getSystemService(CameraManager.class);
         try {
             String[] ids = manager.getCameraIdList();
@@ -158,14 +167,14 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 public void onDisconnected(CameraDevice device) {
                     opening = false;
                     camera = device;
-                    stop();
+                    again();
                 }
 
                 @Override
                 public void onError(CameraDevice device, int error) {
                     opening = false;
                     camera = device;
-                    stop();
+                    again();
                     column.say("camera error " + error);
                 }
             }, null);
@@ -174,6 +183,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             Log.e(TAG, "cannot open the camera", e);
             column.say("no camera");
         }
+    }
+
+    /** The camera service has ended. It comes back by itself. */
+    private void again() {
+        stop();
+        live.postDelayed(this::start, 1500);
     }
 
     private void stop() {
@@ -231,6 +246,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     void take() {
+        if (!allowed()) ask();
         if (session == null || column.isBusy()) return;
         column.busy(true);
         try {

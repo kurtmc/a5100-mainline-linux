@@ -41,8 +41,11 @@ struct jpeg {
 	unsigned char *out;
 	unsigned int size, room, bits, held;	/* bits: not written yet, held: how many */
 	unsigned char quant[2][64];
+	/* The same tables for the order in which jpeg_block makes its values, column by column: */
 	unsigned int inverse[2][64];	/* 2^20 / quant, rounded up */
-	int least[2][64];		/* a smaller value is rounded to 0 */
+	unsigned int half[2][64];	/* half of quant << 16, to round to the nearest */
+	unsigned int bound[2][64];	/* values from -bound / 2 to bound / 2 are rounded to 0 */
+	unsigned char place[64];	/* the place in the file */
 	struct { unsigned short code[256]; unsigned char length[256]; } dc[2], ac[2];
 };
 
@@ -59,16 +62,35 @@ static void jpeg_word(struct jpeg *j, unsigned int v)
 	jpeg_byte(j, v & 255);
 }
 
-static void jpeg_bits(struct jpeg *j, unsigned int v, unsigned int n)
+/* 32 bits of the picture. A byte 0xff gets a 0 behind it, or it would be the start of a mark. */
+static void jpeg_flush(struct jpeg *j, unsigned int w)
 {
-	j->bits = j->bits << n | (v & ((1u << n) - 1));
-	for (j->held += n; j->held >= 8; j->held -= 8) {
-		unsigned int b = j->bits >> (j->held - 8) & 255;
-
-		jpeg_byte(j, b);
-		if (b == 255)
-			jpeg_byte(j, 0);
+	if (((~w - 0x01010101) & w & 0x80808080) || j->size + 4 > j->room) {
+		for (int i = 24; i >= 0; i -= 8) {
+			jpeg_byte(j, w >> i & 255);
+			if ((w >> i & 255) == 255)
+				jpeg_byte(j, 0);
+		}
+		return;
 	}
+	w = __builtin_bswap32(w);
+	__builtin_memcpy(j->out + j->size, &w, 4);
+	j->size += 4;
+}
+
+/* v has N bits, at most 27 */
+static inline __attribute__((always_inline)) void jpeg_bits(struct jpeg *j, unsigned int v, unsigned int n)
+{
+	unsigned int space = 32 - j->held;
+
+	if (n < space) {
+		j->bits = j->bits << n | v;
+		j->held += n;
+		return;
+	}
+	jpeg_flush(j, j->bits << space | v >> (n - space));
+	j->bits = v;	/* the bits that are written already are pushed out later */
+	j->held = n - space;
 }
 
 static void jpeg_codes(const unsigned char *table, unsigned short *code, unsigned char *length)
@@ -83,64 +105,92 @@ static void jpeg_codes(const unsigned char *table, unsigned short *code, unsigne
 		}
 }
 
-/* The cosine transform of 8 values that are STEP apart, times 4096. The factors are cos((2x+1)u pi/16) / 2, and 1 / sqrt(8) for u = 0. Even u need only the sums of opposite values, odd u only the differences. */
-static inline __attribute__((always_inline)) void jpeg_cosine(const int *in, unsigned int step, int *out)
-{
-	int s0 = in[0] + in[7 * step], s1 = in[step] + in[6 * step], s2 = in[2 * step] + in[5 * step], s3 = in[3 * step] + in[4 * step];
-	int d0 = in[0] - in[7 * step], d1 = in[step] - in[6 * step], d2 = in[2 * step] - in[5 * step], d3 = in[3 * step] - in[4 * step];
-	int a = s0 + s3, b = s1 + s2, c = s0 - s3, d = s1 - s2;
+/* The processor has instructions for two numbers of 16 bits in one word. Here they are, and what they do for the tests on a PC. */
+#ifdef __arm__
+#define JPEG_OP(type, name, instruction) static inline type name(unsigned int a, unsigned int b) { type r; asm(instruction " %0, %1, %2" : "=r"(r) : "r"(a), "r"(b)); return r; }
+#define JPEG_SUM(name, instruction) static inline int name(unsigned int a, unsigned int b, int c) { int r; asm(instruction " %0, %1, %2, %3" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; }
+JPEG_OP(unsigned int, add2, "sadd16") JPEG_OP(unsigned int, sub2, "ssub16") JPEG_OP(int, cross, "smusdx")
+JPEG_SUM(sum2, "smlad") JPEG_SUM(dif2, "smlsd")
+static inline unsigned int bytes02(unsigned int w) { unsigned int r; asm("uxtb16 %0, %1" : "=r"(r) : "r"(w)); return r; }
+static inline unsigned int bytes13(unsigned int w) { unsigned int r; asm("uxtb16 %0, %1, ror #8" : "=r"(r) : "r"(w)); return r; }
+#else
+#define LOW(w) ((short)(w))
+#define HIGH(w) ((short)((w) >> 16))
+static inline unsigned int add2(unsigned int a, unsigned int b) { return ((a + b) & 0xffff) | ((a >> 16) + (b >> 16)) << 16; }
+static inline unsigned int sub2(unsigned int a, unsigned int b) { return ((a - b) & 0xffff) | ((a >> 16) - (b >> 16)) << 16; }
+static inline int cross(unsigned int a, unsigned int b) { return LOW(a) * HIGH(b) - HIGH(a) * LOW(b); }
+static inline int sum2(unsigned int a, unsigned int b, int c) { return LOW(a) * LOW(b) + HIGH(a) * HIGH(b) + c; }
+static inline int dif2(unsigned int a, unsigned int b, int c) { return LOW(a) * LOW(b) - HIGH(a) * HIGH(b) + c; }
+static inline unsigned int bytes02(unsigned int w) { return w & 0xff00ff; }
+static inline unsigned int bytes13(unsigned int w) { return w >> 8 & 0xff00ff; }
+#endif
+#define PAIR(low, high) ((unsigned int)(low) | (unsigned int)(high) << 16)
+#define TURN(w) ((w) >> 16 | (w) << 16)
 
-	out[0] = 1448 * (a + b);
-	out[4] = 1448 * (a - b);
-	out[2] = 1892 * c + 784 * d;
-	out[6] = 784 * c - 1892 * d;
-	out[1] = 2009 * d0 + 1703 * d1 + 1138 * d2 + 400 * d3;
-	out[3] = 1703 * d0 - 400 * d1 - 2009 * d2 - 1138 * d3;
-	out[5] = 1138 * d0 - 2009 * d1 + 400 * d2 + 1703 * d3;
-	out[7] = 400 * d0 - 1138 * d1 + 1703 * d2 - 2009 * d3;
+/* The cosine transform of 8 values, times 4096. p has values 0 and 1, 2 and 3, 4 and 5, 6 and 7. The factors are cos((2x+1)u pi/16) / 2, and 1 / sqrt(8) for u = 0. Even u need only the sums of opposite
+ * values, odd u only the differences. Every output gets ROUND added. */
+#define JPEG_COSINE(p0, p1, p2, p3, round, OUT) do {									\
+	unsigned int e_ = TURN(p3), f_ = TURN(p2), s01 = add2(p0, e_), d01 = sub2(p0, e_), s23 = add2(p1, f_), d23 = sub2(p1, f_), t_ = TURN(s23), ab = add2(s01, t_), cd = sub2(s01, t_);	\
+	OUT(0, sum2(ab, PAIR(1448, 1448), round));									\
+	OUT(4, dif2(ab, PAIR(1448, 1448), round));									\
+	OUT(2, sum2(cd, PAIR(1892, 784), round));									\
+	OUT(6, cross(cd, PAIR(1892, 784)) + (round));									\
+	OUT(1, sum2(d23, PAIR(1138, 400), sum2(d01, PAIR(2009, 1703), round)));						\
+	OUT(3, dif2(d01, PAIR(1703, 400), round) - sum2(d23, PAIR(2009, 1138), 0));					\
+	OUT(5, sum2(d23, PAIR(400, 1703), dif2(d01, PAIR(1138, 2009), round)));						\
+	OUT(7, dif2(d23, PAIR(1703, 2009), dif2(d01, PAIR(400, 1138), round)));						\
+} while (0)
+
+/* A line of 8 pixels, 0 to 255. The result has 4 bits after the point and goes into a column. */
+static inline __attribute__((always_inline)) void jpeg_line(unsigned int p0, unsigned int p1, unsigned int p2, unsigned int p3, short *to)
+{
+#define OUT(u, v) to[u * 8] = (v) >> 8
+	JPEG_COSINE(p0, p1, p2, p3, 128, OUT);
+#undef OUT
+	to[0] -= 1448 * 128 * 8 / 256;	/* as if the pixels were -128 to 127 */
 }
 
-static void jpeg_block(struct jpeg *j, const int *in, int colour, int *last)
+/* t: the 8 results of jpeg_line for each u in turn */
+static void jpeg_block(struct jpeg *j, const short *t, int colour, int *last)
 {
-	int rows[64], columns[64], line[8], v, zeros = 0;	/* columns: 8 values for each column */
+	const unsigned int *bound = j->bound[colour], *p = (const unsigned int *)t;
+	unsigned int some[2] = { 0 };	/* which values are not 0: the first is the highest bit */
+	short value[64];
+	int n, at = -1, size;
 
-	for (int y = 0; y < 8; y++) {
-		jpeg_cosine(in + y * 8, 1, line);
-		for (int u = 0; u < 8; u++)
-			rows[y * 8 + u] = (line[u] + 128) >> 8;	/* 4 bits after the point */
+	for (int u = 0; u < 8; u++, p += 4, bound += 8) {
+#define OUT(v, x) do {														\
+		int x_ = x;													\
+		if ((unsigned int)x_ + (bound[v] >> 1) > bound[v]) {								\
+			int k = u * 8 + v, z = j->place[k];									\
+			/* rounds |x| / 65536 / quant to the nearest. Exact, because the sum is below 4096 and quant below 256 */	\
+			unsigned int m = (((unsigned int)(x_ < 0 ? -x_ : x_) + j->half[colour][k]) >> 16) * j->inverse[colour][k] >> 20;	\
+			value[z] = x_ < 0 ? -(int)m : (int)m;									\
+			some[z >> 5] |= 0x80000000u >> (z & 31);								\
+		}														\
+	} while (0)
+		JPEG_COSINE(p[0], p[1], p[2], p[3], 0, OUT);
+#undef OUT
 	}
-	for (int u = 0; u < 8; u++)
-		jpeg_cosine(rows + u, 8, columns + u * 8);
-	for (int i = 0; i < 64; i++) {
-		int at = jpeg_order[i], n, size;
-		unsigned int m;
+	n = (some[0] >> 31 ? value[0] : 0) - *last;
+	*last += n;
+	size = n ? 32 - __builtin_clz(n < 0 ? -n : n) : 0;
+	jpeg_bits(j, (unsigned int)j->dc[colour].code[size] << size | (((n >> 31) + n) & ((1u << size) - 1)), j->dc[colour].length[size] + size);
+	some[0] &= 0x7fffffff;
+	at = 0;
+	for (int half = 0; half < 2; half++)
+		for (unsigned int left = some[half]; left;) {
+			int bit = __builtin_clz(left), z = half * 32 + bit, zeros = z - at - 1;
 
-		v = columns[(at & 7) << 3 | at >> 3];
-		if (i && v < j->least[colour][at] && -v < j->least[colour][at]) {
-			zeros++;
-			continue;
+			left &= ~(0x80000000u >> bit);
+			at = z;
+			n = value[z];
+			for (; zeros > 15; zeros -= 16)
+				jpeg_bits(j, j->ac[colour].code[0xf0], j->ac[colour].length[0xf0]);
+			size = 32 - __builtin_clz(n < 0 ? -n : n);
+			jpeg_bits(j, (unsigned int)j->ac[colour].code[zeros << 4 | size] << size | (((n >> 31) + n) & ((1u << size) - 1)), j->ac[colour].length[zeros << 4 | size] + size);
 		}
-		/* rounds |v| / 65536 / quant to the nearest. Exact, because the sum is below 4096 and quant below 256 */
-		m = ((unsigned int)(v < 0 ? -v : v) + (j->quant[colour][at] << 15)) >> 16;
-		m = m * j->inverse[colour][at] >> 20;
-		v = v < 0 ? -(int)m : (int)m;
-		n = v;
-		if (!i) {
-			n = v - *last;
-			*last = v;
-		}
-		for (; zeros > 15; zeros -= 16)
-			jpeg_bits(j, j->ac[colour].code[0xf0], j->ac[colour].length[0xf0]);
-		size = n ? 32 - __builtin_clz(n < 0 ? -n : n) : 0;
-		if (i)
-			jpeg_bits(j, j->ac[colour].code[zeros << 4 | size], j->ac[colour].length[zeros << 4 | size]);
-		else
-			jpeg_bits(j, j->dc[colour].code[size], j->dc[colour].length[size]);
-		if (size)
-			jpeg_bits(j, n < 0 ? n - 1 : n, size);
-		zeros = 0;
-	}
-	if (zeros)
+	if (at < 63)
 		jpeg_bits(j, j->ac[colour].code[0], j->ac[colour].length[0]);
 }
 
@@ -161,14 +211,18 @@ static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, u
 		jpeg_word(j, 67);
 		jpeg_byte(j, t);
 		for (int i = 0; i < 64; i++) {
-			unsigned int v = divide(jpeg_quant[t][i] * scale + 50, 100);
+			unsigned int v = divide(jpeg_quant[t][i] * scale + 50, 100), k;
 
 			j->quant[t][i] = v = v < 1 ? 1 : v > 255 ? 255 : v;
-			j->inverse[t][i] = divide((1 << 20) + v - 1, v);
-			j->least[t][i] = v << 15;
+			k = (i & 7) << 3 | i >> 3;
+			j->inverse[t][k] = divide((1 << 20) + v - 1, v);
+			j->half[t][k] = v << 15;
+			j->bound[t][k] = (v << 16) - 2;
 		}
-		for (int i = 0; i < 64; i++)
+		for (int i = 0; i < 64; i++) {
 			jpeg_byte(j, j->quant[t][jpeg_order[i]]);
+			j->place[(jpeg_order[i] & 7) << 3 | jpeg_order[i] >> 3] = i;
+		}
 	}
 	jpeg_word(j, 0xffc0);
 	jpeg_word(j, 17);
@@ -217,15 +271,18 @@ static void jpeg_lines(struct jpeg *j, const unsigned char *uyvy, unsigned int w
 {
 	for (unsigned int y = 0; y < lines; y += 8)
 		for (unsigned int x = 0; x < width; x += 16) {
-			int block[4][64];
+			short block[4][64] __attribute__((aligned(4)));
 
-			for (int i = 0; i < 64; i++) {
-				const unsigned char *line = uyvy + (y + i / 8) * width * 2 + x * 2;
+			for (int i = 0; i < 8; i++) {
+				const unsigned int *w = (const unsigned int *)(uyvy + (y + i) * width * 2 + x * 2);
+				unsigned int c[8];
 
-				block[0][i] = line[i % 8 * 2 + 1] - 128;
-				block[1][i] = line[i % 8 * 2 + 17] - 128;
-				block[2][i] = line[i % 8 * 4] - 128;
-				block[3][i] = line[i % 8 * 4 + 2] - 128;
+				jpeg_line(bytes13(w[0]), bytes13(w[1]), bytes13(w[2]), bytes13(w[3]), block[0] + i);
+				jpeg_line(bytes13(w[4]), bytes13(w[5]), bytes13(w[6]), bytes13(w[7]), block[1] + i);
+				for (int k = 0; k < 8; k++)
+					c[k] = bytes02(w[k]);
+				jpeg_line((c[0] & 0xffff) | c[1] << 16, (c[2] & 0xffff) | c[3] << 16, (c[4] & 0xffff) | c[5] << 16, (c[6] & 0xffff) | c[7] << 16, block[2] + i);
+				jpeg_line(c[0] >> 16 | (c[1] & 0xff0000), c[2] >> 16 | (c[3] & 0xff0000), c[4] >> 16 | (c[5] & 0xff0000), c[6] >> 16 | (c[7] & 0xff0000), block[3] + i);
 			}
 			for (int i = 0; i < 4; i++)
 				jpeg_block(j, block[i], i > 1, &last[i > 1 ? i - 1 : 0]);
@@ -234,8 +291,16 @@ static void jpeg_lines(struct jpeg *j, const unsigned char *uyvy, unsigned int w
 
 static void jpeg_end(struct jpeg *j, unsigned int mark)
 {
-	if (j->held)
-		jpeg_bits(j, 0x7f, 8 - j->held);
+	unsigned int fill = -j->held & 7;
+
+	j->bits = j->bits << fill | ((1u << fill) - 1);
+	for (j->held += fill; j->held; j->held -= 8) {
+		unsigned int b = j->bits >> (j->held - 8) & 255;
+
+		jpeg_byte(j, b);
+		if (b == 255)
+			jpeg_byte(j, 0);
+	}
 	jpeg_word(j, mark);
 }
 

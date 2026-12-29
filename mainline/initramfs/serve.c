@@ -17,13 +17,14 @@ static void folder_prepare(void)
 	int fd;
 
 	mkdir(FOLDER, 0755);
-	fd = open(FOLDER "/live", O_RDWR | O_CREAT | O_TRUNC, 0666);
+	fd = open(FOLDER "/live", O_RDWR | O_CREAT, 0666);	/* the camera service may have it open: without a moment of size 0, which would end that program */
 	if (fd < 0 || syscall(__NR_fchmod, fd, 0666) || ftruncate(fd, size))
 		stop("no room for the shared pictures", errno, 0);
 	shared = mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	close(fd);
 	if (shared == MAP_FAILED)
 		stop("cannot map the shared pictures", 0, 0);
+	memset((void *)shared, 0, sizeof(*shared));
 	shared->width = 640; shared->height = 360;
 	shared->shape_width = shared->photo_width = WIDTH; shared->shape_height = shared->photo_height = HEIGHT;
 	__sync_synchronize();
