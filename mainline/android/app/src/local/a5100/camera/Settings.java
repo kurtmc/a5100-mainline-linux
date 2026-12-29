@@ -10,6 +10,7 @@ import android.hardware.camera2.params.MeteringRectangle;
 import android.util.Range;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /** Everything the photographer can set, which of it counts in which mode, and how the camera is told. The names of the camera's own keys are in mainline/android/camera/service.cc. */
@@ -19,6 +20,9 @@ final class Settings {
             METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
             PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
     static final CaptureRequest.Key<Integer> WARMER = new CaptureRequest.Key<>("local.a5100.warmer", Integer.class);
+    static final CaptureRequest.Key<Integer> TIME_FIRST = new CaptureRequest.Key<>("local.a5100.timeFirst", Integer.class), TIME_MOST = new CaptureRequest.Key<>("local.a5100.timeMost", Integer.class);
+    static final CaptureRequest.Key<Integer> ISO_MOST = new CaptureRequest.Key<>("local.a5100.isoMost", Integer.class);
+    static final CaptureResult.Key<Integer> MOVING = new CaptureResult.Key<>("local.a5100.moving", Integer.class), BACKLIT = new CaptureResult.Key<>("local.a5100.backlit", Integer.class);
     static final CaptureResult.Key<Integer> TAKEN = new CaptureResult.Key<>("local.a5100.taken", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);
@@ -28,6 +32,7 @@ final class Settings {
     private static final CameraCharacteristics.Key<Integer> ABLE = new CameraCharacteristics.Key<>("local.a5100.able", Integer.class);
 
     static final int AUTO = 0, P = 1, A = 2, S = 3, M = 4;
+    static final int SCENE = 5;
     static final int FOCUS_ONCE = 0, FOCUS_FOLLOW = 1, FOCUS_BY_HAND = 2;
     static final int WIDE = 0, CENTRE = 180, SPOT = 100; // the size of the focus area, in thousandths of the picture's width
     static final int FLASH_OFF = 0, FLASH_AUTO = 1, FLASH_ON = 2;
@@ -42,6 +47,8 @@ final class Settings {
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
+    final Setting scene;
+    Scene recognised; // in the mode Auto, null: nothing special
     final Setting timer, series, step, whiteStep, order;
     final List<Setting> all = new ArrayList<>();
     final boolean canFocus, canZoom, canFlash, canAperture;
@@ -65,7 +72,16 @@ final class Settings {
         width = all.width();
         height = all.height();
 
-        mode = add("mode", "Mode", canAperture ? new int[] {AUTO, P, A, S, M} : new int[] {AUTO, P, S, M}, canAperture ? new String[] {"Auto", "P", "A", "S", "M"} : new String[] {"Auto", "P", "S", "M"}, P);
+        mode = add("mode", "Mode", canAperture ? new int[] {AUTO, P, A, S, M, SCENE} : new int[] {AUTO, P, S, M, SCENE}, canAperture ? new String[] {"Auto", "P", "A", "S", "M", "SCN"} : new String[] {"Auto", "P", "S", "M", "SCN"}, P);
+        int[] scenes = new int[Scene.ALL.length];
+        String[] sceneNames = new String[scenes.length];
+        int working = 0;
+        for (int i = 0; i < scenes.length; i++) {
+            if (!Scene.ALL[i].works(canFlash)) continue;
+            scenes[working] = i;
+            sceneNames[working++] = Scene.ALL[i].name;
+        }
+        scene = add("scene", "Scene Selection", Arrays.copyOf(scenes, working), Arrays.copyOf(sceneNames, working), 0);
         Range<Long> times = about.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
         int first = 0, last = TIMES.length - 1;
         while (micros(first) * 1000L > times.getUpper() * 1.1) first++;
@@ -130,6 +146,17 @@ final class Settings {
         quality = add("quality", "Quality", new int[] {95, 85}, new String[] {"Fine", "Standard"}, 95);
         spotX = saved.getInt("spotX", 500);
         spotY = saved.getInt("spotY", 500);
+        preset();
+    }
+
+    /** What presets some of the settings now, or null. */
+    private Scene scene() {
+        return mode.value() == SCENE ? Scene.ALL[scene.value()] : mode.value() == AUTO ? recognised : null;
+    }
+
+    /** After the mode or the scene changed. */
+    void preset() {
+        Scene.preset(scene(), this);
     }
 
     private Setting add(String key, String title, int[] values, String[] names, int first) {
@@ -140,13 +167,16 @@ final class Settings {
 
     void save() {
         SharedPreferences.Editor e = saved.edit();
-        for (Setting s : all) e.putInt(s.key, s.value());
+        for (Setting s : all) e.putInt(s.key, s.own());
         e.putInt("spotX", spotX).putInt("spotY", spotY).apply();
     }
 
     /** Whether it makes a difference now, with this camera and in this mode. */
     boolean counts(Setting s) {
         int m = mode.value();
+        if (s.isHeld()) return false;
+        if (s == scene) return m == SCENE;
+        if (m == SCENE && (s == iso || s == metering)) return false;
         if (s == timer) return drive.value() == Drive.TIMER;
         if (s == step) return drive.value() == Drive.BRACKET || drive.value() == Drive.BRACKET_ONE;
         if (s == series) return drive.value() == Drive.TIMER_MANY || counts(step) && step.value() <= Drive.MOST_OF_FIVE;
@@ -165,9 +195,15 @@ final class Settings {
         return true;
     }
 
+    /** It counts, or a scene has preset it. */
+    private boolean used(Setting s) {
+        return s.isHeld() || counts(s);
+    }
+
     /** What the control wheel turns when nothing else is chosen. Null in mode P, where it shifts, and in Auto. */
     Setting main() {
         int m = mode.value();
+        if (m == SCENE) return scene;
         return focus.value() == FOCUS_BY_HAND && canFocus ? distance : m == A || m == M && canAperture && wheelIsAperture ? aperture : m == S || m == M ? time : null;
     }
 
@@ -184,7 +220,8 @@ final class Settings {
         b.set(CaptureRequest.CONTROL_AE_MODE, !canFlash || flash.value() == FLASH_OFF ? CaptureRequest.CONTROL_AE_MODE_ON : flash.value() == FLASH_ON ? CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH : CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH);
         b.set(TIME, counts(time) ? time.value() * 1000L : 0L);
         if (m == M && iso.value() != 0 && brighterBy != 0) b.set(TIME, Math.round(time.value() * 1000 * Math.pow(2, brighterBy / 3.0))); // the camera has nothing to choose, so a bracket has to change the time
-        b.set(APERTURE, counts(aperture) ? aperture.value() / 100f : m == P && shift != 0 ? shifted() : 0f);
+        Scene.into(b, scene());
+        b.set(APERTURE, used(aperture) ? aperture.value() / 100f : m == P && shift != 0 ? shifted() : 0f);
         b.set(ISO, counts(iso) ? iso.value() : 0);
         b.set(METERING, counts(metering) ? metering.value() : 0);
         b.set(LINES, shape.value());
@@ -192,10 +229,10 @@ final class Settings {
         b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());
         b.set(PEAKING, counts(peakingColour) ? peaking.value() << 24 | peakingColour.value() : 0);
         b.set(CLOSER, closer > 1 ? closer << 24 | closerX << 12 | closerY : 0);
-        b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-18, Math.min(18, (counts(brighter) ? brighter.value() : 0) + brighterBy)));
+        b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-18, Math.min(18, (used(brighter) ? brighter.value() : 0) + brighterBy)));
         boolean byHand = counts(kelvin);
         b.set(KELVIN, byHand ? kelvin.value() : 0);
-        b.set(CaptureRequest.CONTROL_AWB_MODE, byHand || !counts(white) ? CaptureRequest.CONTROL_AWB_MODE_AUTO : white.value());
+        b.set(CaptureRequest.CONTROL_AWB_MODE, byHand || !used(white) ? CaptureRequest.CONTROL_AWB_MODE_AUTO : white.value());
         if (!canFocus) return;
         int f = focus.value();
         b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_ONCE ? CaptureRequest.CONTROL_AF_MODE_AUTO : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_OFF);

@@ -3,6 +3,7 @@
  * Photos are taken while the files of the photos before them are still made, as serve.c does it.
  * Live view is a grey ramp with coloured bars below it and a white bar that moves one step to the right with every picture. The steps are 16 pixels.
  * The scene looks as described if the sensor gets LIGHT us of light at ISO 100 and f/1, and brighter or darker with more or less. Its lamp has 5200 K. Everything is 1 m away, so the picture is only sharp if the lens is set to that.
+ * A file /dev/a5100/scene changes that: LIGHT, thousandths of the picture that move, thirds of a stop that the middle is darker, and the distance in thousandths of a dioptre.
  * It says when live view should show a part of the picture, but shows all of it. The focus is found, but not in the upper left quarter. Every photo's settings are printed. ABLE: what the camera can do, the ABLE_ bits of shared.h.
  */
 #include <errno.h>
@@ -18,7 +19,8 @@
 #include "decide.h"
 #include "../../initramfs/white.h"
 
-enum { W = 640, H = 360, HERE = 1000 };
+enum { W = 640, H = 360 };
+static int here = 1000;
 static const uint8_t bars[8][3] = { {235, 128, 128}, {210, 16, 146}, {170, 166, 16}, {145, 54, 34}, {106, 202, 222}, {81, 90, 240}, {41, 240, 110}, {16, 128, 128} };	/* Y U V of white, yellow, cyan, green, magenta, red, blue, black */
 
 static int give(const char *photo, unsigned number)
@@ -92,9 +94,21 @@ int main(int n, char **a)
 	l->widest = 350; l->narrowest = l->able & ABLE_APERTURE ? 2200 : 350; l->focal_least = 160; l->focal_most = l->able & ABLE_ZOOM ? 500 : 160; l->closest = l->able & ABLE_FOCUS ? 4000 : 0;
 	l->state.focal = 160;
 	l->magic = LIVE_MAGIC;
+	unlink("/dev/a5100/scene");
 	for (;; usleep(1000000 / rate)) {
 		struct exposure e;
 		int focal;
+		FILE *scene = fopen("/dev/a5100/scene", "r");
+
+		if (scene) {
+			unsigned light = 0;
+
+			if (fscanf(scene, "%u %u %d %d", &light, &l->state.moving, &l->state.backlit, &here) > 0)
+				need = stops(light);
+			if (l->state.focus == FOCUS_RESTS)
+				distance = here;
+			fclose(scene);
+		}
 
 		if (l->photo_done != l->photo_taken && (int)(now_ms() - finished[(l->photo_done + 1) % LIVE_PHOTOS]) >= 0) {	/* before the next photo, so that a photo is seen as late as it may come */
 			unsigned number = l->photo_done + 1;
@@ -141,13 +155,13 @@ int main(int n, char **a)
 		if (l->state.focus == FOCUS_SEARCHES && now_ms() - focus_from > 600) {
 			int found = wish.focus_x >= 500 || wish.focus_y >= 500;
 
-			distance = found ? HERE : 0;
+			distance = found ? here : 0;
 			l->state.focus = found ? FOCUS_SHARP : FOCUS_NOT_FOUND;
 		}
 		if (wish.focus == FOCUS_BY_HAND)
 			distance = wish.distance;
 		else if (wish.focus == FOCUS_FOLLOW && l->state.focus == FOCUS_RESTS) {
-			distance = HERE;
+			distance = here;
 			l->state.focus = FOCUS_SHARP;
 		}
 		focal = l->state.focal + wish.zoom * 5;
@@ -158,7 +172,7 @@ int main(int n, char **a)
 		l->state.off = thirds(off); l->state.settled = 1; l->state.distance = distance; l->state.flash_ready = !flash_from || now_ms() - flash_from > 3000;
 		l->state.focus_number = focus_seen;
 		off = off < -8 * STOP ? -8 * STOP : off > 6 * STOP ? 6 * STOP : off;
-		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), count * 16 % W, amount(off / 2 + 8 * STOP), wish.kelvin ? white_kelvin(wish.kelvin) : white_kelvin(5200), 1 + abs(distance - HERE) / 100);
+		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), count * 16 % W, amount(off / 2 + 8 * STOP), wish.kelvin ? white_kelvin(wish.kelvin) : white_kelvin(5200), 1 + abs(distance - here) / 100);
 		memset((void *)l->state.bars, 0, sizeof(l->state.bars));
 		for (unsigned i = 0; i < W * H; i += 97)
 			l->state.bars[((uint8_t *)l)[LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES) + i * 2 + 1] / 4]++;

@@ -163,6 +163,8 @@ static void tell(struct live *l)
 	s->photo_aperture = aperture_name(e.aperture);
 	s->off = thirds(l->meter.off);
 	s->settled = l->meter.settled;
+	s->moving = l->meter.scene.moving;
+	s->backlit = l->meter.scene.backlit;
 	for (int i = 0; i < LIVE_BARS; i++)
 		s->bars[i] = l->meter.bars[i];
 }

@@ -13,6 +13,7 @@ APP = "local.a5100.camera"
 # After Menu: the settings in the order of the app's list, and the modes in which each counts. M with ISO Auto. If it takes more than the mode: a test of the steps that were made in other settings
 ORDER = [
     ("mode", "Auto P A S M"),
+    ("scene", "SCN"),
     ("time", "S M"),
     ("aperture", "A M"),
     ("iso", "P A S M"),
@@ -37,12 +38,12 @@ ORDER = [
 
 
 def menu(mode, steps):
-    return [name for name, modes, *more in ORDER if mode in modes.split() and all(test(steps) for test in more)]
+    return [name for name, modes, *more in ORDER if (mode in modes.split() or name == "mode") and all(test(steps) for test in more)]
 
 
 def pick(mode, **steps):
     """Keys that go through the menu: a mode, then so many steps right (or left, below 0) for each setting."""
-    keys = ["MENU"] + {"P": [], "Auto": ["DPAD_LEFT"], "A": ["DPAD_RIGHT"], "S": ["DPAD_RIGHT"] * 2, "M": ["DPAD_RIGHT"] * 3}[mode]
+    keys = ["MENU"] + {"P": [], "Auto": ["DPAD_LEFT"], "A": ["DPAD_RIGHT"], "S": ["DPAD_RIGHT"] * 2, "M": ["DPAD_RIGHT"] * 3, "SCN": ["DPAD_RIGHT"] * 4}[mode]
     at = 0
     for name, by in steps.items():
         to = menu(mode, dict(list(steps.items())[:list(steps).index(name)])).index(name)
@@ -55,7 +56,7 @@ def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, dis
     return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y, warmer=warmer, first=first, most=most, iso_most=iso_most)
 
 
-# The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be, how often the shutter button is pressed if it is not once
+# The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be, how often the shutter button is pressed if it is not once, and what the stand-in's scene is like if it is not the usual one
 CASES = {
     "first": ([], [photo(20005, 510, 350, 0, distance=1000)]),
     "auto": (pick("Auto"), [photo(20005, 510, 350, 0)]),
@@ -76,6 +77,21 @@ CASES = {
     "bracket_white": (pick("P", drive=6, whiteStep=1), [photo(20005, 510, 350, 0, warmer=w) for w in (0, -20, 20)]),
     "timer": (pick("P", drive=2, timer=1), [photo(20005, 510, 350, 0)]),
     "timer3": (pick("P", drive=3), [photo(20005, 510, 350, 0)] * 3),
+    # Scene modes. At f/3.5 the scene needs 1/10 s at ISO 100
+    "portrait": (pick("SCN"), [photo(10000, 1010, 350, 0, first=10000, most=33333)]),
+    "sports": (pick("SCN", scene=1), [photo(6350, 1600, 350, 0, first=2000, most=16667)]),
+    "macro": (pick("SCN", scene=2), [photo(16000, 1600, 560, 0, first=8000, most=33333)]),
+    "landscape": (pick("SCN", scene=3), [photo(20005, 510, 350, 0, iso_most=800)]),
+    "sunset": (pick("SCN", scene=4), [photo(20005, 400, 350, -1, white=6000)]),
+    "night": (pick("SCN", scene=5), [photo(158700, 400, 350, -3, most=2000000, iso_most=400)], 1, "50000 0 0 1000"),
+    "night_portrait": (pick("SCN", scene=6), [photo(20005, 510, 350, 0, flash=2, most=250000)]),
+    "wheel_scene": (pick("SCN") + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [photo(20005, 510, 350, 0, iso_most=800)]),
+    "back_from_scene": (pick("SCN", scene=1) + ["MENU"] + ["DPAD_UP"] + ["DPAD_LEFT"] * 4 + ["MENU"], [photo(20005, 510, 350, 0)]),  # what the scene has preset is gone in P
+    # What the mode Auto recognises
+    "auto_backlight": (pick("Auto"), [photo(20005, 810, 350, 2)], 1, "8000 0 8 1000"),
+    "auto_moving": (pick("Auto"), [photo(6350, 1600, 350, 0, first=4000)], 1, "8000 400 0 1000"),
+    "auto_near": (pick("Auto"), [photo(16000, 1600, 560, 0, first=8000)], 1, "8000 0 0 4000"),
+    "p_moving": ([], [photo(20005, 510, 350, 0)], 1, "8000 400 0 1000"),  # only Auto does this
     "daylight": (pick("P", white=1), [photo(20005, 510, 350, 0, white=5200)]),
     "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2)]),
     "end": (["NAVIGATE_PREVIOUS"] * 3 + ["NAVIGATE_NEXT"], [photo(20005, None, 400, 0)]),  # f/3.5 is the widest: clicks beyond it must not count
@@ -113,6 +129,9 @@ class Machine:
         self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
         self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
         self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; input keyevent {' '.join('KEYCODE_' + k for k in keys)}")
+
+    def scene(self, words):
+        a.shell(self.name, f"echo {words} > /dev/a5100/new-scene; mv /dev/a5100/new-scene /dev/a5100/scene")
 
     def saved(self):
         return int(self.android("ls /data/media/0/DCIM/Camera | wc -l").split()[-1])
@@ -191,15 +210,20 @@ class Machine:
         return good
 
     def run(self, case):
-        keys, want, *presses = CASES[case]
+        keys, want, *more = CASES[case]
+        presses, scene = more + [1, None][len(more):]
+        if scene:
+            self.scene(scene)
         self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
         self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
         before = len(self.printed())
-        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; " + (f"input {keys[0].lower()}; " if keys and keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}; " if keys else "") + "sleep 1.2; " + "; sleep 0.8; ".join(["input keyevent KEYCODE_CAMERA"] * (presses or [1])[0]), 60)
+        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; " + (f"input {keys[0].lower()}; " if keys and keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}; " if keys else "") + ("sleep 4; " if scene else "sleep 1.2; ") + "; sleep 0.8; ".join(["input keyevent KEYCODE_CAMERA"] * presses), 60)
         stop = time.time() + 12 + 6 * len(want)
         while time.time() < stop and len(self.printed()) < before + len(want):
             time.sleep(0.3)
         got = self.printed()[before:]
+        if scene:
+            self.scene("8000 0 0 1000")
         good = len(got) == len(want) and all(near(g[k], v) if k != "off" else v is None or g[k] == v for g, w in zip(got, want) for k, v in w.items())
         print("good" if good else "BAD ", case, "" if good else f"\n   got  {got}\n   want {want}", flush=True)
         return good

@@ -91,6 +91,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private boolean going, leaving; // going: photos follow each other. leaving: the camera gets closed when all photos are saved
     private int single; // Single Bracket: the next photo's place in the series
     private Setting lastDial;
+    private final Recognition recognition = new Recognition();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -360,6 +361,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             }
             frame();
             if (result.getFrameNumber() % 5 != 0) return;
+            if (settings.mode.value() == Settings.AUTO && unsaved == 0 && focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN && recognition.look(result, settings)) {
+                show();
+                tell();
+            }
             Long time = result.get(Settings.PHOTO_TIME);
             Integer iso = result.get(Settings.PHOTO_ISO), off = result.get(Settings.OFF);
             Float aperture = result.get(Settings.PHOTO_APERTURE);
@@ -387,7 +392,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             marks.seconds(0);
             return;
         }
-        if (session == null || leaving || !waiting.isEmpty()) { // a photo that is only waiting for its file keeps nobody from taking the next one
+        if (session == null || leaving || afterFocus != null || !waiting.isEmpty()) { // a photo that is only waiting for its file keeps nobody from taking the next one
             column.say("busy");
             return;
         }
@@ -531,6 +536,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     /** Another value was chosen. */
     private void changed() {
         settings.shift = 0;
+        settings.preset();
         single = 0;
         show();
         if (dial.of() == settings.distance && settings.assist.value() != 0 && !looking) {

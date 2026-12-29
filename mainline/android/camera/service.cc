@@ -68,11 +68,12 @@ static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AW
 
 // What a photographer sets on this camera and Android has no words for. With automatic exposure on, a time, ISO or aperture that is not 0 stays, and the camera decides about the others.
 enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER,
-    OWN_WARMER, OWN_TIME_FIRST, OWN_TIME_MOST, OWN_ISO_MOST, OWN_TAKEN,
+    OWN_WARMER, OWN_TIME_FIRST, OWN_TIME_MOST, OWN_ISO_MOST, OWN_TAKEN, OWN_MOVING, OWN_BACKLIT,
     OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
 static const struct { const char* name; int type; char use; } OWN[] = {  // use: q in requests, r in results, c a property of the camera
     {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'}, {"lines", TYPE_INT32, 'q'}, {"half", TYPE_INT32, 'q'}, {"peaking", TYPE_INT32, 'q'}, {"closer", TYPE_INT32, 'q'},
     {"warmer", TYPE_INT32, 'q'}, {"timeFirst", TYPE_INT32, 'q'}, {"timeMost", TYPE_INT32, 'q'}, {"isoMost", TYPE_INT32, 'q'}, {"taken", TYPE_INT32, 'r'},  // as in shared.h, times in us. taken: photos of this app that need the sensor no more
+    {"moving", TYPE_INT32, 'r'}, {"backlit", TYPE_INT32, 'r'},
     {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
     {"able", TYPE_INT32, 'c'}};
 static_assert(sizeof OWN / sizeof *OWN == OWN_END - OWN_TIME);
@@ -612,6 +613,8 @@ class Session : public BnCameraDeviceSession {
         m.set<float>(OWN_PHOTO_APERTURE, {is.photo_aperture / 100.f});
         m.set<int32_t>(OWN_OFF, {is.off});
         m.set<int32_t>(OWN_TAKEN, {taken()});
+        m.set<int32_t>(OWN_MOVING, {int32_t(is.moving)});
+        m.set<int32_t>(OWN_BACKLIT, {is.backlit});
         m.set<float>(OWN_FOCAL, {is.focal / 10.f});
         m.set<int32_t>(OWN_FLASH_READY, {int32_t(is.flash_ready)});
         m.put(OWN_BARS, is.bars, LIVE_BARS);

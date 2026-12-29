@@ -131,13 +131,13 @@ final class Views {
             super(c);
             this.settings = settings;
             this.pick = pick;
-            all = new Setting[] {settings.drive, settings.focus, settings.area, settings.distance, settings.flash, settings.metering, settings.white, settings.kelvin};
+            all = new Setting[] {settings.scene, settings.drive, settings.focus, settings.area, settings.distance, settings.flash, settings.metering, settings.white, settings.kelvin};
         }
 
         @Override
         protected void onDraw(Canvas c) {
             now = new ArrayList<>();
-            for (Setting s : all) if (settings.counts(s) && !(s == settings.white && settings.counts(settings.kelvin))) now.add(s);
+            for (Setting s : all) if ((settings.counts(s) || s.isHeld()) && !(s == settings.white && settings.counts(settings.kelvin))) now.add(s);
             c.drawColor(SHADE);
             float w = getWidth() / (float) now.size();
             for (int i = 0; i < now.size(); i++) {
@@ -278,6 +278,14 @@ final class Views {
                     float y = h / 2f + (i / (float) n - .5f) * high;
                     c.drawLine(0, y, w, y, line);
                 }
+            }
+            if (settings.mode.value() == Settings.AUTO && settings.recognised != null) {
+                line.setStyle(Paint.Style.FILL);
+                line.setTextSize(17);
+                line.setColor(Color.WHITE);
+                c.drawText(settings.recognised.name, CameraActivity.FREE_WIDTH - 50, Strip.HEIGHT + 22, line);
+                line.setTextSize(90);
+                line.setStyle(Paint.Style.STROKE);
             }
             int area = settings.area.value();
             if (colour != 0) {

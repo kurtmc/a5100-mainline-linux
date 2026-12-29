@@ -45,6 +45,8 @@ struct live_state {
 	int off, settled;					/* how much brighter than metered it would become, thirds of a stop. settled: it stays like this */
 	unsigned int focus, focus_number, distance;		/* FOCUS_RESTS and so on, and the last focus_start that this is about */
 	unsigned int focal, flash_ready;			/* focal: tenths of a millimetre */
+	unsigned int moving;					/* thousandths of the picture that changed since the last measurement */
+	int backlit;						/* the middle is so many thirds of a stop darker than a bright rest */
 	unsigned int bars[LIVE_BARS];				/* how many points of the picture are how bright */
 };
 

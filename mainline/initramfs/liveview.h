@@ -18,6 +18,7 @@
 #include "convert.h"
 #include "light.h"
 #include "../android/camera/decide.h"
+#include "scene.h"
 
 #define READER		0xf3441200
 #define READER_ON	3
@@ -41,6 +42,7 @@ struct meter {
 	unsigned int bars[LIVE_BARS], counting[LIVE_BARS], weights;
 	struct tint tint[2];	/* of all points that are neither black nor white, and of the nearly grey ones */
 	struct white white;	/* what the picture gets */
+	struct scene scene;
 };
 
 struct live {
@@ -220,11 +222,13 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 		memset(m->counting, 0, sizeof(m->counting));
 	} else if (m->doing == READING) {
 		const unsigned char *weight = m->weight + m->line / STEP * WEIGHT_W;
+		unsigned char bright[WEIGHT_W], *next = bright;
 
 		for (unsigned int x = 0; x < W / 2; x += STEP / 2) {
 			unsigned int uyvy = small_picture[m->line * W / 2 + x], y = uyvy >> 8 & 255;
 			int u = (uyvy & 255) - 128, v = (uyvy >> 16 & 255) - 128;
 
+			*next++ = y;
 			m->sum += y * y * *weight;
 			m->weights += *weight++;
 			m->counting[y / (256 / LIVE_BARS)]++;
@@ -235,9 +239,11 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 				m->tint[i].count++;
 			}
 		}
+		scene_line(&m->scene, m->line / STEP, bright);
 		m->line += STEP;
 		if (m->line < H)
 			return;
+		scene_done(&m->scene, m->light);
 		m->doing = REST;
 		live_white(l);
 		memcpy(m->bars, m->counting, sizeof(m->bars));
