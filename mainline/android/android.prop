@@ -17,6 +17,7 @@ waydroid.host.group_id=0
 waydroid.background_start=false
 ro.sf.lcd_density=160
 ro.config.low_ram=true
+ro.config.wallpaper=/data/a5100/black.png
 debug.sf.nobootanimation=1
 ro.boot.selinux=permissive
 waydroid.stub_sensors_hal=1

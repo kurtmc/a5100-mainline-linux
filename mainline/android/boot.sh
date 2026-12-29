@@ -40,6 +40,9 @@ mount --bind /data $r/data
 # Read only: Android would otherwise change settings of the real devices.
 mount -t sysfs -o ro sysfs $r/sys
 cat /etc/android.prop > /run/waydroid.prop; mount --bind /run/waydroid.prop $r/vendor/waydroid.prop
+# The home screen is black. Android's own wallpaper is not seen, but takes 9 MB of the graphics chip's memory. This black one has 16x9 pixels.
+mkdir -p /data/a5100; echo iVBORw0KGgoAAAANSUhEUgAAABAAAAAJAQMAAAAB5D5xAAAAA1BMVEUAAACnej3aAAAAC0lEQVR42mNgwAkAABsAAVmYPeoAAAAASUVORK5CYII= | base64 -d > /data/a5100/black.png
+chmod 755 /data/a5100; chmod 644 /data/a5100/black.png
 
 # With the driver of the graphics chip, its files go over those that draw with the processor (tools/android_gpu_files.py). a.gpu=off leaves them away, a.gpu=NAME takes NAME.erofs. Zygote loads the
 # chip's libraries once for all apps. a.pictures=N: Android draws N pictures a second.

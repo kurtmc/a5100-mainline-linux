@@ -39,11 +39,12 @@ static struct {
 	HWC2_PFN_VSYNC vsync;
 	hwc2_callback_data_t vsync_data;
 	int vsync_on;
+	pthread_mutex_t calling;	/* held during a call, so that SurfaceFlinger can end it for good */
 	pthread_cond_t vsync_wake;
 	unsigned int pictures, with_client, pixels;
 	uint64_t ns, work_ns;	/* in present(): all, most of which is waiting for the screen, and only the processor's time */
 	int64_t since;
-} s = { .target_fence = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .vsync_wake = PTHREAD_COND_INITIALIZER };
+} s = { .target_fence = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .calling = PTHREAD_MUTEX_INITIALIZER, .vsync_wake = PTHREAD_COND_INITIALIZER };
 
 static void unlock(pthread_mutex_t **m) { pthread_mutex_unlock(*m); }
 #define LOCKED pthread_mutex_t *held __attribute__((cleanup(unlock), unused)) = (pthread_mutex_lock(&s.lock), &s.lock)
@@ -421,28 +422,33 @@ static int64_t vblank(void)
 	return v.reply.tval_sec * 1000000000ll + v.reply.tval_usec * 1000ll;
 }
 
+static void tell(int64_t when)
+{
+	pthread_mutex_lock(&s.calling);
+	if (s.vsync) s.vsync(s.vsync_data, 1, when);
+	pthread_mutex_unlock(&s.calling);
+}
+
 static void *vsync_thread(void *unused)
 {
 	int64_t next = now(), t0;
 
 	for (;;) {
 		struct timespec t;
-		HWC2_PFN_VSYNC call;
 
 		pthread_mutex_lock(&s.lock);
 		while (!s.vsync_on || !s.vsync) pthread_cond_wait(&s.vsync_wake, &s.lock);
-		call = s.vsync;
 		pthread_mutex_unlock(&s.lock);
 		t0 = vblank();
 		if (t0) {
-			call(s.vsync_data, 1, next = t0);
+			tell(next = t0);
 			continue;
 		}
 		t0 = (now() - next + s.period - 1) / s.period;
 		next += s.period * (t0 > 1 ? t0 : 1);
 		t = (struct timespec){ next / 1000000000, next % 1000000000 };
 		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL);
-		call(s.vsync_data, 1, next);
+		tell(next);
 	}
 	return NULL;
 }
@@ -459,8 +465,10 @@ static int32_t callback(dev *device, int32_t what, hwc2_callback_data_t data, hw
 {
 	if (what == HWC2_CALLBACK_VSYNC) {
 		LOCKED;
+		pthread_mutex_lock(&s.calling);
 		s.vsync = (HWC2_PFN_VSYNC)call;
 		s.vsync_data = data;
+		pthread_mutex_unlock(&s.calling);
 		pthread_cond_signal(&s.vsync_wake);
 	} else if (what == HWC2_CALLBACK_HOTPLUG && call) {
 		((HWC2_PFN_HOTPLUG)call)(data, 1, HWC2_CONNECTION_CONNECTED);

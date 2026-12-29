@@ -110,9 +110,7 @@ static int allocate(alloc_device_t *device, int width, int height, int format, i
 	b->magic = PICTURE_MAGIC; b->size = size; b->width = width; b->height = height; b->stride = row; b->format = format;
 	b->fd = on_chip ? chip_memory(size) : -1;
 	b->chip = b->fd >= 0;
-	if (on_chip && !b->chip)
-		SAY("no memory of the graphics chip for %dx%d: %s", width, height, strerror(errno));
-	if (!b->chip)
+	if (!on_chip)	/* other memory instead of the chip's would end SurfaceFlinger, and then all of Android */
 		b->fd = syscall(__NR_memfd_create, "picture", 1 /* MFD_CLOEXEC */);
 	if (b->fd < 0 || (!b->chip && ftruncate(b->fd, size)) || (e = map(b))) {
 		e = -errno;

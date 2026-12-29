@@ -215,17 +215,34 @@ convert(struct sug_context *ctx, struct sug_resource *res, bool to_tiles)
    sug_submit(ctx, &job, bos, 2);
 }
 
+static void
+let_go(struct sug_context *ctx, struct sug_resource *res)
+{
+   struct pipe_resource *p = &res->base;
+
+   ctx->base.flush_resource(&ctx->base, p);
+   sug_bo_reference(&res->bo, NULL);
+   res->tiles_old = true;
+   ctx->dirty |= SUG_DIRTY_FB | SUG_DIRTY_TEX;
+   pipe_resource_reference(&p, NULL);
+}
+
 bool
 sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res)
 {
-   bool found;
-
    if (!take_memory(ctx, res))
       return false;
-   if (res->lines) {
-      _mesa_set_search_or_add(ctx->seen_by_others, res, &found);
-      if (!found)
-         p_atomic_inc(&res->base.reference.count);
+   if (res->lines && !_mesa_set_search(ctx->seen_by_others, res)) {
+      /* The program may have deleted some of the others already, and never flush. Android's system process does that with its previews of the apps. */
+      set_foreach(ctx->seen_by_others, e) {
+         struct sug_resource *old = (struct sug_resource *)e->key;
+         if (p_atomic_read(&old->base.reference.count) == 1) {
+            _mesa_set_remove(ctx->seen_by_others, e);
+            let_go(ctx, old);
+         }
+      }
+      _mesa_set_add(ctx->seen_by_others, res);
+      p_atomic_inc(&res->base.reference.count);
    }
    if (res->tiles_old)
       convert(ctx, res, true);
@@ -237,16 +254,7 @@ sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res)
 void
 sug_resource_hand_over(struct sug_context *ctx)
 {
-   set_foreach_remove(ctx->seen_by_others, e) {
-      struct sug_resource *res = (struct sug_resource *)e->key;
-      struct pipe_resource *p = &res->base;
-
-      ctx->base.flush_resource(&ctx->base, p);
-      sug_bo_reference(&res->bo, NULL);
-      res->tiles_old = true;
-      ctx->dirty |= SUG_DIRTY_FB | SUG_DIRTY_TEX;
-      pipe_resource_reference(&p, NULL);
-   }
+   set_foreach_remove(ctx->seen_by_others, e) let_go(ctx, (struct sug_resource *)e->key);
 }
 
 static void
@@ -365,6 +373,8 @@ map(struct pipe_context *pctx, struct pipe_resource *p, unsigned level, unsigned
    if ((usage & PIPE_MAP_READ) || !(usage & (PIPE_MAP_DISCARD_RANGE | PIPE_MAP_DISCARD_WHOLE_RESOURCE)))
       for (int z = 0; z < box->depth; z++)
          tile(m + res->level[level].offset + (box->z + z) * res->level[level].layer, res->level[level].stride, t->lines + z * t->base.layer_stride, t->base.stride, box, bytes, false);
+   if (!(usage & PIPE_MAP_WRITE))
+      sug_resource_hand_over(ctx);   /* perhaps this program only reads pictures and never flushes */
    return t->lines;
 }
 

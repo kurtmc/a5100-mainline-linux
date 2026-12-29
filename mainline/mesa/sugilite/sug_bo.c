@@ -13,7 +13,7 @@
 #include "util/u_inlines.h"
 #include "util/u_memory.h"
 
-enum { KEEP_BYTES = 3 << 20 };   /* for each program: all of them share 64 MB */
+enum { KEEP_BYTES = 5 << 18 };   /* for each program: enough for a window of 640x360. All programs share 40 MB */
 
 void
 sug_fence_reference(struct pipe_screen *screen, struct pipe_fence_handle **to, struct pipe_fence_handle *from)
@@ -67,7 +67,7 @@ really_free(struct sug_bo *bo)
    FREE(bo);
 }
 
-/* Memory in one piece is slow to get, so what was used last is kept for a while */
+/* The kernel clears new memory, so what was used last is kept for a while */
 static void
 keep(struct sug_bo *bo)
 {
