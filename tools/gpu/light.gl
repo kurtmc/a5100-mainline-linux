@@ -1,0 +1,61 @@
+# Lit triangles: the vertex program computes the colours
+floats corners -0.9 -0.8 -0.3  0.8 -0.7 0.2  0.1 0.9 0.4
+floats normals 0.1 0.2 0.97  -0.6 0.3 0.74  0.5 0.5 -0.7
+floats white 1.0 1.0 1.0 1.0
+floats scene 0.05 0.1 0.15 1.0
+floats m_ambient 0.3 0.5 0.7 1.0
+floats m_diffuse 0.8 0.6 0.4 0.9
+floats m_specular 0.5 0.9 0.6 1.0
+floats m_glow 0.02 0.04 0.06 1.0
+floats l_ambient 0.2 0.3 0.1 1.0
+floats l_diffuse 0.9 0.7 0.8 1.0
+floats l_specular 0.6 0.8 1.0 1.0
+floats sun 0.3 0.4 0.87 0.0
+floats lamp 0.5 0.6 1.5 1.0
+floats down -0.3 -0.4 -1.0
+glEnableClientState 0x8074
+glVertexPointer 3 0x1406 0 @corners
+glEnableClientState 0x8075
+glNormalPointer 0x1406 0 @normals
+glEnable 0xb50
+glLightModelfv 0xb53 @scene
+glMaterialfv 0x408 0x1200 @m_ambient
+glMaterialfv 0x408 0x1201 @m_diffuse
+glMaterialfv 0x408 0x1202 @m_specular
+glMaterialfv 0x408 0x1600 @m_glow
+glMaterialf 0x408 0x1601 5.0
+glLightfv 0x4000 0x1200 @l_ambient
+glLightfv 0x4000 0x1201 @l_diffuse
+glLightfv 0x4000 0x1202 @l_specular
+glDrawArrays 4 0 3
+mark no light
+glEnable 0x4000
+glLightfv 0x4000 0x1203 @sun
+glDrawArrays 4 0 3
+mark sun
+glEnable 0xba1
+glDrawArrays 4 0 3
+mark sun normalize
+glLightModelf 0xb52 1.0
+glDrawArrays 4 0 3
+mark sun normalize twoside
+glLightfv 0x4000 0x1203 @lamp
+glDrawArrays 4 0 3
+mark lamp normalize twoside
+glLightf 0x4000 0x1207 0.7
+glLightf 0x4000 0x1208 0.2
+glLightf 0x4000 0x1209 0.3
+glDrawArrays 4 0 3
+mark lamp normalize twoside attenuation
+glLightfv 0x4000 0x1204 @down
+glLightf 0x4000 0x1206 25.0
+glLightf 0x4000 0x1205 3.0
+glDrawArrays 4 0 3
+mark lamp normalize twoside attenuation spot
+glLightfv 0x4001 0x1200 @l_ambient
+glLightfv 0x4001 0x1201 @l_diffuse
+glLightfv 0x4001 0x1202 @l_specular
+glLightfv 0x4001 0x1203 @sun
+glEnable 0x4001
+glDrawArrays 4 0 3
+mark lamp sun normalize twoside attenuation spot
