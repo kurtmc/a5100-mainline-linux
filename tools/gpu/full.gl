@@ -1,0 +1,22 @@
+# Two triangles over the whole surface, with a texture that has a different value at every point
+floats corners -1.0 -1.0  1.0 -1.0  -1.0 1.0  1.0 1.0
+floats tc 0.0 0.0  1.0 0.0  0.0 1.0  1.0 1.0
+bytes colours 0 0 64 255  255 0 64 255  0 255 64 255  255 255 64 255
+picture points 64 32 4
+glClearColor 0.0 0.0 0.0 0.0
+glClear 0x4000
+glEnableClientState 0x8074
+glVertexPointer 2 0x1406 0 @corners
+glEnableClientState 0x8076
+glColorPointer 4 0x1401 0 @colours
+glEnable 0xde1
+glEnableClientState 0x8078
+glTexCoordPointer 2 0x1406 0 @tc
+glBindTexture 0xde1 1
+glTexParameteri 0xde1 0x2801 0x2600
+glTexParameteri 0xde1 0x2800 0x2600
+glTexParameteri 0xde1 0x2802 0x812f
+glTexParameteri 0xde1 0x2803 0x812f
+glTexImage2D 0xde1 0 0x1908 64 32 0 0x1908 0x1401 @points
+glDrawArrays 5 0 4
+mark full

@@ -1,0 +1,8 @@
+floats corners -0.5 -0.5  0.5 -0.5  0.0 0.5
+glClearColor 0.25 0.5 0.75 1.0
+glClear 0x4000
+glEnableClientState 0x8074
+glVertexPointer 2 0x1406 0 @corners
+glColor4f 1.0 0.5 0.25 1.0
+glDrawArrays 4 0 3
+mark triangle

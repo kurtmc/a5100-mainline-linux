@@ -24,4 +24,5 @@ if __name__ == '__main__':
             for k in range(0, len(part), 32): print('%04x ' % (k // 8), ' '.join('%08x' % x for x in struct.unpack_from('<%dI' % (min(32, len(part) - k) // 4), part, k)))
             continue
         for reg, bits, values in registers(part):
+            if reg is None: print('link %x, %d entries' % (values[1], values[0])); continue
             print('%03x%s %s%s' % (reg, '' if bits == 0xf000 else '/%04x' % bits, ' '.join('%08x' % v for v in values[:12]), ' ... %d' % len(values) if len(values) > 12 else ''))

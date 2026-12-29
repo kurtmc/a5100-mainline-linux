@@ -84,15 +84,23 @@ def recorded(path, start):
     while at < len(d):
         _, kind, address, entries, size = struct.unpack_from('<5I', d, at); body = d[at + 20:at + 20 + size]; at += 20 + size
         if kind == 1: room.data = bytearray(body); room.jobs.append((0, DRAW, struct.pack('<2I', address, entries)))
+        elif kind == 100: continue
         elif kind == 3: room.jobs.append((0, FILL, body[:12] + struct.pack('<I', struct.unpack_from('<I', body, 12)[0] & 0x0f000300)))
         else: raise ValueError('kind %d' % kind)
     return room
 
 
 def registers(data):
-    """Splits a list of register writes. Yields (register, low bits of the header, [values]). A header with a count n has 2n more values."""
+    """Splits a list. Yields (register, low bits of the header, [values]).
+
+    Entries are pairs of words. The low three bits of the first say what it is: 0 one write, 1 a link to another list (its
+    length above, its address in the second word), 6 a run of registers, 7 the first value to the register and all others
+    to the next one. Bits 4 to 11 count the entries that follow with two more values each. Bits 12 to 15 select bytes.
+    A link is given as register None.
+    """
     w = struct.unpack('<%dI' % (len(data) // 4), data); i = 0
     while i + 1 < len(w):
+        if w[i] & 7 == 1: yield None, 1, [w[i] >> 3, w[i + 1]]; i += 2; continue
         n = 1 + 2 * (w[i] >> 4 & 0xff)
         yield w[i] >> 16, w[i] & 0xf00f, list(w[i + 1:i + 1 + n])
         i += 1 + n
