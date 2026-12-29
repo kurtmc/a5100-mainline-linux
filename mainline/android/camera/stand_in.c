@@ -1,5 +1,6 @@
 /*
- * Plays the camera program in the emulator, where there is no camera: stand_in PHOTO.jpg WIDTH HEIGHT [PICTURES-A-SECOND [SECONDS-FOR-A-PHOTO [LIGHT [ABLE]]]]
+ * Plays the camera program in the emulator, where there is no camera: stand_in PHOTO.jpg WIDTH HEIGHT [PICTURES-A-SECOND [SECONDS-FOR-A-FILE [LIGHT [ABLE]]]]
+ * Photos are taken while the files of the photos before them are still made, as serve.c does it.
  * Live view is a grey ramp with coloured bars below it and a white bar that moves one step to the right with every picture. The steps are 16 pixels.
  * The scene looks as described if the sensor gets LIGHT us of light at ISO 100 and f/1, and brighter or darker with more or less. Its lamp has 5200 K. Everything is 1 m away, so the picture is only sharp if the lens is set to that.
  * It says when live view should show a part of the picture, but shows all of it. The focus is found, but not in the upper left quarter. Every photo's settings are printed. ABLE: what the camera can do, the ABLE_ bits of shared.h.
@@ -20,16 +21,18 @@
 enum { W = 640, H = 360, HERE = 1000 };
 static const uint8_t bars[8][3] = { {235, 128, 128}, {210, 16, 146}, {170, 166, 16}, {145, 54, 34}, {106, 202, 222}, {81, 90, 240}, {41, 240, 110}, {16, 128, 128} };	/* Y U V of white, yellow, cyan, green, magenta, red, blue, black */
 
-static int give(const char *photo)
+static int give(const char *photo, unsigned number)
 {
 	static char part[1 << 16];
+	char name[40];
 	int from = open(photo, O_RDONLY), to = open("/dev/a5100/new", O_WRONLY | O_CREAT | O_TRUNC, 0644), n;
 
 	while (from >= 0 && to >= 0 && (n = read(from, part, sizeof(part))) > 0)
 		if (write(to, part, n) != n)
 			break;
 	close(from); close(to);
-	return from < 0 || to < 0 || n || rename("/dev/a5100/new", "/dev/a5100/photo.jpg");
+	snprintf(name, sizeof(name), "/dev/a5100/photo-%u.jpg", number % LIVE_PHOTOS);
+	return from < 0 || to < 0 || n || rename("/dev/a5100/new", name);
 }
 
 static unsigned now_ms(void)
@@ -71,7 +74,7 @@ static void draw(uint8_t *p, unsigned at, unsigned bright, struct white white, i
 
 int main(int n, char **a)
 {
-	unsigned count = 0, seen = 0, heard = 0, size = LIVE_START + W * H * 2 * LIVE_PICTURES, focus_from = 0, focus_seen = 0, focus_stop = 0, flash_from = 0;
+	unsigned count = 0, seen = 0, heard = 0, size = LIVE_START + W * H * 2 * LIVE_PICTURES, focus_from = 0, focus_seen = 0, focus_stop = 0, flash_from = 0, finished[LIVE_PHOTOS] = { 0 }, held = 0;
 	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2, need = stops(n > 6 ? atoi(a[6]) : 8000), off, distance = 300;
 	struct live_wish wish = { 0 };
 	struct live_shared *l;
@@ -93,17 +96,26 @@ int main(int n, char **a)
 		struct exposure e;
 		int focal;
 
-		if (l->photo_wanted != l->photo_done && l->photo_wanted != l->photo_error) {
-			unsigned number = l->photo_wanted;
+		if (l->photo_done != l->photo_taken && (int)(now_ms() - finished[(l->photo_done + 1) % LIVE_PHOTOS]) >= 0) {	/* before the next photo, so that a photo is seen as late as it may come */
+			unsigned number = l->photo_done + 1;
+
+			if (give(a[1], number))
+				l->photo_error[number % LIVE_PHOTOS] = number;
+			l->photo_done = number;
+		}
+		if (l->photo_wanted != l->photo_taken) {
+			unsigned number = l->photo_taken + 1, before = finished[(number - 1) % LIVE_PHOTOS];
 			struct live_wish photo;
 
-			memcpy(&photo, (void *)&l->photo, sizeof(photo));
+			memcpy(&photo, (void *)&l->photo[number % LIVE_PHOTOS], sizeof(photo));
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
-			usleep(wait * 1000000 + amount(e.time));
-			if (give(a[1])) l->photo_error = number; else l->photo_done = number;
+			printf("photo %u drive: warmer %d, %u photos wait, first %u, most %u, ISO most %u\n", number, photo.warmer, l->photo_taken - l->photo_done, photo.time_first, photo.time_most, photo.iso_most);
+			usleep(100000 + amount(e.time));
+			finished[number % LIVE_PHOTOS] = (number > 1 && (int)(before - now_ms()) > 0 ? before : now_ms()) + wait * 1000;
+			l->photo_taken = number;
 		}
 		{
 			struct live_wish old = wish;
@@ -111,6 +123,8 @@ int main(int n, char **a)
 			wishes_read(l, &wish, &heard);
 			if (wish.closer != old.closer || wish.closer && (wish.closer_x != old.closer_x || wish.closer_y != old.closer_y))
 				printf("closer %u at %u %u\n", wish.closer, wish.closer_x, wish.closer_y);
+			if (wish.hold != held)
+				printf("hold %u\n", held = wish.hold);
 		}
 		if (l->wanted == seen)
 			continue;

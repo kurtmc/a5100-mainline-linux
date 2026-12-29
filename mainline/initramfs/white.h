@@ -60,3 +60,26 @@ static inline struct white white_kelvin(unsigned int kelvin)
 	part = kelvin - 2500 - i * 500;
 	return (struct white){ (at[i].red * (500 - part) + at[i + 1].red * part) / 500, (at[i].blue * (500 - part) + at[i + 1].blue * part) / 500 };
 }
+
+/* The same gains for a warmer picture, or a colder one with less than 0: as if the light's colour temperature, whatever it is, were so many mired (1000000 / K) away. An equal number of mired looks like an equal change everywhere. */
+static inline struct white white_warmer(struct white w, int mired)
+{
+	unsigned int from = 2500, to = 9999;
+	struct white is, wanted;
+	int now;
+
+	if (!mired)
+		return w;
+	while (to - from > 1) {	/* red rises with the temperature and blue falls */
+		unsigned int middle = (from + to) / 2;
+
+		is = white_kelvin(middle);
+		if (is.red * w.blue < w.red * is.blue)
+			from = middle;
+		else
+			to = middle;
+	}
+	now = divide(1000000, from) - mired;
+	wanted = white_kelvin(now < 100 ? 9999 : divide(1000000, now));
+	return (struct white){ divide(w.red * wanted.red, is.red), divide(w.blue * wanted.blue, is.blue) };
+}

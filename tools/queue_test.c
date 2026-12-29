@@ -1,0 +1,196 @@
+/*
+ * Tests the queue of photos (mainline/initramfs/queue.h) with the real maker of JPEG files (still.h) and a pretend sensor, on a PC. In the project's folder:
+ * gcc -O2 -Wall -Wno-unused -Wno-int-to-pointer-cast -o build/queue_test tools/queue_test.c && build/queue_test
+ * The pretend sensor puts every photo in the one place that the hardware uses, as soon as the queue allows it, so photos are asked for much faster than files are made. Each photo has one brightness, its number, all over.
+ * A file with two of them was made while the next photo went over the picture. Checked are also the order, that no photo is lost or there twice, and that one that fails harms no other one.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MEM	"build/queue_test.memory"	/* the camera's memory from address 0 on. Only the place of the picture takes room on the disk */
+#define PRETEND	1
+#define SIMULATE
+static int sim_play(const unsigned int *op, unsigned int count) { return 0; }
+static void stop(const char *why, unsigned int a, unsigned int b) { printf("STOP: %s %x %x\n", why, a, b); exit(1); }
+static unsigned int now_us(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000000u + t.tv_nsec / 1000;
+}
+#include "../mainline/initramfs/light.h"
+#include "../mainline/initramfs/exif.h"
+#include "../mainline/initramfs/jpeg.h"
+static unsigned int slow_us;	/* the camera needs 20 times longer than a PC for a file */
+#define jpeg_lines(...) (usleep(slow_us), jpeg_lines(__VA_ARGS__))
+#include "../mainline/initramfs/still.h"
+
+#define MEMINFO "build/queue_test.meminfo"
+static int bad;
+#define CHECK(ok, ...) do { if (!(ok)) { bad++; printf("  BAD: " __VA_ARGS__); } } while (0)
+
+enum { SENSOR_US = 20000 };
+enum { FINE, SENSOR_FAILS, MAKER_DIES };
+struct run {
+	const char *name;
+	unsigned int photos, half, memory;	/* memory: MB that the system says are left */
+	unsigned int fails, how;		/* this photo does not work */
+	unsigned int slow;			/* the asking side sleeps this long, in ms, between two photos */
+};
+
+static unsigned char shade(unsigned int number) { return 40 + number * 5; }
+
+/* Reads the brightness of all blocks back from a file: every one must have the same. Not a general decoder, it uses the marks between the parts and our own encoder: the same picture gives the same bytes. */
+static int right(const char *name, unsigned int number, unsigned int half)
+{
+	static unsigned char got[JPEG_ROOM], want[JPEG_ROOM];
+	static unsigned int lines[8 * WIDTH / 2];
+	static struct jpeg j;
+	unsigned int high = half ? HEIGHT / 2 : HEIGHT, row = half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u, size;
+	int fd = open(name, O_RDONLY), last[3] = { 0 };
+
+	if (fd < 0)
+		return 0;
+	size = read(fd, got, sizeof(got));
+	close(fd);
+	memset(lines, 0, sizeof(lines));
+	for (unsigned int i = 0; i < 8 * WIDTH / 2; i++)
+		lines[i] = 0x00800080 | shade(number) << 8 | (unsigned int)shade(number) << 24;
+	j = (struct jpeg){ .out = want, .room = sizeof(want) };
+	jpeg_head(&j, half ? WIDTH / 2 : WIDTH, high, 95, 0, row / 16 * (each / 8));
+	for (int n = 0; n < CORES; n++) {
+		memset(last, 0, sizeof(last));
+		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8)
+			(jpeg_lines)(&j, (unsigned char *)lines, row, 8, last);
+		jpeg_end(&j, n < CORES - 1 ? 0xffd0 + n : 0xffd9);
+		j.bits = j.held = 0;
+	}
+	return size == j.size && !memcmp(got, want, size);
+}
+
+static void sensor(unsigned int number)
+{
+	static unsigned int *place;
+
+	if (!place)
+		place = (unsigned int *)picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	for (unsigned int i = 0; i < PICTURE_SIZE / 4; i++)
+		place[i] = 0x00800080 | shade(number) << 8 | (unsigned int)shade(number) << 24;
+}
+
+/* What serve.c does with a photo */
+static int deliver(unsigned int number, unsigned int half, volatile struct place *place)
+{
+	unsigned char *file = room(JPEG_ROOM);
+	unsigned int size = picture_jpeg(file, JPEG_ROOM, 95, 0, HEIGHT, half, place);
+	char name[40];
+	int fd = open("build/queue_test.new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	snprintf(name, sizeof(name), "build/queue_test.%u", number % LIVE_PHOTOS);
+	if (!place->turn)	/* two files at once would take twice as long, and both write "new" */
+		return 2;
+	return write(fd, file, size) != (int)size || !size || rename("build/queue_test.new", name);
+}
+
+static void test(struct run r)
+{
+	static struct live_shared shared;
+	static struct queue q;
+	unsigned int number = 0, seen = 0, most = 0, copies = 0, asked = 0, begin = now_us(), files = 0, longest = 0, last = 0;
+	int before = bad;
+	FILE *f = fopen(MEMINFO, "w");
+
+	fprintf(f, "MemTotal:         672000 kB\nMemFree:           40000 kB\nMemAvailable:   %8u kB\n", r.memory << 10);
+	fclose(f);
+	queue_memory = MEMINFO;
+	memset(&shared, 0, sizeof(shared));
+	memset(&q, 0, sizeof(q));
+	queue_begin(&q);
+	slow_us = r.half ? 4000 : 3000;	/* a quarter of a second for a file with 6 megapixels, 0.4 s with 24 */
+	while (seen < r.photos && now_us() - begin < 60000000) {
+		/* the side of Android */
+		if (shared.photo_wanted < r.photos && shared.photo_wanted - seen < LIVE_PHOTOS && now_us() - asked >= r.slow * 1000) {
+			shared.photo_wanted++;
+			asked = now_us();
+		}
+		for (; seen != shared.photo_done; seen++) {
+			unsigned int n = seen + 1, failed = shared.photo_error[n % LIVE_PHOTOS] == n;
+			char name[40];
+
+			snprintf(name, sizeof(name), "build/queue_test.%u", n % LIVE_PHOTOS);
+			CHECK(failed == (n == r.fails), "photo %u %s\n", n, failed ? "failed" : "should have failed");
+			if (failed)
+				CHECK(access(name, F_OK), "photo %u failed, but there is a file\n", n);
+			else
+				CHECK(right(name, n, r.half), "the file of photo %u is not photo %u\n", n, n);
+			files += !unlink(name);
+		}
+		/* the side of the camera */
+		queue_step(&q, &shared);
+		most = q.taken - q.done > most ? q.taken - q.done : most;
+		if (shared.photo_wanted == number || !queue_free(&q)) {
+			usleep(300);
+			continue;
+		}
+		number++;
+		CHECK(shared.photo_wanted - shared.photo_done <= LIVE_PHOTOS, "too many photos at once\n");
+		if (last && now_us() - last > longest)
+			longest = now_us() - last;
+		copies += q.taken != q.done && q.process[q.taken % LIVE_PHOTOS] && q.place[q.taken % LIVE_PHOTOS].leave;
+		sensor(number);		/* at once: whoever still reads there gets a wrong picture */
+		usleep(SENSOR_US);
+		shared.photo_taken = number;
+		volatile struct place *place = queue_next(&q);
+		int process = 0;
+		if (!(number == r.fails && r.how == SENSOR_FAILS) && !(process = fork())) {
+			if (number == r.fails)
+				raise(SIGKILL);
+			exit(deliver(number, r.half, place));
+		}
+		queue_add(&q, process, PICTURE_SIZE / 1024 >> (r.half ? 2 : 0));
+		last = now_us();
+	}
+	CHECK(seen == r.photos, "only %u of %u photos came\n", seen, r.photos);
+	CHECK(files == r.photos - !!r.fails, "%u files\n", files);
+	CHECK(waitpid(-1, 0, WNOHANG) < 0 && errno == ECHILD, "a process is left\n");
+	if (r.memory < 200)
+		CHECK(!copies && most == 1, "copies without memory for them\n");
+	else if (!r.slow)
+		CHECK(copies >= r.photos / 2 && most > 2, "only %u copies: the files were not slower than the photos, so this tested nothing\n", copies);
+	else
+		CHECK(!copies, "%u copies, although every photo had time\n", copies);
+	printf("%s %s: %u photos in %u ms, up to %u at once, %u copies, the longest wait for the place %u ms\n", bad == before ? "good" : "BAD ", r.name, seen, (now_us() - begin) / 1000, most, copies, longest / 1000);
+	munmap((void *)q.place, 4096);
+}
+
+int main(void)
+{
+	static const struct run runs[] = {
+		{ "24 megapixels", 12, 0, 1000 }, { "6 megapixels", 30, 1, 1000 }, { "no memory for copies", 6, 0, 150 }, { "single photos", 4, 0, 1000, .slow = 1500 },
+		{ "the sensor fails", 9, 1, 1000, 4, SENSOR_FAILS }, { "the first one fails", 5, 1, 1000, 1, SENSOR_FAILS }, { "a process dies", 9, 1, 1000, 4, MAKER_DIES }, { "the last one fails", 7, 0, 1000, 7, MAKER_DIES },
+	};
+	int fd = open(MEM, O_RDWR | O_CREAT, 0600);
+
+	setvbuf(stdout, 0, _IOLBF, 0);
+	if (fd < 0 || ftruncate(fd, 0) || ftruncate(fd, 0xc0000000))
+		return 1;
+	close(fd);
+	for (unsigned int i = 0; i < sizeof(runs) / sizeof(*runs); i++)
+		test(runs[i]);
+	unlink(MEM);
+	unlink(MEMINFO);
+	printf("%s\n", bad ? "BAD" : "all good");
+	return !!bad;
+}

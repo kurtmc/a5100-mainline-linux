@@ -2,6 +2,7 @@
  * Does what Android's camera service does, by hand: tells the camera program (serve) what the photographer wants, and takes photos. For tests, while serve runs.
  *
  * wish [NAME=VALUE ..] [photo ..]   NAME: a field of struct live_wish (android/camera/shared.h). They stay for the next call. photo: take one, it is /dev/a5100/photo.jpg then
+ * series=N: take N photos as fast as the queue (queue.h) takes them, and say when each was taken and when its file was finished. The last one is photo.jpg.
  * It prints the state at the end. If no app looks at live view, it keeps it going while it runs: "wait=MS" lets it run for longer.
  */
 #include "registers.h"
@@ -10,6 +11,7 @@
 static const struct { const char *name; unsigned int at; } fields[] = {
 #define F(n) { #n, __builtin_offsetof(struct live_wish, n) / 4 }
 	F(time_us), F(iso), F(aperture), F(brighter), F(kelvin), F(hold), F(metering), F(spot_x), F(spot_y), F(focus), F(distance), F(focus_x), F(focus_y), F(focus_size), F(focus_start), F(focus_stop), F(flash), F(zoom), F(quality), F(lines), F(half), F(closer), F(closer_x), F(closer_y),
+	F(warmer), F(time_first), F(time_most), F(iso_most),
 };
 
 static volatile struct live_shared *s;
@@ -18,6 +20,37 @@ static void look(unsigned int ms)
 {
 	for (unsigned int begin = now_us(); now_us() - begin < ms * 1000; usleep(20000))
 		s->wanted++;
+}
+
+/* Returns how many did not work. */
+static unsigned int photos(unsigned int count)
+{
+	unsigned int first, wanted, taken, done, begin = now_us(), failed = 0;
+
+	while (s->photo_done != s->photo_wanted)	/* somebody else's */
+		look(20);
+	first = wanted = taken = done = s->photo_done;
+	while (done != first + count) {
+		if (wanted != first + count && wanted - done < LIVE_PHOTOS && wanted == taken) {	/* as the camera app does it */
+			for (unsigned int k = 0; k < sizeof(s->wish) / 4; k++)
+				((volatile unsigned int *)&s->photo[(wanted + 1) % LIVE_PHOTOS])[k] = ((volatile unsigned int *)&s->wish)[k];
+			__sync_synchronize();
+			s->photo_wanted = ++wanted;
+		}
+		look(10);
+		for (; taken != s->photo_taken; taken++)
+			printf("photo %u: taken at %u ms\n", taken + 1, (now_us() - begin) / 1000);
+		for (; done != s->photo_done; done++) {
+			unsigned int at = (done + 1) % LIVE_PHOTOS;
+			char name[40];
+
+			snprintf(name, sizeof(name), "/dev/a5100/photo-%u.jpg", at);
+			if (s->photo_error[at] == done + 1 || syscall(__NR_rename, name, "/dev/a5100/photo.jpg"))
+				failed++;
+			printf("photo %u: %s at %u ms\n", done + 1, s->photo_error[at] == done + 1 ? "failed" : "done", (now_us() - begin) / 1000);
+		}
+	}
+	return failed;
 }
 
 static void tell(void)
@@ -39,17 +72,10 @@ int main(int argc, char **argv)
 	}
 	for (int i = 1; i < argc; i++) {
 		char *v = strchr(argv[i], '=');
-		unsigned int f, number;
+		unsigned int f;
 
 		if (!strcmp(argv[i], "photo")) {
-			for (unsigned int k = 0; k < sizeof(s->wish) / 4; k++)
-				((volatile unsigned int *)&s->photo)[k] = ((volatile unsigned int *)&s->wish)[k];
-			__sync_synchronize();
-			number = ++s->photo_wanted;
-			while (s->photo_done != number && s->photo_error != number)
-				look(20);
-			printf("photo %u: %s\n", number, s->photo_done == number ? "done" : "failed");
-			if (s->photo_done != number)
+			if (photos(1))
 				return 1;
 			continue;
 		}
@@ -60,6 +86,11 @@ int main(int argc, char **argv)
 		*v++ = 0;
 		if (!strcmp(argv[i], "wait")) {
 			look(atoi(v));
+			continue;
+		}
+		if (!strcmp(argv[i], "series")) {
+			if (photos(atoi(v)))
+				return 1;
 			continue;
 		}
 		for (f = 0; f < sizeof(fields) / sizeof(*fields) && strcmp(fields[f].name, argv[i]); f++)

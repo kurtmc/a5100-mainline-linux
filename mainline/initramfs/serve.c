@@ -1,16 +1,19 @@
 /*
- * serve LISTS: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
+ * serve LISTS [PICTURES]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
  * Live view runs while somebody asks for pictures. LISTS is a directory with the files of tools/still_replay.py, for full-size photos.
+ * Photos wait for their files in a queue (queue.h), so the next one can be taken before. In between live view shows at least so many PICTURES: BETWEEN, if they are not given.
  *
- * Four processes: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), and one more makes each photo's file.
+ * Four processes: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), and some more make each photo's file.
  */
 #include "photo.h"
 #include "glass.h"
 
 #define FOLDER "/dev/a5100"
+#define BETWEEN	8	/* 25 a second. After a photo the sensor and the raw engine need a moment to be back in step with live view, and the light is measured again */
 
 static volatile struct live_shared *shared;
 static volatile struct glass *glass;
+static struct queue queue;
 
 static void folder_prepare(int shutter)
 {
@@ -62,20 +65,23 @@ static void copier(volatile int *copy)
 	}
 }
 
-static int deliver(const struct exif *e, const struct live_wish *w)
+/* Makes the file of a photo, after those of the photos before it. */
+static int deliver(unsigned int number, const struct exif *e, const struct live_wish *w, volatile struct place *place)
 {
 	unsigned char *file = room(JPEG_ROOM);
 	unsigned int begin = now_us(), size, at = 0;
+	char name[40];
 	int fd;
 
 	use_cores(7);
-	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, w->lines == LINES_16_9 ? w->lines : HEIGHT, w->half == 1);
+	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, w->lines == LINES_16_9 ? w->lines : HEIGHT, w->half == 1, place);
 	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	for (int n; at < size && (n = write(fd, file + at, size - at)) > 0;)
 		at += n;
 	close(fd);
-	printf("photo: %u of %u bytes, made in %u ms\n", at, size, (now_us() - begin) / 1000);
-	return !size || at < size || syscall(__NR_rename, FOLDER "/new", FOLDER "/photo.jpg");
+	printf("photo %u: %u of %u bytes, finished after %u ms, %s\n", number, at, size, (now_us() - begin) / 1000, place->leave ? "from a copy" : "without a copy");
+	snprintf(name, sizeof(name), FOLDER "/photo-%u.jpg", number % LIVE_PHOTOS);
+	return !size || at < size || syscall(__NR_rename, FOLDER "/new", name);
 }
 
 /* Android has hundreds of threads. Go before all of them on this core, or most of the sensor's pictures are lost. Processes that start from here are ordinary ones. */
@@ -104,7 +110,7 @@ static void keep_alive(struct live *l, const struct photo_lists *lists, int begi
 		since = now_us();
 		return;
 	}
-	if (now_us() - since < 500000)
+	if (now_us() - since < 500000 || !queue_free(&queue))	/* photo mode develops a picture, too */
 		return;
 	printf("no pictures: %u syncs, %u starts, late %u, jammed %u, slips %u, writing %u, armed %u; start %x setup %x capture %x output %x request %x half %x\n", l->c.count[SYNC], l->c.pictures, l->c.late, l->c.jammed, l->c.slips, l->c.writing, l->c.armed,
 	       rd(START), rd(SETUP_DONE), rd(CAPTURE), rd(OUTPUT), rd(FE_REQUEST), rd(HALF));
@@ -163,14 +169,15 @@ static void tell(struct live *l)
 
 int main(int argc, char **argv)
 {
-	unsigned int heard = 0, seen = 0, asked = 0, number = 0;
+	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, between = argc > 2 ? strtoul(argv[2], 0, 10) : BETWEEN;
 	static struct photo_lists lists;
 	static struct exif details;
 	static struct live l;
 	static struct live_wish wish, photo;
-	int running = 0, saving = 0, status;
+	volatile struct place *place;
+	int running = 0, process, status;
 
-	if (argc != 2 || strlen(argv[1]) > 150)
+	if (argc < 2 || argc > 3 || strlen(argv[1]) > 150)
 		return 2;
 	photo_prepare(&lists, argv[1]);
 	live_prepare(0);
@@ -181,6 +188,7 @@ int main(int argc, char **argv)
 	l.copy = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	glass = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	glass->resting = 1;
+	queue_begin(&queue);
 	if (!fork())
 		copier(l.copy);
 	if (!fork())
@@ -206,18 +214,12 @@ int main(int argc, char **argv)
 			running = 1;
 		}
 		shutter_release();
-		if (saving && waitpid(saving, &status, WNOHANG)) {
-			if (status)
-				shared->photo_error = number;
-			else
-				shared->photo_done = number;
-			saving = 0;
-		}
+		queue_step(&queue, shared);
 		if (!running) {
 			usleep(10000);
 			continue;
 		}
-		if (now_us() - asked > 2000000 && !saving) {
+		if (now_us() - asked > 2000000 && queue.done == queue.taken) {
 			glass->resting = 1;
 			live_stop(&l);
 			running = 0;
@@ -227,26 +229,29 @@ int main(int argc, char **argv)
 		keep_alive(&l, &lists, 0);
 		if (live_step(&l))
 			tell(&l);
-		if (shared->photo_wanted == number || saving || l.corrected < 20) {
+		if (shared->photo_wanted == number || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between) {	/* the place becomes free while live view shows its pictures */
 			unsigned int rest = cycle_free(&l.c);
 
 			if (rest > 100)	/* the rest of Android needs this core, too. A picture waits at most this long for its next stage */
 				usleep(rest < 1000 ? rest : 1000);
 			continue;
 		}
-		number = shared->photo_wanted;
+		number++;
 		__sync_synchronize();
 		for (unsigned int i = 0; i < sizeof(photo) / 4; i++)
-			((unsigned int *)&photo)[i] = ((const volatile unsigned int *)&shared->photo)[i];
+			((unsigned int *)&photo)[i] = ((const volatile unsigned int *)&shared->photo[number % LIVE_PHOTOS])[i];
 		aperture_wait(&l, &photo);
 		glass->resting = 1;
 		live_stop(&l);
 		status = photo_take_automatic(&l, &lists, &photo, &details);
-		if (status & 3)
-			shared->photo_error = number;
-		else if (use_cores(15), !(saving = fork()))	/* on this core the new process would never get a turn */
-			exit(deliver(&details, &photo));
+		shared->photo_taken = number;
+		place = queue_next(&queue);
+		process = 0;
+		if (!(status & 3) && (use_cores(15), !(process = fork())))	/* on this core the new process would never get a turn */
+			exit(deliver(number, &details, &photo, place));
+		queue_add(&queue, process, PICTURE_SIZE / 1024 >> (photo.half == 1 ? 2 : 0));
 		use_cores(8);
+		since = l.corrected;
 		live_begin(&l);
 		glass->resting = 0;
 	}

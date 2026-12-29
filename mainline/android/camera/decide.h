@@ -46,6 +46,22 @@ static struct limits limits_of(const volatile struct live_shared *s)
 	return (struct limits){ stops(s->time_least), stops(2 * STEADY), stops(500000), GAIN_STOPS * STOP, aperture_stops(s->widest), aperture_stops(s->narrowest) };
 }
 
+/* What a scene mode wants instead of the camera's own limits. What the photographer set by hand is not touched. */
+static void limits_wished(struct limits *l, const struct live_wish *w, int time_most)
+{
+	int iso = w->iso_most > 100 ? stops(w->iso_most) - stops(100) : 0;
+
+	if (w->time_most)
+		l->time_most = stops(w->time_most) < time_most ? stops(w->time_most) : time_most;
+	if (l->time_most < l->time_least)
+		l->time_most = l->time_least;
+	if (w->time_first)
+		l->time_steady = stops(w->time_first);
+	l->time_steady = l->time_steady < l->time_least ? l->time_least : l->time_steady > l->time_most ? l->time_most : l->time_steady;
+	if (w->iso_most && iso < l->gain_most)
+		l->gain_most = iso;
+}
+
 /* The exposure of a photo, if BRIGHTNESS needs this much light. *off: how much brighter than that it will be. */
 static struct exposure decide(const struct live_wish *w, int need, const volatile struct live_shared *s, int *off)
 {
@@ -60,6 +76,7 @@ static struct exposure decide(const struct live_wish *w, int need, const volatil
 		set.aperture = set.aperture == FREE && l.wide != l.narrow ? FREE : l.wide;
 	if (set.aperture > l.narrow)
 		set.aperture = l.narrow;
+	limits_wished(&l, w, stops(s->time_most));
 	e = expose(need + w->brighter * THIRD, set, &l);
 	*off = light_of(e) - need;
 	return e;

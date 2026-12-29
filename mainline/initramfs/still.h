@@ -15,6 +15,7 @@
 #define HEIGHT		4000
 #define PICTURE_SIZE	(WIDTH * HEIGHT * 2)
 #include "small.h"
+#include "queue.h"
 #define JPEG_ROOM	(24 << 20)
 #define LINUX_FROM	0x80000000u
 #define LINUX_TO	0x90000000u	/* memory that this kernel uses */
@@ -24,7 +25,7 @@
 #define MARK		10
 #define PATIENCE	300000		/* us */
 #define TABLE		0x952d3f00	/* develop.ops reads it, tools/still_replay.py gets it from the recording */
-#define CORES		4
+#define CORES		QUEUE_PARTS
 #ifdef PRETEND			/* a test on a PC: no wait fails, and there is no 2 MHz counter */
 #define ticks()		(now_us() * 2)
 #else
@@ -293,15 +294,29 @@ static void half_lines(unsigned int *to, const unsigned int *from)
 	}
 }
 
-/* The developed picture as a JPEG file, all of it or with half of its width and height. Each core makes a quarter of it. Returns the size, or 0. */
-static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half)
+/* Eight lines of the file's picture from the place where the hardware put it, for queue.h */
+static void lines_read(unsigned int *to, const volatile unsigned int *picture, unsigned int line)
 {
-	enum { BAND = 8 * WIDTH * 2, PART = JPEG_ROOM / CORES };
+	copy_lines(to, picture + line * (WIDTH / 2), 8 * WIDTH * 2);
+}
+
+static void lines_read_half(unsigned int *to, const volatile unsigned int *picture, unsigned int line)
+{
+	static unsigned int band[16 * WIDTH / 2];
+
+	copy_lines(band, picture + line * WIDTH, sizeof(band));
+	half_lines(to, band);
+}
+
+/* The developed picture as a JPEG file, all of it or with half of its width and height. Each core makes a quarter of it. place: what queue.h needs, or 0 if nobody else wants the picture's memory. Returns the size, or 0. */
+static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half, volatile struct place *place)
+{
+	enum { PART = JPEG_ROOM / CORES };
 	unsigned int high = half ? lines / 2 : lines, row = half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u;	/* lines for one core. The last one can have fewer */
 	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
 	unsigned int *sizes = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0), total;
 	unsigned char *parts = mmap(0, JPEG_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	static unsigned int band[BAND / 2], halves[8 * HALF_ROW / 2];
+	static unsigned int band[8 * WIDTH / 2];
 	static struct jpeg j;
 	static unsigned char small[60000];
 	static struct exif with;
@@ -324,16 +339,15 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		if (child[n])
 			continue;
 		int last[3] = { 0 };
+		struct part mine = { .place = place, .number = n, .read = half ? lines_read_half : lines_read, .picture = p, .from = n * each, .to = (n + 1) * each < high ? (n + 1) * each : high, .bytes = 8 * row * 2, .band = band };
 
 		j.out = parts + n * PART;
 		j.room = PART;
 		j.size = 0;
-		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8) {
-			copy_lines(band, p + (y << !!half) * (WIDTH / 2), BAND << !!half);
-			if (half)
-				half_lines(halves, band);
-			jpeg_lines(&j, (unsigned char *)(half ? halves : band), row, 8, last);
-		}
+		part_begin(&mine);
+		for (unsigned int y = mine.from; y < mine.to; y += 8)
+			jpeg_lines(&j, (const unsigned char *)part_lines(&mine, y), row, 8, last);
+		part_end(&mine);
 		jpeg_end(&j, n < CORES - 1 ? 0xffd0 + n : 0xffd9);
 		sizes[n] = j.size <= PART ? j.size : 0;
 		_exit(0);

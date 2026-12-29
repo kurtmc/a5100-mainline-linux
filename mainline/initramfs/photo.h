@@ -72,7 +72,7 @@ static int photo_take(struct live *l, const struct photo_lists *p, const struct 
 	if (!busy)
 		busy = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	*busy = 1;
-	child = fork();
+	child = l->copy ? -1 : fork();	/* in serve.c nobody sees live view on the screen, and the other cores make the file of the last photo */
 	if (!child) {
 		use_cores(7);
 		while (*busy)
@@ -96,7 +96,7 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 	struct exposure x = live_decide(l, w, &off);
 	const struct list *capture = &p->capture;
 	struct light light = { amount(x.time), amount(x.gain + 8 * STOP) };
-	struct white white = w->kelvin ? white_kelvin(w->kelvin) : l->meter.white;
+	struct white white = white_warmer(w->kelvin ? white_kelvin(w->kelvin) : l->meter.white, w->warmer);
 	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = 16, .white_chosen = !!w->kelvin };
 	unsigned int begin = now_us();
 
