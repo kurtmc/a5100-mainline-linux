@@ -304,69 +304,74 @@ static unsigned int h264_coarse(const struct h264_steps *s, const unsigned int *
 	return some;
 }
 
-/* Writes a block of values. some: which of them are not 0. most: how many there can be. near: how many neighbours have, -1 for the first values of a colour. Returns how many there are. */
+/* For h264_block: goes on to the next value, and notes how many zeros are in between if there are still some. */
+static inline __attribute__((always_inline)) unsigned int h264_next(unsigned int some, int *z, int *left, unsigned int *zeros, unsigned int *bits)
+{
+	some ^= 1u << *z;
+	if (some) {
+		int next = 31 - __builtin_clz(some);
+
+		if (*left) {
+			int t = *left > 6 ? 6 : *left - 1, run = *z - next - 1;
+
+			*zeros = *zeros << h264_run[0][t][run] | h264_run[1][t][run];
+			*bits += h264_run[0][t][run];
+			*left -= run;
+		}
+		*z = next;
+	}
+	return some;
+}
+
+/*
+ * Writes a block of values. some: which of them are not 0. most: how many there can be. near: how many neighbours have, -1 for the first values of a colour. Returns how many there are.
+ * First comes how many there are and with how many 1 and -1 they end, up to 3. Then the values, the last one first, and at the end how many zeros are between them.
+ */
 static int h264_block(struct h264_out *o, const short *value, unsigned int some, int most, int near)
 {
-	int n = 0, ones = 0, last, left, size, trailing = 1;
-	short v[16];
-	unsigned char run[16];
-	unsigned int signs = 0;
+	const int t = near < 2 ? 0 : near < 4 ? 1 : near < 8 ? 2 : 3;
+	int n, ones = 0, z, left, size, less;
+	unsigned int c, signs = 0, zeros = 0, bits = 0;	/* zeros: at most 30 bits */
 
-	last = 32;
-	for (unsigned int s = some; s; n++) {
-		int z = 31 - __builtin_clz(s), x = value[z];
-
-		s ^= 1u << z;
-		v[n] = x;
-		if (n)
-			run[n - 1] = last - z - 1;
-		last = z;
-		if (trailing && ones < 3 && (x == 1 || x == -1)) {
-			ones++;
-			signs = signs << 1 | (x < 0);
-		} else {
-			trailing = 0;
-		}
-	}
-	if (near < 0) {
-		h264_bits(o, h264_colour_token[1][n * 4 + ones], h264_colour_token[0][n * 4 + ones]);
-	} else {
-		int t = near < 2 ? 0 : near < 4 ? 1 : near < 8 ? 2 : 3;
-
-		h264_bits(o, h264_token[1][t][n * 4 + ones], h264_token[0][t][n * 4 + ones]);
-	}
-	if (!n)
+	if (!some) {
+		h264_bits(o, near < 0 ? 1 : h264_token[1][t][0], near < 0 ? 2 : h264_token[0][t][0]);
 		return 0;
-	if (ones)
-		h264_bits(o, signs, ones);
+	}
+	c = some - (some >> 1 & 0x5555);	/* counts the bits */
+	c = (c & 0x3333) + (c >> 2 & 0x3333);
+	c = (c + (c >> 4)) & 0x0f0f;
+	n = (c + (c >> 8)) & 31;
+	z = 31 - __builtin_clz(some);
+	left = z + 1 - n;
+	if (n < most) {
+		zeros = near < 0 ? h264_colour_zeros[1][n - 1][left] : h264_zeros[1][n - 1][left];
+		bits = near < 0 ? h264_colour_zeros[0][n - 1][left] : h264_zeros[0][n - 1][left];
+	}
+	while (some && ones < 3 && (unsigned int)value[z] + 1 < 3) {	/* -1 or 1, there is no 0 */
+		signs = signs << 1 | (value[z] < 0);
+		ones++;
+		some = h264_next(some, &z, &left, &zeros, &bits);
+	}
+	c = n * 4 + ones;
+	h264_bits(o, (near < 0 ? h264_colour_token[1][c] : h264_token[1][t][c]) << ones | signs, (near < 0 ? h264_colour_token[0][c] : h264_token[0][t][c]) + ones);
 	size = n > 10 && ones < 3;
-	for (int i = ones; i < n; i++) {
-		int x = v[i], much = x < 0 ? -x : x, code = much * 2 - 2 + (x < 0) - (i == ones && ones < 3 ? 2 : 0);
+	less = ones < 3 ? 4 : 2;	/* the first value after fewer than three ones is not another one */
+	while (some) {
+		int x = value[z], much = x < 0 ? -x : x, code = much * 2 - less + (x < 0);
 
+		less = 2;
 		if (size ? code < 15 << size : code < 14)
 			h264_bits(o, 1u << size | (code & ((1 << size) - 1)), (code >> size) + 1 + size);
 		else if (!size && code < 30)
 			h264_bits(o, 1 << 4 | (code - 14), 19);
 		else
 			h264_bits(o, 1 << 12 | (code - (size ? 15 << size : 30)), 28);
-		if (!size)
-			size = 1;
-		if (much > 3 << (size - 1) && size < 6)
+		size += !size;
+		if (size < 6 && much > 3 << (size - 1))
 			size++;
+		some = h264_next(some, &z, &left, &zeros, &bits);
 	}
-	left = (31 - __builtin_clz(some)) + 1 - n;
-	if (n < most) {
-		if (near < 0)
-			h264_bits(o, h264_colour_zeros[1][n - 1][left], h264_colour_zeros[0][n - 1][left]);
-		else
-			h264_bits(o, h264_zeros[1][n - 1][left], h264_zeros[0][n - 1][left]);
-	}
-	for (int i = 0; i < n - 1 && left; i++) {
-		int t = left > 6 ? 6 : left - 1;
-
-		h264_bits(o, h264_run[1][t][run[i]], h264_run[0][t][run[i]]);
-		left -= run[i];
-	}
+	h264_bits(o, zeros, bits);
 	return n;
 }
 
