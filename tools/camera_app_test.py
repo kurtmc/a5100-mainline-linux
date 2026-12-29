@@ -332,7 +332,7 @@ class Machine:
         self.press("wheel=10:5 wait=500")  # faster than the screen is drawn. This list is too short for bigger steps
         want("ten clicks at once", aperture="F18")
         self.first(key4=self.words().index("aelHold"))
-        self.press("centre:2500 wait=3000 & sleep 2")
+        self.press("centre:2500 wait=3000 > /dev/null 2>&1 & sleep 2")
         want("the exposure held", held="true")
         time.sleep(3)
         want("and let go", held="false")

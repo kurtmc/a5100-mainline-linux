@@ -20,6 +20,7 @@ final class Status extends View {
     private final Settings settings;
     private final Handler main, background;
     private final Runnable ask = this::ask;
+    private volatile boolean on;
     private volatile float real = 1; // how large the last photos were, compared with what is expected
     private int battery = -1, photos = -1, focal;
     private String text = "";
@@ -35,17 +36,19 @@ final class Status extends View {
     /** From now on, and with every call at once. */
     void start() {
         stop();
+        on = true;
         background.post(ask);
     }
 
     void stop() {
+        on = false;
         background.removeCallbacks(ask);
     }
 
     /** A photo was saved. */
     void saved(int bytes) {
         real = (3 * real + bytes / expected()) / 4;
-        start();
+        if (on) start();
     }
 
     /** The size of a photo's file with the settings of now. The scene makes it half or twice as much. */
@@ -63,7 +66,7 @@ final class Status extends View {
             photos = left;
             write();
         });
-        background.postDelayed(ask, EVERY);
+        if (on) background.postDelayed(ask, EVERY);
     }
 
     /** mm */
