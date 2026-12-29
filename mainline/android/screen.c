@@ -1,7 +1,7 @@
 /*
- * Android's display module (HWC2) that works with the processor alone. SurfaceFlinger, Android's compositor, hands over every window with its place, and this file puts them together in the buffer
- * of the kernel's display driver. Only what changed is drawn, and only windows that are see-through are blended. SurfaceFlinger still draws what is hard: scaled and turned windows and round
- * corners. Everything between the lowest and the highest window of that kind must then come from SurfaceFlinger, too ("client"), in one more picture, the client target.
+ * Android's display module (HWC2). SurfaceFlinger, Android's compositor, hands over every window with its place. compose.c puts them together with the graphics chip. Without the chip this file
+ * does it with the processor, in the buffer of the kernel's display driver: only what changed is drawn, and only windows that are see-through are blended. What neither can do, SurfaceFlinger
+ * draws itself, like round corners. Everything between the lowest and the highest window of that kind must then come from SurfaceFlinger, too ("client"), in one more picture, the client target.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -13,37 +13,18 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
-#include <android/log.h>
 #include <drm/drm.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_mode.h>
-#include <hardware/gralloc.h>
-#include <hardware/hwcomposer2.h>
-#include "picture_memory.h"
+#include <sys/system_properties.h>
+#include "screen.h"
 
-#define SAY(...) __android_log_print(ANDROID_LOG_INFO, "a5100-screen", __VA_ARGS__)
-#define PERIOD (1000000000 / 30)	/* ns between two pictures that Android draws */
-#define LAYERS 64
-#define RECTS 16
 #define WIDEST 1920
-
-struct rect { int x1, y1, x2, y2; };
-struct region { int n; struct rect r[RECTS]; };
-
-struct layer {
-	int used, z, asked, type, blend, transform;	/* asked: how SurfaceFlinger wants it drawn. type: how it is drawn */
-	float alpha;
-	uint32_t color;				/* like a pixel, multiplied by its opacity */
-	struct rect frame;			/* on the screen */
-	hwc_frect_t crop;			/* in the buffer */
-	const struct buffer *buffer;
-	struct region visible, damage;		/* on the screen; in the buffer */
-	int damaged;				/* the whole buffer */
-	int fresh;				/* the graphics chip may have written it since the processor read it */
-};
 
 static struct {
 	hwc2_device_t device;	/* first */
+	int64_t period;			/* ns between two pictures that Android draws */
+	int chip;			/* the graphics chip draws the screen */
 	pthread_mutex_t lock;
 	int card, swap;			/* swap: the driver wants blue first, Android draws red first */
 	uint32_t picture, stride;	/* stride in pixels */
@@ -52,7 +33,7 @@ static struct {
 	struct layer layers[LAYERS], *order[LAYERS];
 	int count, all, off;		/* all: draw the whole screen */
 	const struct buffer *target;
-	int target_fresh;
+	int target_fresh, target_fence;
 	struct region dirty;
 	HWC2_PFN_VSYNC vsync;
 	hwc2_callback_data_t vsync_data;
@@ -61,16 +42,10 @@ static struct {
 	unsigned int pictures, with_client, pixels;
 	uint64_t ns, work_ns;	/* in present(): all, most of which is waiting for the screen, and only the processor's time */
 	int64_t since;
-} s = { .lock = PTHREAD_MUTEX_INITIALIZER, .vsync_wake = PTHREAD_COND_INITIALIZER };
+} s = { .target_fence = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .vsync_wake = PTHREAD_COND_INITIALIZER };
 
 static void unlock(pthread_mutex_t **m) { pthread_mutex_unlock(*m); }
 #define LOCKED pthread_mutex_t *held __attribute__((cleanup(unlock), unused)) = (pthread_mutex_lock(&s.lock), &s.lock)
-
-static int least(int a, int b) { return a < b ? a : b; }
-static int most(int a, int b) { return a > b ? a : b; }
-static struct rect both(struct rect a, struct rect b) { return (struct rect){ most(a.x1, b.x1), most(a.y1, b.y1), least(a.x2, b.x2), least(a.y2, b.y2) }; }
-static struct rect around(struct rect a, struct rect b) { return (struct rect){ least(a.x1, b.x1), least(a.y1, b.y1), most(a.x2, b.x2), most(a.y2, b.y2) }; }
-static int empty(struct rect a) { return a.x1 >= a.x2 || a.y1 >= a.y2; }
 
 /* A region with room for few rectangles becomes the rectangle around all of them. */
 static struct region region_of(hwc_region_t from)
@@ -89,22 +64,7 @@ static struct region region_of(hwc_region_t from)
 	return r;
 }
 
-/* Something on the screen has to be drawn again. Rectangles that meet become one. */
-static void add_dirty(struct rect a)
-{
-	struct region *d = &s.dirty;
-
-	a = both(a, (struct rect){ 0, 0, s.width, s.height });
-	if (empty(a))
-		return;
-	for (int i = 0; i < d->n; i++)
-		if (!empty(both(d->r[i], a)) || d->n == RECTS) {
-			a = around(a, d->r[i]);
-			d->r[i] = d->r[--d->n];
-			i = -1;
-		}
-	d->r[d->n++] = a;
-}
+static void add_dirty(struct rect a) { add(&s.dirty, both(a, (struct rect){ 0, 0, s.width, s.height })); }	/* has to be drawn again */
 
 /* Drawing. A pixel has its opacity in the upper 8 bits, and its colours are already multiplied by that. */
 
@@ -145,7 +105,6 @@ static void fill(uint32_t *to, uint32_t p, int n)
 }
 
 static const uint32_t *line_of(const struct buffer *b, int x, int y) { return (const uint32_t *)(uintptr_t)b->at + y * b->stride + x; }
-static int usable(const struct buffer *b) { return b && b->magic == PICTURE_MAGIC && b->at; }
 
 static void draw(struct rect d)
 {
@@ -204,12 +163,31 @@ static int64_t now(void) { return clock_ns(CLOCK_MONOTONIC); }
 
 static void log_numbers(void);
 
+/* For the emulated machine, whose screen cannot show the memory of the chip */
+static void copy(struct rect d, const uint16_t *from)
+{
+	for (int y = d.y1; y < d.y2; y++)
+		for (int x = d.x1; x < d.x2; x++) {
+			uint32_t p = from[y * 480 / s.height * 640 + x], q = (p >> 12) | (p & 0xf00) | (p & 0xf0) << 12 | 0xf000000;
+
+			s.at[y * s.stride + x] = s.swap ? swapped(q * 0x11) : q * 0x11;
+		}
+}
+
 static void show(void)
 {
 	struct drm_clip_rect clips[RECTS];
 	struct drm_mode_fb_dirty_cmd dirty = { .fb_id = s.picture, .num_clips = s.dirty.n, .clips_ptr = (uintptr_t)clips };
+	int chip = s.chip && s.dirty.n;
 
-	for (int i = 0; i < s.count && s.dirty.n; i++) {
+	if (chip) {
+		if (compose(s.order, s.count, s.target, &s.target_fence, &s.dirty)) s.all = 1;
+		if (!compose_pixels()) {
+			s.dirty.n = 0;
+			return;
+		}
+	}
+	for (int i = 0; i < s.count && s.dirty.n && !chip; i++) {
 		struct layer *l = s.order[i];
 		int client = l->type == HWC2_COMPOSITION_CLIENT, *fresh = client ? &s.target_fresh : &l->fresh;
 		const struct buffer *b = client ? s.target : l->buffer;
@@ -221,7 +199,7 @@ static void show(void)
 	for (int i = 0; i < s.dirty.n; i++) {
 		struct rect r = s.dirty.r[i];
 
-		draw(r);
+		if (chip) copy(r, compose_pixels()); else draw(r);
 		clips[i] = (struct drm_clip_rect){ r.x1, r.y1, r.x2, r.y2 };
 	}
 	if (dirty.num_clips && ioctl(s.card, DRM_IOCTL_MODE_DIRTYFB, &dirty))
@@ -241,18 +219,25 @@ static struct layer *layer_of(handle h) { return h && h <= LAYERS && s.layers[h 
 #define LAYER LOCKED; struct layer *l = layer_of(h); if (!l) return HWC2_ERROR_BAD_LAYER
 #define CHANGE(field, value) do { __typeof__(l->field) new = value; if (memcmp(&l->field, &new, sizeof(new))) { l->field = new; s.all = 1; } } while (0)
 
-static void take(int fence)	/* a program's picture is complete when this is */
+/* A program's picture is complete when its fence is. The chip can wait for that itself. */
+static void take(int *to, int fence)
 {
+	if (*to >= 0) close(*to);
+	*to = -1;
 	if (fence < 0)
 		return;
+	if (s.chip) {
+		*to = fence;
+		return;
+	}
 	poll(&(struct pollfd){ .fd = fence, .events = POLLIN }, 1, 1000);
 	close(fence);
 }
 
 SETTER(layer_buffer, buffer_handle_t buffer, int32_t fence)
 {
-	take(fence);
 	LAYER;
+	take(&l->fence, fence);
 	l->buffer = (const struct buffer *)buffer;
 	l->fresh = 1;
 	return 0;
@@ -275,7 +260,7 @@ static int32_t create_layer(dev *device, display which, handle *out)
 	LOCKED;
 	for (int i = 0; i < LAYERS; i++)
 		if (!s.layers[i].used) {
-			s.layers[i] = (struct layer){ .used = 1, .alpha = 1, .asked = HWC2_COMPOSITION_CLIENT, .blend = HWC2_BLEND_MODE_NONE, .damaged = 1 };
+			s.layers[i] = (struct layer){ .used = 1, .alpha = 1, .asked = HWC2_COMPOSITION_CLIENT, .blend = HWC2_BLEND_MODE_NONE, .damaged = 1, .fence = -1 };
 			s.all = 1;
 			*out = i + 1;
 			return 0;
@@ -286,6 +271,7 @@ static int32_t create_layer(dev *device, display which, handle *out)
 static int32_t destroy_layer(dev *device, display which, handle h)
 {
 	LAYER;
+	take(&l->fence, -1);
 	l->used = 0;
 	s.count = 0;	/* the order is made again before anything is drawn */
 	s.all = 1;
@@ -298,6 +284,8 @@ static int easy(const struct layer *l)
 {
 	if (l->asked == HWC2_COMPOSITION_SOLID_COLOR)
 		return 1;
+	if (s.chip)
+		return (l->asked == HWC2_COMPOSITION_DEVICE || l->asked == HWC2_COMPOSITION_CURSOR) && compose_can(l);
 	return (l->asked == HWC2_COMPOSITION_DEVICE || l->asked == HWC2_COMPOSITION_CURSOR) && usable(l->buffer) && !l->transform &&
 		(l->blend == HWC2_BLEND_MODE_PREMULTIPLIED || (l->blend == HWC2_BLEND_MODE_NONE && l->alpha >= 1)) &&
 		(l->buffer->format == HAL_PIXEL_FORMAT_RGBA_8888 || l->buffer->format == HAL_PIXEL_FORMAT_RGBX_8888 || l->buffer->format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED) &&
@@ -356,8 +344,8 @@ static int32_t accept_changes(dev *device, display which)
 
 static int32_t client_target(dev *device, display which, buffer_handle_t target, int32_t fence, int32_t dataspace, hwc_region_t damage)
 {
-	take(fence);
 	LOCKED;
+	take(&s.target_fence, fence);
 	s.target = (const struct buffer *)target;
 	s.target_fresh = 1;
 	return 0;
@@ -404,12 +392,25 @@ static int32_t present(dev *device, display which, int32_t *fence)
 	return 0;
 }
 
-static int32_t release_fences(dev *device, display which, uint32_t *n, handle *layers, int32_t *fences) { *n = 0; return 0; }
+/* When the chip has read what was shown before. Then the programs may draw there again. */
+static int32_t release_fences(dev *device, display which, uint32_t *n, handle *layers, int32_t *fences)
+{
+	uint32_t k = 0;
+	LOCKED;
+
+	for (int i = 0; s.chip && i < s.count; i++) {
+		if (s.order[i]->type != HWC2_COMPOSITION_DEVICE) continue;
+		if (layers && fences && k < *n) { layers[k] = s.order[i] - s.layers + 1; fences[k] = compose_done(); }
+		k++;
+	}
+	*n = k;
+	return 0;
+}
 static int32_t requests(dev *device, display which, int32_t *display_requests, uint32_t *n, handle *layers, int32_t *layer_requests) { *display_requests = 0; *n = 0; return 0; }
 
 static void *vsync_thread(void *unused)
 {
-	int64_t next = now();
+	int64_t next = now(), t0;
 
 	for (;;) {
 		struct timespec t;
@@ -419,7 +420,8 @@ static void *vsync_thread(void *unused)
 		while (!s.vsync_on || !s.vsync) pthread_cond_wait(&s.vsync_wake, &s.lock);
 		call = s.vsync;
 		pthread_mutex_unlock(&s.lock);
-		next += PERIOD * most(1, (now() - next + PERIOD - 1) / PERIOD);
+		t0 = (now() - next + s.period - 1) / s.period;
+		next += s.period * (t0 > 1 ? t0 : 1);
 		t = (struct timespec){ next / 1000000000, next % 1000000000 };
 		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL);
 		call(s.vsync_data, 1, next);
@@ -466,7 +468,7 @@ static int32_t attribute(dev *device, display which, hwc2_config_t config, int32
 	switch (what) {
 	case HWC2_ATTRIBUTE_WIDTH: *out = s.width; break;
 	case HWC2_ATTRIBUTE_HEIGHT: *out = s.height; break;
-	case HWC2_ATTRIBUTE_VSYNC_PERIOD: *out = PERIOD; break;
+	case HWC2_ATTRIBUTE_VSYNC_PERIOD: *out = s.period; break;
 	case HWC2_ATTRIBUTE_DPI_X: case HWC2_ATTRIBUTE_DPI_Y: *out = 160000; break;
 	default: *out = -1; return HWC2_ERROR_UNSUPPORTED;
 	}
@@ -529,7 +531,7 @@ static hwc2_function_pointer_t function(dev *device, int32_t which)
 static void capabilities(dev *device, uint32_t *n, int32_t *out) { *n = 0; }
 
 /* The mode with square pixels if there is one (cxd90014_drm.c), or else the first one. */
-static int find_mode(uint32_t *crtc, uint32_t *connector, struct drm_mode_modeinfo *mode)
+static int find_mode(uint32_t *crtc, uint32_t *connector, struct drm_mode_modeinfo *mode, struct drm_mode_modeinfo *full)	/* full: with all lines of the screen, if square pixels hide some */
 {
 	uint32_t crtcs[4], connectors[4], encoders[4];
 	struct drm_mode_modeinfo modes[64];
@@ -547,9 +549,12 @@ static int find_mode(uint32_t *crtc, uint32_t *connector, struct drm_mode_modein
 	if (ioctl(s.card, DRM_IOCTL_MODE_GETCONNECTOR, &c) || !c.count_modes)
 		return -ENODEV;
 	*mode = modes[0];
-	for (uint32_t i = 0; i < c.count_modes; i++)
+	for (uint32_t i = 0; i < c.count_modes; i++) {
 		if (modes[i].hdisplay == 640 && modes[i].vdisplay == 360)
 			*mode = modes[i];
+		if (modes[i].hdisplay == 640 && modes[i].vdisplay == 480)
+			*full = modes[i];
+	}
 	*crtc = crtcs[0]; *connector = connectors[0];
 	return mode->hdisplay > WIDEST ? -EINVAL : 0;
 }
@@ -562,6 +567,8 @@ static int open_screen(const struct hw_module_t *module, const char *id, struct 
 	struct drm_mode_fb_cmd2 picture = { .pixel_format = DRM_FORMAT_XBGR8888 };
 	struct drm_mode_map_dumb map = { 0 };
 	struct drm_mode_crtc mode = { .count_connectors = 1, .mode_valid = 1 };
+	struct drm_mode_modeinfo full = { 0 };
+	char rate[PROP_VALUE_MAX] = "";
 	uint32_t connector;
 	pthread_t thread;
 	void *p;
@@ -569,10 +576,15 @@ static int open_screen(const struct hw_module_t *module, const char *id, struct 
 	if (strcmp(id, HWC_HARDWARE_COMPOSER))
 		return -EINVAL;
 	s.card = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
-	if (s.card < 0 || find_mode(&mode.crtc_id, &connector, &mode.mode))
+	if (s.card < 0 || find_mode(&mode.crtc_id, &connector, &mode.mode, &full))
 		goto failed;
 	picture.width = memory.width = s.width = mode.mode.hdisplay;
 	picture.height = memory.height = s.height = mode.mode.vdisplay;
+	__system_property_get("ro.a5100.pictures", rate);	/* a second */
+	s.period = 1000000000 / (atoi(rate) > 0 ? atoi(rate) : 30);
+	s.chip = !compose_open(s.card, mode.crtc_id, connector, full.hdisplay ? &full : NULL, s.width, s.height);
+	if (s.chip && !compose_pixels())
+		goto good;
 	if (ioctl(s.card, DRM_IOCTL_MODE_CREATE_DUMB, &memory))
 		goto failed;
 	picture.handles[0] = map.handle = memory.handle; picture.pitches[0] = memory.pitch; s.stride = memory.pitch / 4;
@@ -591,6 +603,7 @@ static int open_screen(const struct hw_module_t *module, const char *id, struct 
 	mode.fb_id = s.picture = picture.fb_id; mode.set_connectors_ptr = (uintptr_t)&connector;
 	if (ioctl(s.card, DRM_IOCTL_MODE_SETCRTC, &mode))
 		goto failed;
+good:
 	s.all = 1;
 	s.device = (hwc2_device_t){ .common = { .tag = HARDWARE_DEVICE_TAG, .version = HWC_DEVICE_API_VERSION_2_0, .module = (struct hw_module_t *)module, .close = close_screen },
 				    .getCapabilities = capabilities, .getFunction = function };

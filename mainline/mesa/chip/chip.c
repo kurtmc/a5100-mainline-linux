@@ -304,7 +304,7 @@ static struct vec texture(struct chip *c, unsigned unit, const float *at, const 
 	int w = r[6] >> 16, h = r[6] & 0xffff, w0 = r[5] >> 16, h0 = r[5] & 0xffff, bytes = format == 0x19 ? 4 : format <= 5 ? 2 : 1;
 	if ((c->reg[0x581] >> 4 * unit & 15) != unit || c->reg[0x582] != c->reg[0x581]) bad(c, "texture unit %u uses the settings %08x %08x", unit, c->reg[0x581], c->reg[0x582]);
 	if (!(c->reg[0x580] & 1) || !(c->reg[0x583] >> unit & 1) || !(sampler & 1)) { bad(c, "texture unit %u is off", unit); return none; }
-	if (w0 != ((w + 7) & ~7) || h0 != ((h + 7) & ~7) || !w || !h || (format != 0x19 && format != 3 && format != 2 && format != 4 && format != 5 && format != 7 && format != 8)) { bad(c, "texture of %dx%d in %dx%d, format %x", w, h, w0, h0, format); return none; }
+	if (w0 % 8 || w0 < w || h0 != ((h + 7) & ~7) || !w || !h || (format != 0x19 && format != 3 && format != 2 && format != 4 && format != 5 && format != 7 && format != 8)) { bad(c, "texture of %dx%d in %dx%d, format %x", w, h, w0, h0, format); return none; }
 	if (levels > 1 && ((w & (w - 1)) || (h & (h - 1)))) bad(c, "smaller pictures of a %dx%d texture", w, h);
 	lod = log2f(fmaxf(1e-9f, fmaxf(hypotf(size[0] * w, size[1] * h), hypotf(size[2] * w, size[3] * h))));
 	bool smooth = lod > 0 ? sampler >> 2 & 1 : sampler >> 1 & 1; int first = 0; float part = 0; struct vec sum = none;
@@ -312,7 +312,7 @@ static struct vec texture(struct chip *c, unsigned unit, const float *at, const 
 	F(k, part > 0 ? 2 : 1) {
 		uint32_t place = address; int lw = w, lh = h; float share = k ? part : 1 - part;
 		F(l, first + k) { place += lw * lh * bytes; lw /= 2; lh /= 2; }
-		int stride = (lw + 7) & ~7, high = (lh + 7) & ~7; const uint8_t *p = memory(c, place, stride * high * bytes, "a texture"); float x = at[0] * lw, y = at[1] * lh;
+		int stride = first + k ? (lw + 7) & ~7 : w0, high = (lh + 7) & ~7; const uint8_t *p = memory(c, place, stride * high * bytes, "a texture"); float x = at[0] * lw, y = at[1] * lh;
 		if (!p) return none;
 		if (!(fabsf(x) < 1e9f && fabsf(y) < 1e9f)) { bad(c, "texture place %g, %g", at[0], at[1]); return none; }
 		if (!smooth) { struct vec o = texel(c, p, format, floorf(x), floorf(y), lw, lh, stride, sampler); F(j, 4) sum.x[j] += share * o.x[j]; continue; }
