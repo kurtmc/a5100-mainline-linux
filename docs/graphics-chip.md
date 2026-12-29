@@ -10,7 +10,7 @@ How each part is known:
 - **read**: from the code of the libraries, and it fits the recorded values.
 - **on the chip**: tried on a camera on 29 Dec 2026 with `mainline/drivers/sugilite`, `tools/gpu/explore.py` and `tools/gpu/replay.py`.
 
-On the chip so far: fills, copies between lines and tiles, a recorded triangle and a recorded frame, own pixel and vertex programs, constants, the register space below with 2 to 8 outputs and 4 to 13 groups, and triangles of the Mesa driver (`mainline/mesa`). Those agree with the chip as a program except for one to four points of 6144, all on edges.
+On the chip so far: fills, copies between lines and tiles, a recorded triangle and a recorded frame, own pixel and vertex programs, constants, the register space below with 2 to 8 outputs and 4 to 13 groups, and the test pictures of the Mesa driver (`mainline/mesa`, `tools/gpu/replay.py`). Of 63 pictures 35 are the same as from the chip as a program (`mainline/mesa/chip`), 28 differ in a few points or by small rounding, and none is wrong. Android's home screen drawn by the chip is right, too.
 
 A list with a wrong setting can stop the processors too, and the camera restarts after about a minute. Seen with vertex type 15 and with 0x40d = 0xa0 (no groups in the upper half).
 

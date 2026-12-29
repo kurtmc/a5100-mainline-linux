@@ -7,19 +7,20 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 | Start | 99 s from the start script to the home screen, measured on the camera |
 | Touch, home screen, Settings, Files, Gallery | work |
 | Camera app of this repository | live view and full-size photos, 3 to 4 s until a photo is saved |
-| Photo viewer of this repository ("Playback") | works in the emulator, not on the camera yet. LineageOS's own Gallery draws with OpenGL, which takes very long as long as the processor has to do it |
+| Photo viewer of this repository ("Playback") | works in the emulator, not on the camera yet |
 | The camera's shutter button in Android | wired up, not tested on the camera |
 | Wi-Fi under this kernel | not yet |
 | Google Play services and Google Photos | not on the camera yet. In the emulator Google Photos opens, signing in fails |
 | Focus, short exposures, sound, sleep | not yet |
 
-It is slow. The processor has four 504 MHz cores and no NEON, and it draws everything itself. The camera does have a graphics chip. The kernel driver for it is new and has only met an emulated chip so far, and Android does not use it yet (`docs/hardware.md`, Graphics chip).
+It is slow. The processor has four 504 MHz cores and no NEON. Android can draw with the camera's graphics chip now (`docs/graphics-chip.md`). On the camera the home screen is right with it. The first measurement, before the chip also put the windows together, was mixed: Gallery started faster than with the processor (2.7 instead of 4.4 s from the card), Settings slower (6.2 instead of 5.4 s).
 
 ## How it fits together
 
 - **Image.** The 32-bit ARM image of [Waydroid](https://waydro.id), made for running Android in a container. `mainline/android/boot.sh` starts it in namespaces of its own, next to a small Alpine system. The images are EROFS files, loop mounted from the card.
 - **NEON.** Android 13 needs a processor with NEON, and this one has none. `mainline/neon` emulates it in the kernel, which is slow because each instruction is a trap. `tools/neon_translate.py` translates the image's programs and libraries ahead of time, so that few traps are left. `tools/neon_patch_image.py` does that for a whole image. The result does not run on a processor that has NEON.
-- **Screen.** `screen.c` is a display module (HWC2) that puts the windows together with the processor and hands them to the kernel driver. SurfaceFlinger draws only what the module cannot. `renderengine_cpu.cc` and `hwui_cpu.cc` replace slow parts of Android's own drawing.
+- **Graphics chip.** `mainline/drivers/sugilite` is the kernel driver, `mainline/mesa` the OpenGL ES driver for Mesa. `tools/android_gpu_files.py` packs what Android needs into `gpu.erofs`, and `boot.sh` lays these files over the image if the chip's driver is loaded. `a.gpu=off` starts without it.
+- **Screen.** `screen.c` is a display module (HWC2). With the graphics chip, `compose.c` lets the chip put the windows together, in the format of the screen, and the kernel driver shows the result without a copy. That is tested in the emulated machine only, so far. Without the chip the processor does it. SurfaceFlinger draws only what the module cannot. `renderengine_cpu.cc` and `hwui_cpu.cc` replace slow parts of Android's own drawing for the processor.
 - **Camera.** `mainline/initramfs/serve.c` drives the hardware and shares live view and photos through a folder. `camera/service.cc` is an Android camera service on top of it, so any app that uses Android's camera interface can work with it.
 - **Memory.** Linux gets 657 MB. The picture units keep the rest.
 
@@ -35,6 +36,7 @@ tools/build_android_files.sh
 .venv/bin/python tools/neon_patch_image.py vendor/android/img/system.img build/android/img/system.img
 .venv/bin/python tools/neon_patch_image.py vendor/android/img/vendor.img build/android/img/vendor.img /vendor
 tools/android_card.sh build
+.venv/bin/python tools/android_gpu_files.py LIBRARIES build/android/card/gpu.erofs   # LIBRARIES: Mesa's, see mainline/mesa/README.md
 tools/android_card.sh try NAME 760          # in an emulated machine, without a camera
 ```
 
@@ -44,6 +46,7 @@ On the camera, with a memory card (exFAT) in it:
 tools/build_android_kernel.sh camera && tools/build_reload.sh k-camera
 .venv/bin/python tools/live_takeover.py 43200 now stay   # the switch happens during live view
 .venv/bin/python tools/android_camera.py kernel          # the kernel with what Android needs
+.venv/bin/python tools/android_camera.py gpu             # the driver of the graphics chip
 .venv/bin/python tools/android_camera.py files           # onto the card, into a folder ANDROID
 .venv/bin/python tools/android_camera.py data            # once: an empty data disk. It replaces an older one
 .venv/bin/python tools/android_camera.py start
