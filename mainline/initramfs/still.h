@@ -314,11 +314,11 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
 	p += (HEIGHT - lines) / 2 * (WIDTH / 2);
+	finish_prepare(p, lines);
 	if (e) {
 		with = *e;
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
 	}
-	finish_prepare(p, lines);
 	j = (struct jpeg){ .out = out, .room = size };
 	jpeg_head(&j, half ? WIDTH / 2 : WIDTH, high, quality, e ? &with : 0, row / 16 * (each / 8));
 	total = j.size;

@@ -8,7 +8,7 @@
 #include <unistd.h>
 enum { WIDTH = 1600, HEIGHT = 800 };
 #include "../mainline/initramfs/small.h"
-#include "../mainline/android/camera/shared.h"
+#include "../mainline/android/camera/decide.h"
 
 static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsigned int bytes)
 {
@@ -126,8 +126,8 @@ static void finish_all(struct finish how, int band, int cores)
 	for (int core = cores - 1; core >= 0; core--)
 		for (int y = core * HEIGHT / cores; y < (core + 1) * HEIGHT / cores; y += band)
 			finish_lines(done + y * (WIDTH / 2), noisy, y, band, HEIGHT);
-	if (how.grain)
-		munmap(finish_colours, 2 * DOWN * sizeof(*finish_colours));
+	if (how.grain || how.lift)
+		munmap(finish_colours, 3 * DOWN * sizeof(*finish_colours));
 }
 
 /* The noise in a part of the picture: how far a byte of each word is from its average in this place, on average. off: how far the average is from what it was without noise. */
@@ -191,10 +191,66 @@ static void noises(void)
 	CHECK(!finish_grain(NOISE_NORMAL, 800) && finish_grain(NOISE_NORMAL, 1000) == 1 && finish_grain(NOISE_NORMAL, 25600) == 3 && finish_grain(NOISE_LOW, 25600) == 2 && !finish_grain(NOISE_LOW, 1600) && !finish_grain(NOISE_OFF, 25600), "wrong strength\n");
 }
 
+static double mean(const unsigned int *a, int x0, int x1, int y0, int y1)
+{
+	double sum = 0;
+
+	for (int y = y0; y < y1; y++)
+		for (int x = x0 / 2; x < x1 / 2; x++)
+			sum += bytes13(a[y * (WIDTH / 2) + x]) >> 16;
+	return sum / (y1 - y0) / (x1 / 2 - x0 / 2);
+}
+
+/* A picture for the D-Range Optimizer: dark on the left and bright on the right, both with squares that differ a little */
+static void two_halves(int dark, int bright)
+{
+	for (int y = 0; y < HEIGHT; y++)
+		for (int x = 0; x < WIDTH / 2; x++)
+			noisy[y * (WIDTH / 2) + x] = 0x00800080 | ((x < WIDTH / 4 ? dark : bright) + ((x / 20 + y / 40) & 1) * 4) * 0x01000100;
+}
+
+static void ranges(void)
+{
+	double before = 0;
+
+	for (int level = 0; level <= 5; level++) {
+		struct finish how = finish_for(NOISE_OFF, level, 0);
+		double dark, bright, contrast, edge;
+
+		CHECK(!how.grain && !how.light && how.lift >= 0, "level %d: %d %d %d\n", level, how.grain, how.light, how.lift);
+		two_halves(20, 200);
+		finish_all(how, 8, 4);
+		dark = mean(done, 160, 480, 80, 720);
+		bright = mean(done, 1120, 1440, 80, 720);
+		contrast = (mean(done, 202, 238, 162, 198) - mean(done, 242, 278, 162, 198));
+		edge = mean(done, 720, 798, 80, 720);
+		printf("level %d: dark 22 became %.1f, its squares of 4 differ by %.1f, close to the border %.1f; bright 202 became %.1f\n", level, dark, fabs(contrast), edge, bright);
+		CHECK(level ? dark > before + 3 : fabs(dark - 22) < .1, "level %d makes it no brighter\n", level);
+		CHECK(fabs(bright - 202) < 1, "level %d changes the bright part\n", level);
+		CHECK(fabs(contrast) > (level ? 5 : 3.9), "level %d: flat\n", level);
+		CHECK(fabs(edge - dark) < 3 + dark * .05, "level %d: a rim\n", level);
+		before = dark;
+		finish_set(how);
+		if (how.lift)
+			finish_lift();
+		for (int i = 16, last = 0, now; i <= 4080 && how.lift; i += 16, last = now) {	/* on an edge the surroundings are the point itself */
+			now = finish_pair(i * 0x10001, 0x08000800, 256 << 6) >> 24;
+			CHECK(now >= last, "level %d: %d is darker than %d\n", level, i / 16, i / 16 - 1);
+		}
+	}
+	two_halves(20, 200);
+	finish_all(finish_for(NOISE_OFF, RANGE_AUTO, 0), 8, 4);
+	CHECK(finish.lift == LIFT_AUTO_MOST && mean(done, 160, 480, 80, 720) > 40, "Auto lifts by %d\n", finish.lift);
+	two_halves(90, 100);
+	finish_all(finish_for(NOISE_OFF, RANGE_AUTO, 0), 8, 4);
+	CHECK(!finish.lift && !memcmp(done, noisy, sizeof(done)), "Auto lifts an even picture by %d\n", finish.lift);
+}
+
 int main(void)
 {
 	tones();
 	noises();
+	ranges();
 	printf("%s: %d errors\n", bad ? "BAD" : "good", bad);
 	return !!bad;
 }
