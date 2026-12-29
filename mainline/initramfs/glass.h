@@ -1,0 +1,235 @@
+#pragma once
+/*
+ * The lens for Android: a process of its own, on a core of its own, that talks with the lens all the time (lens.h), sets the aperture and finds the focus (autofocus.h). serve.c starts it.
+ * The lens wants an answer 50 times a second, also while a photo is taken: after an hour of silence it did not listen any more until its power was cut.
+ */
+#include "../android/camera/shared.h"
+#include "../android/camera/decide.h"
+#define LENS_SUPPLY(on) glass_supply(on)
+static int glass_supply(int on);
+#include "lens.h"
+#include "autofocus.h"
+
+#define SUPPLY		"/sys/bus/platform/devices/f2405600.front/lens_supply"	/* drivers/front-cxd90014.c */
+#define SYNC_AT		0xf3c30038	/* ticks() at the sensor's last sync, picture.h */
+#define PICTURE_DELAY	90000		/* us from the first light of a live view picture until its sharpness is known */
+#define CLOSEST		4000		/* thousandths of a dioptre: 0.25 m. What the lens says about it is not traced */
+#define ARRIVES		400000		/* us. A lens that is not where it should be by now does not get there */
+
+/* What serve.c's processes tell each other about the lens */
+struct glass {
+	volatile int open;		/* serve: the aperture that live view or the next photo wants, in stops (light.h) */
+	volatile int resting;		/* serve: nobody looks, or a photo is being taken. Then the focus stays */
+	volatile int aperture;		/* the real one. 0: not known */
+	volatile int widest;		/* the same for the lens at this focal length */
+	volatile int steady;		/* the value of "open" that the lens has reached. 0: it moves */
+	volatile int searching;		/* the focus moves, so the exposure should stay */
+	volatile unsigned int picture, picture_at, sharp;	/* the copying process: number, when it was ready, and sharpness of the last picture */
+};
+
+static int glass_supply(int on)
+{
+	static int said = 1;
+	char text[8] = { 0 };
+	int fd = open(SUPPLY, O_RDWR), n;
+
+	if (fd < 0)
+		return -1;
+	if (on != said && write(fd, on ? "1" : "0", 1) == 1)
+		said = on;
+	lseek(fd, 0, SEEK_SET);
+	n = read(fd, text, 7);
+	close(fd);
+	return n > 0 ? atoi(text) : -1;
+}
+
+/* How much neighbouring points differ, in the part of the picture that the photographer wants to be sharp: 640x360 UYVY. In relation to the brightness, so that this does not count. */
+static unsigned int sharpness(const unsigned int *picture, const volatile struct live_wish *w)
+{
+	unsigned int size = w->focus_size && w->focus_size < 1000 ? w->focus_size : 400, wide = divide(size * 320, 1000), high = divide(size * 360, 1000), sum = 0, light = 0, x0, y0, step = high > 180 ? 2 : 1;
+	unsigned int cx = divide((w->focus_size ? w->focus_x : 500) * 320, 1000), cy = divide((w->focus_size ? w->focus_y : 500) * 360, 1000);
+
+	wide = wide < 16 ? 16 : wide;
+	high = high < 24 ? 24 : high;
+	x0 = cx < wide / 2 ? 0 : cx > 320 - wide / 2 ? 320 - wide : cx - wide / 2;
+	y0 = cy < high / 2 ? 0 : cy > 360 - high / 2 ? 360 - high : cy - high / 2;
+	for (unsigned int y = y0; y < y0 + high; y += step) {
+		const unsigned int *p = picture + y * 320 + x0;
+		int before = p[0] >> 8 & 255;
+
+		for (unsigned int x = 1; x < wide; x++) {	/* every second point: the one between them is not much different in a picture that was made smaller */
+			int now = p[x] >> 8 & 255, d = now - before;
+
+			sum += d * d;
+			light += now;
+			before = now;
+		}
+	}
+	light = divide(light, (divide(high + step - 1, step)) * (wide - 1)) + 1;
+	sum = divide(sum, divide((divide(high + step - 1, step)) * (wide - 1), 256) + 1);	/* 256 times the mean square */
+	return divide(sum << 6, light * light >> 6 ? light * light >> 6 : 1);
+}
+
+/* The motor's position for a distance in thousandths of a dioptre. The way of the motor is in proportion to them. */
+static int glass_place(const struct lens *l, unsigned int distance, unsigned int closest)
+{
+	return l->focus_far + divide((l->focus_near - l->focus_far) * (distance < closest ? distance : closest), closest);
+}
+
+/* The focus. Three things happen to it: the photographer wants something else, the lens arrives, and there is a new picture. */
+struct finder {
+	struct focus_search search;	/* .state: SEARCH_RESTS if there is nothing to find */
+	int goal;			/* where the lens was sent */
+	unsigned int sent, there;	/* when, and since when it is there. 0: it is on its way */
+	unsigned int begun;		/* the search */
+	unsigned int sharp, other;	/* how sharp it was after the search, and how many pictures in a row are very different from that */
+	int locked;			/* by the photographer, until focus_stop */
+	unsigned int started, stopped, distance, picture;
+};
+
+static void finder_send(struct finder *f, struct lens *l, int to)
+{
+	f->goal = to;
+	f->sent = now_us();
+	f->there = 0;
+	lens_focus_to(l, to);
+}
+
+static void finder_search(struct finder *f, struct lens *l, volatile struct live_state *state)
+{
+	search_begin(&f->search, l->focus, l->focus_far, l->focus_near);
+	f->begun = now_us();
+	state->focus = FOCUS_SEARCHES;
+	finder_send(f, l, f->search.target);
+}
+
+static void finder_wish(struct finder *f, struct lens *l, volatile struct live_state *state, const struct live_wish *w, unsigned int closest)
+{
+	if (w->focus == FOCUS_BY_HAND) {
+		f->search.state = SEARCH_RESTS;
+		state->focus = FOCUS_RESTS;
+		if (w->distance != f->distance)
+			finder_send(f, l, glass_place(l, w->distance, closest));
+		f->distance = w->distance;
+	} else {
+		f->distance = ~0u;
+		if (w->focus_stop != f->stopped) {
+			f->search.state = SEARCH_RESTS;
+			f->locked = 0;
+			f->other = 0;
+			if (state->focus == FOCUS_SEARCHES)
+				state->focus = FOCUS_RESTS;
+		}
+		if (w->focus_start != f->started) {
+			f->locked = 1;
+			finder_search(f, l, state);
+		}
+	}
+	f->started = w->focus_start;
+	f->stopped = w->focus_stop;
+	__sync_synchronize();
+	state->focus_number = f->started;
+}
+
+static void finder_picture(struct finder *f, struct lens *l, volatile struct live_state *state, const struct live_wish *w, unsigned int at, unsigned int sharp)
+{
+	int is;
+
+	if (f->search.state == SEARCH_RESTS) {
+		if (w->focus != FOCUS_FOLLOW || f->locked)
+			return;
+		f->other = state->focus == FOCUS_RESTS || sharp * 3 < f->sharp * 2 || sharp * 2 > f->sharp * 3 ? f->other + 1 : 0;
+		if (f->other > 8)
+			finder_search(f, l, state);
+		return;
+	}
+	if (!f->there || (int)(at - f->there) < PICTURE_DELAY)
+		return;
+	is = search_picture(&f->search, sharp);
+	finder_send(f, l, f->search.target);
+	if (is == SEARCH_GOES_ON)
+		return;
+	f->sharp = sharp;
+	f->other = 0;
+	state->focus = is == SEARCH_FOUND ? FOCUS_SHARP : FOCUS_NOT_FOUND;
+	printf("focus %s at %d in %u ms, sharpness %u\n", is == SEARCH_FOUND ? "found" : "not found", f->search.target, (now_us() - f->begun) / 1000, sharp);
+}
+
+/* The process. It never ends. */
+static void glass_work(struct glass *g, volatile struct live_shared *s)
+{
+	static struct lens l;
+	static struct finder f;
+	static struct live_wish wish;
+	unsigned int seen = 0, moved = 0, since = now_us(), now;
+	int priority = 9, state = -1, asked = 0;
+
+	use_cores(4);
+	syscall(__NR_sched_setscheduler, 0, 1 /* SCHED_FIFO */, &priority);
+	f.distance = ~0u;
+	lens_begin(&l);
+	for (;; usleep(lens_free(&l, l.sync) < 400 ? lens_free(&l, l.sync) : 400)) {
+		unsigned int sync_at = rd(SYNC_AT);
+
+		lens_step(&l, (ticks() - sync_at) / 2 < 100000 ? sync_at | 1 : 0);
+		now = now_us();
+		if (l.state != state) {
+			if (l.state == LENS_RUNS || state == LENS_RUNS || l.state == LENS_GONE || l.state == LENS_NONE)
+				printf("lens: state %d after %u ms, id %04x, try %u, %u reports of a fault\n", l.state, (now - since) / 1000, l.id, l.tries, l.faults);
+			state = l.state;
+			since = now;
+		}
+		if (l.state != LENS_RUNS) {
+			s->able &= ~(ABLE_APERTURE | ABLE_FOCUS);
+			g->aperture = g->steady = g->searching = 0;
+			f.search.state = SEARCH_RESTS;
+			f.distance = ~0u;
+			s->state.focus = FOCUS_RESTS;
+			asked = 0;
+			if ((l.state == LENS_NONE || l.state == LENS_GONE) && now - since > (l.state == LENS_NONE ? 1000000 : 30000000)) {	/* is there one now? */
+				since = now;
+				if (!pin_get(LENS_IS_THERE))
+					lens_begin(&l);
+			}
+			continue;
+		}
+		if (!l.pictures || !l.focus_near)
+			continue;
+
+		g->widest = lens_stops(l.widest);
+		s->widest = aperture_name(g->widest);
+		s->narrowest = aperture_name(lens_stops(l.narrowest));
+		s->state.focal = l.focal_marked;
+		s->focal_least = l.id == LENS_KIT ? 160 : l.focal_marked;
+		s->focal_most = l.id == LENS_KIT ? 500 : l.focal_marked;
+		s->closest = CLOSEST;
+		s->state.distance = l.focus <= l.focus_far ? 0 : divide((l.focus - l.focus_far) * CLOSEST, l.focus_near - l.focus_far);
+		__sync_synchronize();
+		s->able |= (l.widest < l.narrowest ? ABLE_APERTURE : 0) | (lens_able(&l, 0x1d) ? ABLE_FOCUS : 0);
+
+		if (g->open && g->open != asked) {
+			asked = g->open;
+			lens_aperture(&l, asked);
+			moved = now;
+			g->steady = 0;
+		}
+		if (g->aperture != lens_stops(l.aperture)) {
+			g->aperture = lens_stops(l.aperture);
+			moved = now;
+		}
+		g->steady = now - moved > 80000 ? asked : 0;
+
+		if (wishes_read(s, &wish, &seen))
+			finder_wish(&f, &l, &s->state, &wish, CLOSEST);
+		if (!f.there && (((int)l.focus - f.goal < 3 && f.goal - (int)l.focus < 3) || now - f.sent > ARRIVES))
+			f.there = now | 1;
+		if (g->resting && f.there)
+			f.there = now | 1;
+		if (g->picture != f.picture) {
+			f.picture = g->picture;
+			if (!g->resting)
+				finder_picture(&f, &l, &s->state, &wish, g->picture_at, g->sharp);
+		}
+		g->searching = f.search.state != SEARCH_RESTS;
+	}
+}
