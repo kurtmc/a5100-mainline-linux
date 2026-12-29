@@ -113,7 +113,7 @@ public class PhotosActivity extends Activity {
         private volatile Uri wanted; // the one on the whole screen
         private int open = -1, chosen = -1, top, bottom, scroll, from, dragged;
         private float downX, downY;
-        private boolean moved, details, asking;
+        private boolean moved, details, asking, seen; // seen: the question is on the screen, and only then an answer counts
         private int larger = 1, middleX, middleY; // larger: 1, 2, 4 or 8 times. The middle of the part on the screen, in thousandths of the photo
         private Bitmap part;
         private String partOf = "", facts = "";
@@ -157,7 +157,7 @@ public class PhotosActivity extends Activity {
             dragged = 0;
             larger = 1;
             part = null;
-            asking = false;
+            asking = seen = false;
             facts = "";
             wanted = i < 0 ? null : all.get(i);
             setSystemUiVisibility(i < 0 ? SYSTEM_UI_FLAG_FULLSCREEN : SYSTEM_UI_FLAG_FULLSCREEN | SYSTEM_UI_FLAG_HIDE_NAVIGATION | SYSTEM_UI_FLAG_IMMERSIVE_STICKY | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
@@ -167,7 +167,7 @@ public class PhotosActivity extends Activity {
         /** Closes what is open over the photo. Returns whether there was something. */
         boolean back() {
             boolean something = asking || larger > 1;
-            asking = false;
+            asking = seen = false;
             larger = 1;
             part = null;
             invalidate();
@@ -175,7 +175,8 @@ public class PhotosActivity extends Activity {
         }
 
         private void delete() {
-            asking = false;
+            if (!seen) return;
+            asking = seen = false;
             Uri uri = all.get(open);
             try {
                 files.delete(uri, null, null);
@@ -358,6 +359,7 @@ public class PhotosActivity extends Activity {
                 if (part != null) picture(c, part, 0, 0, getWidth(), getHeight());
                 else if (b != null) c.drawBitmap(b, partIn(b.getWidth(), b.getHeight(), larger, middleX, middleY), new android.graphics.Rect(0, 0, getWidth(), getHeight()), null); // coarse, until the part is read from the file
                 c.drawText(larger + "x", getWidth() - 24, getHeight() - 10, text);
+                question(c);
                 return;
             }
             if (open >= 0) {
@@ -366,7 +368,7 @@ public class PhotosActivity extends Activity {
                 if (dragged > 0 && open > 0) one(c, open - 1, dragged - getWidth(), false);
                 if (details && facts.isEmpty()) askFacts(all.get(open));
                 if (details) line(c, facts, 0);
-                if (asking) line(c, "Delete this photo?    Centre: yes    ?: no", getHeight() / 2 - 24);
+                question(c);
                 return;
             }
             if (all.isEmpty()) c.drawText("no photos yet", getWidth() / 2f, getHeight() / 2f, text);
@@ -378,6 +380,11 @@ public class PhotosActivity extends Activity {
                 if (i == chosen) c.drawRect(x, y, x + w, y + h, text);
                 if (b != null) picture(c, b, x + GAP, y + GAP, w - 2 * GAP, h - 2 * GAP);
             }
+        }
+
+        private void question(Canvas c) {
+            seen = asking;
+            if (asking) line(c, "Delete this photo?    Centre: yes    ?: no", getHeight() / 2 - 24);
         }
 
         private void line(Canvas c, String s, int y) {
@@ -418,6 +425,7 @@ public class PhotosActivity extends Activity {
             int zoom = key == KeyEvent.KEYCODE_ZOOM_IN ? 1 : key == KeyEvent.KEYCODE_ZOOM_OUT ? -1 : 0;
             if (key == KeyEvent.KEYCODE_MENU) {
                 asking = open >= 0 && !asking;
+                seen = false;
                 invalidate();
                 return true;
             }
