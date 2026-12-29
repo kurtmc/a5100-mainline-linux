@@ -4,7 +4,7 @@ set -euo pipefail
 p=$(cd "$(dirname "$0")/.." && pwd); t=$p/vendor/hosttools/root; o=$p/build/gpu/test; ndk=${NDK:-$HOME/Android/Sdk/ndk/28.2.13676358}/toolchains/llvm/prebuilt/linux-x86_64/bin
 rm -rf "$o"; mkdir -p "$o/root/"{bin,dev,proc,sys}; "$p/tools/build_helpers.sh"
 "$ndk/clang" --target=armv7a-linux-androideabi33 -static -O2 -Wall "$p/tools/fake_gpu.c" -o "$o/root/bin/fake_gpu"
-cp "$p/vendor/alpine/bb/bin/busybox.static" "$o/root/bin/busybox"; cp "$p/build/gputest" "$o/root/bin/"; cp "$p"/build/k-virt/drivers/gpu/drm/{scheduler/gpu-sched,drm_dma_helper,sugilite/sugilite}.ko "$o/root/"
+cp "$p/vendor/alpine/bb/bin/busybox.static" "$o/root/bin/busybox"; cp "$p"/build/{gputest,gpurun} "$o/root/bin/"; mkdir "$o/root/job"; python3 "$p/tools/gpu.py" "$o/root/job"; cp "$p"/build/k-virt/drivers/gpu/drm/{scheduler/gpu-sched,drm_dma_helper,sugilite/sugilite}.ko "$o/root/"
 cat > "$o/root/init" <<'I'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin; export PATH=/bin
@@ -13,6 +13,7 @@ fake_gpu 0x7ff00000 0x08000000 132 &
 sleep 1; insmod /gpu-sched.ko; insmod /drm_dma_helper.ko; insmod /sugilite.ko && gputest hang
 cat /sys/bus/platform/devices/7ff00000.gpu/power/runtime_status; sleep 1; cat /sys/bus/platform/devices/7ff00000.gpu/power/runtime_status
 grep -i cma /proc/meminfo; (gputest fill & gputest fill & gputest fill; wait) | grep good; grep -i cmafree /proc/meminfo
+gpurun /job/in /out; echo "gpurun ended with $?"; [ "$(tail -c 8192 /out | md5sum | cut -c1-32)" = "$(cat /job/expect)" ] && echo "GOOD jobs from the laptop" || echo "BAD  jobs from the laptop"
 rmmod sugilite && echo "driver removed"; insmod /sugilite.ko && gputest fill | tail -1
 dmesg | grep -iE "sugilite|cma|bug|warn|oops" ; echo TEST END; poweroff -f
 I
