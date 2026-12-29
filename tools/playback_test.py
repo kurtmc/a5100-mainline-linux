@@ -312,7 +312,7 @@ def several(m):
 
 @changes
 def day(m):
-    """All of a day, but not the protected one, and nothing outside of the folder for cameras."""
+    """All of a day, but not the protected ones, and nothing outside of the folder for cameras."""
     m.host(f"cp {FOLDER}/red.jpg {OUTSIDE}; chown 1023:1023 {OUTSIDE}")
     m.user("content call --uri content://media --method scan_volume --arg external_primary")
     m.start()
@@ -330,15 +330,16 @@ def day(m):
     m.start()
     m.keys("menu", "centre", "up", "centre")
     m.see(CANCEL, "the question")
+    m.user("content update --uri content://media/external/images/media --bind is_favorite:i:1 --where \"_display_name='yellow.jpg'\"")  # protected by another program, and playback does not know
     m.keys("up", "centre")
-    m.left(["blue.jpg", "green.jpg", "pink.jpg", "red.jpg"])
+    m.left(["blue.jpg", "green.jpg", "pink.jpg", "red.jpg", "yellow.jpg"])
     if "outside.jpg" not in m.host(f"ls {OUTSIDE}"):
         raise Wrong("the photo outside of the folder is gone")
-    m.see(shows("pink"), "the one that is left of the day")
+    m.see(shows("pink"), "the last one that is left of the day")
     m.keys("menu", *["down"] * 4, "centre", "centre")
     m.see(said, "that it is no longer protected")
     m.keys("help", "up", "centre")
-    m.left(["blue.jpg", "green.jpg", "red.jpg"])
+    m.left(["blue.jpg", "green.jpg", "red.jpg", "yellow.jpg"])
 
 
 @changes
