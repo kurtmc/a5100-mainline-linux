@@ -35,7 +35,7 @@ Addresses are physical. "Measured" means seen on a camera, "traced" means read f
 ## Buttons
 
 Most buttons are resistor ladders on converter 1 (0xf2407000), channels 0, 1 and 3. The values are in the device tree.
-Menu, playback, flash button and battery level come from the power chip, `front-cxd90014.c`. The wheel is a counter of the main chip at 0xf2404000 +0x14, 4 counts for each click, upwards when it turns clockwise. All of this was pressed and turned by hand on 30 December 2026, 10 clicks each way without a lost one. The flash bit stayed on for 4 s, while the other buttons were on for about 0.4 s, so it may mean "the flash is up" instead of "its button is pressed".
+Menu, playback, the switch of the raised flash and the battery level come from the power chip, `front-cxd90014.c`. The wheel is a counter of the main chip at 0xf2404000 +0x14, 4 counts for each click, upwards when it turns clockwise. All of this was pressed and turned by hand on 30 December 2026, 10 clicks each way without a lost one. The flash button is mechanical: the flash pops up with the camera off, too. The bit says that the flash is up. It was on for 4 s until the flash was pushed down, the other buttons for about 0.4 s.
 
 ## Touch panel
 

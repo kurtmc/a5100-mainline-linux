@@ -1,4 +1,4 @@
-# The buttons that the power controller reads. Menu is the camera app's own menu, which has a way to the home screen. In all other apps the ? button goes back there.
+# The buttons that the power controller reads. Menu is the camera app's own menu, which has a way to the home screen. In all other apps the ? button goes back there. 148 is pressed as long as the flash is up.
 key 139   MENU
 key 207   MEDIA_PLAY_PAUSE
 key 116   POWER

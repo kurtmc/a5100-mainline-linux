@@ -4,7 +4,7 @@
  *
  * The controller reports four buttons and the battery over serial port 3. The wheel is a counter in the processor. What is sent, and why nothing else may be sent, is in front.h (the same file as mainline/initramfs/front.h).
  *
- * Buttons: playback, Menu, power lever, flash pop-up. The centre button is on an analog input, see the device tree. Sony's tables and a test by hand agree.
+ * Buttons: playback, Menu, power lever, and a switch that says that the flash is up: KEY_PROG1 stays pressed as long. The centre button is on an analog input, see the device tree. Sony's tables and a test by hand agree.
  *
  * Two files in sysfs are for the camera program (mainline/initramfs/serve.c):
  *   hold		1: send nothing, because a photo with the mechanical shutter needs the port (shutter.h). 0: go on. It goes on by itself after 40 s.
