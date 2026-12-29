@@ -68,7 +68,7 @@ SUGILITE by Digital Media Professionals (DMP), an OpenGL ES 2.0 chip. Its regist
 - 0x0034 says which part has finished: bit 26 fill, bit 30 copy, bit 31 draw. Writing 0 to 0x001c, 0x0c18 or 0x1000 takes the bit away.
 - Fill: start and end divided by 8 to 0x0010 and 0x0014, the value to 0x0018, and 0x0f100001 to 0x001c for 2 bytes a pixel, 0x0f100101 for 3, 0x0f100201 for 4. The upper byte says which bytes are written.
 - Copy: addresses divided by 4 to 0x0c00 and 0x0c04, two sizes (height << 16 | width) to 0x0c08 and 0x0c0c, the kind to 0x0c10, then 1 to 0x0c18. Kind: bit 0 upside down, bit 1 lines to tiles instead of tiles to lines, bit 3 plain copy with the length in 0x0c20, bits 8 to 10 and 12 to 14 the formats (0 RGBA8, 1 RGB8, 2 RGB565, 3 RGB5A1, 4 RGBA4). A tile has 8x8 pixels in Z order.
-- Draw: the address of a list to 0x1804, the number of its entries to 0x1800. An entry is a word with register << 16 | 0xf000 and a word with the value. Register n is also at 0x1000 + 4n. A list ends with 0x12345678 for register 0x010. Floating point numbers are ordinary 32-bit ones, unlike those of the PICA200, and there is a second program for the pixels.
+- Draw: the address of a list to 0x1804, the number of its entries to 0x1800. An entry is a word with register << 16 | 0xf000 and a word with the value. Register n is also at 0x1000 + 4n. A list ends with 0x12345678 for register 0x010. Floating point numbers are ordinary 32-bit ones, unlike those of the PICA200, and there is a second program for the pixels. `docs/graphics-chip.md` describes the lists and the instruction set.
 
 ## Power chip ("Darwin")
 

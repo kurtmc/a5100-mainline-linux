@@ -1,0 +1,94 @@
+# Programming SUGILITE
+
+SUGILITE is the OpenGL ES 2.0 chip by Digital Media Professionals (DMP) in Sony's CXD90014. DMP sells it as SMAPH-S. No public description of its draw lists or of its instruction set was found, so this is worked out. `docs/hardware.md` has the addresses, clocks, fills and copies.
+
+How each part is known:
+
+- **recorded**: the camera's OpenGL ES 1 library runs on a PC (`tools/gpu/trace.sh`), and one setting was changed at a time.
+- **simulated**: `tools/gpu/isa.py` runs the recorded programs, and the results agree with the formulas of the OpenGL ES 1.1 specification (`check_combine.py`: 24 pixel programs, `check_light.py`: 8 lighting cases).
+- **read**: from the code of the libraries, and it fits the recorded values.
+
+**Nothing in this file has been tried on the chip.**
+
+## Lists
+
+A list is made of entries of 8 bytes. The lowest 3 bits of the first word say what kind it is (recorded):
+
+| | |
+|---|---|
+| 0 | one register: number << 16, 0xf000 for all four bytes; the value follows |
+| 1 | go through another list first: its entries << 3; its address follows |
+| 6 | registers in a row, starting with the named one |
+| 7 | the first value for the named register, all others for the next one |
+
+For 6 and 7, bits 4 to 11 are the number of entries of two more values that follow. The draw itself is register 0x202, after everything else. The list ends with 0x116 (the address of a free place >> 4), 0x117 = 1, 0x044 = 0 and 0x010 = 0x12345678.
+
+## Registers
+
+| | |
+|---|---|
+| 0x041 | faces left out: 0 none, 1 front, 2 back |
+| 0x042, 0x043 | half of the view's width and height, floating point |
+| 0x047, 0x048 | the part that may be drawn, for a view at x with width w and scissors from a to b: 2(a - x) - w and 2(b - x) - w; the same for the height in the upper 16 bits |
+| 0x049 | the middle of the view: 2x + w, and 2y + h in the upper 16 bits |
+| 0x04a | depth offset factor |
+| 0x100 | 0x100 blending, 0 logic operation |
+| 0x101 | blending: equation for colour in bits 0-2 and alpha in 8-10 (0 add, 1 subtract, 2 reverse subtract), then four functions of 4 bits, numbered as in the PICA200 |
+| 0x102 | logic operation |
+| 0x103 | constant blending colour |
+| 0x104 | alpha test: bit 0 on, bits 4-6 function, bits 8-15 reference |
+| 0x105, 0x106 | stencil: bit 0 on, bits 4-6 function, 8-15 write mask, 16-23 reference, 24-31 mask; the three operations |
+| 0x107 | bit 0 depth test, 4-6 function, 8-11 colours written, 12 depth written |
+| 0x10a, 0x10f | 11 and 3 with a depth buffer of 24 bits and 8 bits of stencil |
+| 0x10b, 0x10c | 15 to read (for blending) and to write the colour buffer |
+| 0x10d, 0x10e | read and write the depth buffer: 1 stencil, 2 depth |
+| 0x110 | 0x50000 for RGBA8 |
+| 0x111, 0x112 | addresses of the depth and the colour buffer >> 4 |
+| 0x113 | their size, height << 16 \| width |
+| 0x115 | 1 |
+| 0x202 | number of vertices; bit 28: numbers of 16 bits. Starts the draw |
+| 0x203 | address of the vertex numbers, 0 without |
+| 0x204, 0x205 | for each vertex element, 4 bits: the register it goes to |
+| 0x206, 0x207 | for each element, 4 bits: 0 byte, 1 unsigned byte, 2 short, 3 floating point, 7 unsigned short; add 8 to scale integers to 1 |
+| 0x208 | for each element, 2 bits: components - 1 |
+| 0x209-0x20c | for each element, 8 bits: its place in the stream's vertex |
+| 0x20d | streams - 1. Bit 15 + streams when the last stream holds one value for all vertices |
+| 0x20e, 0x20f | for each stream, 4 bits: elements - 1 |
+| 0x210, 0x211 | for each stream, 4 bits: its first element |
+| 0x212-0x215 | for each stream, 8 bits: bytes from one vertex to the next - 1 |
+| 0x216... | for each stream: its address |
+| 0x400 | 0x1000000 |
+| 0x401 | 0x3020 single triangles, 0x20 strip or fan |
+| 0x403 | 0xa0304 |
+| 0x404 | 0x20 single triangles, 0x21 strip, 0x22 fan |
+| 0x405 | 0x10000 \| (outputs - 1) << 4 \| (inputs - 1) of the vertex program |
+| 0x406 | (kept registers of the pixel program - 1) << 24 \| (those of the vertex program - 1) |
+| 0x408-0x410 | how 256 registers are shared, see below |
+| 0x440, 0x441 | 0xf0004, 0 |
+| 0x442, 0x443 | first instruction of the vertex and of the pixel program |
+| 0x450-0x454 | number of a constant, then x, y, z, w for it and the next ones |
+| 0x458, 0x459 | number of an instruction, then the words, low one first |
+| 0x460, 0x461 | number in the operand table, then the values |
+| 0x580 | texture units in use, a bit for each |
+| 0x583 | the same bits, and again << 16 |
+
+For texture unit u, from 0x581 + 11u: +3 0x11 (only for unit 0), +5 and +6 the size, width << 16 | height, +7 (smaller pictures) << 16, +8 the address >> 3, +14 the format (0x19 RGBA8, 3 RGB565, 2 RGB5A1, 4 RGBA4, 5 brightness and alpha, 7 brightness, 8 alpha). 0x5dd + u: bit 0 on, bit 1 and 2 smooth when larger and smaller, bit 24 smooth between sizes, bits 8-11 and 12-15 outside the picture for t and s (0 last point, 2 repeat, 3 mirror). The smallest size of a texture has 8 points.
+
+Register space (read, fits the recorded values). With `in`, `out` and `v` for the vertex program and `p` kept registers for the pixel program, n = 256 / (in + out + v + 4p) groups run at a time. 0x408 = n << 16, 0x409 = n << 16 | n in, 0x40a = 0, 0x40b = 0, 0x40c = 0, 0x40d = n << 16 | n (in + out), 0x40e = 0, 0x40f = 0, 0x410 = 4n << 16 | n (in + out + v).
+
+Pictures are stored in tiles of 8x8 points in Z order. A point of RGBA8 is the word 0xAABBGGRR.
+
+## Instructions
+
+Vertex and pixel programs share one set of instructions, the program memory, 256 constants and an operand table of 128 entries. `tools/gpu/isa.py` describes the bits. It is not the instruction set of the PICA200.
+
+- `r` registers are for calculations. `v` registers hold the inputs at the start and the outputs at the end, and can be used in between.
+- Vertex program: v0 is the position. Its last write to an output has bit 31 of the high word set. The outputs become the pixel program's v registers of the same number.
+- Pixel program: v0 is the place on the screen and also the depth that gets written. The colour goes to v1.
+- `sum` adds the components of one operand. With `mul` it makes a dot product.
+- `tex` writes a v register, and the first instruction that reads it has bit 29 set. The unit's number is in bits 18-20 of the low word and 14-16 of the high word.
+- `cmp` sets four flags. `select` picks between two operands by them. `skipif` and `jumpif` test them.
+- `rcp`, `rsq`, `exp` and `log` (base 2) use the first component. Recorded programs leave three empty instructions before they use the result.
+- Operands can be negated, reordered, and replaced by 0, 1/2 or 1 for xyz or for w.
+
+Open: whether "less than" and "at least" are strict, comparison 0 and the ones never seen, all other operations, how many r registers there are, and which operands may be used together.

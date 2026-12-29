@@ -1,0 +1,48 @@
+# Indexed drawing and attribute types: what changes in the 0x200 registers?
+floats corners -0.9 -0.8 0.8 -0.7 0.1 0.9 0.5 0.5
+bytes  bcorners 1 1 0 0  5 1 0 0  3 6 0 0  2 2 0 0
+shorts scorners 1 1  5 1  3 6  2 2
+bytes  idx8 0 1 2 0
+shorts idx16 0 1 2 3
+bytes colours 0 0 64 255  255 0 64 255  0 255 64 255  9 9 9 9
+glEnableClientState 0x8074
+glVertexPointer 2 0x1406 0 @corners
+glDrawArrays 4 0 3
+mark arrays
+glDrawArrays 4 1 3
+mark arrays from 1
+glDrawElements 4 3 0x1401 @idx8
+mark elements bytes
+glDrawElements 4 3 0x1403 @idx16
+mark elements shorts
+glVertexPointer 2 0x1400 4 @bcorners
+glDrawArrays 4 0 3
+mark signed bytes
+glVertexPointer 2 0x1402 0 @scorners
+glDrawArrays 4 0 3
+mark shorts
+glVertexPointer 2 0x140c 0 @corners
+glDrawArrays 4 0 3
+mark fixed
+glVertexPointer 2 0x1406 0 @corners
+glEnableClientState 0x8076
+glColorPointer 4 0x1401 0 @colours
+glDrawArrays 4 0 3
+mark colour bytes
+glDrawArrays 1 0 2
+mark lines
+glDrawArrays 3 0 3
+mark line strip
+glDrawArrays 0 0 3
+mark points
+glDrawArrays 5 0 4
+mark strip
+glDrawArrays 6 0 4
+mark fan
+glViewport 5 3 41 17
+glDrawArrays 5 0 4
+mark view 5 3 41 17
+glEnable 0xc11
+glScissor 10 6 7 9
+glDrawArrays 5 0 4
+mark view 5 3 41 17 scissors 10 6 7 9

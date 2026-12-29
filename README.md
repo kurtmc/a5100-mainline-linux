@@ -74,6 +74,7 @@ python3 tools/camsh.py run 'reboot -f'         # back to Sony's software
 | `tools` | build, USB and tracing tools. Each file says what it does at the top |
 | `app` | an Android app for Sony's own software that uploads new photos to Google Photos. Tested in an emulator only, with no real Google account |
 | `docs/hardware.md` | what is known about the chip and the camera |
+| `docs/graphics-chip.md` | how to program the graphics chip: draw lists, registers, instruction set |
 | `docs/android.md` | Android on the camera: what works, how it fits together, how to build it |
 | `docs/how-it-was-found.md` | how each part was worked out, including the wrong turns |
 | `docs/boot-log.txt` | a full boot log from the camera |

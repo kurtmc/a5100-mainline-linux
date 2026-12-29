@@ -1,0 +1,73 @@
+# Texture units and sampler settings
+floats corners -1.0 -1.0  1.0 -1.0  -1.0 1.0  1.0 1.0
+floats tc 0.0 0.0  1.0 0.0  0.0 1.0  1.0 1.0
+picture points 64 32 4
+glEnableClientState 0x8074
+glVertexPointer 2 0x1406 0 @corners
+glEnable 0xde1
+glEnableClientState 0x8078
+glTexCoordPointer 2 0x1406 0 @tc
+glBindTexture 0xde1 1
+glTexParameteri 0xde1 0x2801 0x2600
+glTexParameteri 0xde1 0x2800 0x2600
+glTexImage2D 0xde1 0 0x1908 64 32 0 0x1908 0x1401 @points
+glDrawArrays 5 0 4
+mark one
+glTexParameteri 0xde1 0x2800 0x2601
+glDrawArrays 5 0 4
+mark mag linear
+glTexParameteri 0xde1 0x2801 0x2601
+glDrawArrays 5 0 4
+mark mag min linear
+glTexParameteri 0xde1 0x2800 0x2600
+glDrawArrays 5 0 4
+mark min linear
+glTexParameteri 0xde1 0x8191 1
+glTexImage2D 0xde1 0 0x1908 64 32 0 0x1908 0x1401 @points
+glTexParameteri 0xde1 0x2801 0x2700
+glDrawArrays 5 0 4
+mark nearest mip nearest
+glTexParameteri 0xde1 0x2801 0x2701
+glDrawArrays 5 0 4
+mark linear mip nearest
+glTexParameteri 0xde1 0x2801 0x2702
+glDrawArrays 5 0 4
+mark nearest mip linear
+glTexParameteri 0xde1 0x2801 0x2703
+glDrawArrays 5 0 4
+mark linear mip linear
+glTexParameteri 0xde1 0x2801 0x2600
+glTexParameteri 0xde1 0x2802 0x812f
+glDrawArrays 5 0 4
+mark clamp s
+glTexParameteri 0xde1 0x2802 0x8370
+glDrawArrays 5 0 4
+mark mirror s
+glTexParameteri 0xde1 0x2802 0x2901
+glTexParameteri 0xde1 0x2803 0x812f
+glDrawArrays 5 0 4
+mark repeat s, clamp t
+glActiveTexture 0x84c1
+glClientActiveTexture 0x84c1
+glEnable 0xde1
+glEnableClientState 0x8078
+glTexCoordPointer 2 0x1406 0 @tc
+glBindTexture 0xde1 1
+glDrawArrays 5 0 4
+mark unit 1
+glActiveTexture 0x84c2
+glClientActiveTexture 0x84c2
+glEnable 0xde1
+glEnableClientState 0x8078
+glTexCoordPointer 2 0x1406 0 @tc
+glBindTexture 0xde1 1
+glDrawArrays 5 0 4
+mark unit 2
+glActiveTexture 0x84c3
+glClientActiveTexture 0x84c3
+glEnable 0xde1
+glEnableClientState 0x8078
+glTexCoordPointer 2 0x1406 0 @tc
+glBindTexture 0xde1 1
+glDrawArrays 5 0 4
+mark unit 3
