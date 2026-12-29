@@ -65,15 +65,17 @@ static void copier(volatile int *copy)
 		ready = now_us();
 		to = (unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE);
 		copy_lines(to, cached && !picture_fresh(COLOUR, COLOUR_SIZE) ? cached : small_picture, COLOUR_SIZE);
-		if ((lighter = copy[1])) {
-			glass->sharp = sharpness(to, &shared->wish);
-			copy_lighter(to, lighter);
-		}
+		lighter = copy[1];
 		__sync_synchronize();
-		shared->newest = next;
-		*copy = 0;
 		if (!lighter)
-			glass->sharp = sharpness(to, &shared->wish);
+			shared->newest = next;
+		*copy = 0;
+		glass->sharp = sharpness(to, &shared->wish);
+		if (lighter) {
+			copy_lighter(to, lighter);
+			__sync_synchronize();
+			shared->newest = next;
+		}
 		glass->picture_at = ready;
 		__sync_synchronize();
 		glass->picture = next;
