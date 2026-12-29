@@ -87,7 +87,7 @@
 
 	/*
 	 * Readings measured on a camera. The ADC driver reports one count as one millivolt.
-	 * The centre button, playback, wheel and flash buttons are not on these inputs.
+	 * The centre button, playback, wheel and flash buttons are not on these inputs, see front@f2405600.
 	 */
 	keys-pad {
 		compatible = "adc-keys";
@@ -171,6 +171,12 @@
 			linux,code = <KEY_ZOOMOUT>;
 			press-threshold-microvolt = <481000>;
 		};
+	};
+
+	/* Playback, the centre button, the power lever, the control wheel and the battery */
+	front@f2405600 {
+		compatible = "sony,ilce-5100-front";
+		reg = <0xf2405600 0x200>, <0xf2404000 0x100>, <0xf2910500 0x100>, <0xf2912500 0x100>, <0xf2a30000 0x100>;
 	};
 
 	keys-gpio {
