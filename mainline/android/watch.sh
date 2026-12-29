@@ -3,13 +3,13 @@
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
 arg() { echo " $(cat /proc/cmdline) $WORDS " | sed -n "s/.* a\.$1=\([^ ]*\) .*/\1/p"; }
 end=$(arg watch); log=$(arg log); r=/run/android; last=
-pid=; while [ -z "$pid" ]; do sleep 1; pid=$(for p in /proc/[0-9]*; do [ "$(sed -n 's/^NSpid:[^0-9]*[0-9]*[^0-9]*//p' $p/status 2>/dev/null)" = 1 ] && [ "$(cat $p/comm)" = init ] && echo ${p#/proc/}; done | head -1); [ "$(cut -d. -f1 /proc/uptime)" -gt 60 ] && break; done
+pid=; i=0; while [ -z "$pid" ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); pid=$(for p in /proc/[0-9]*; do [ "$(sed -n 's/^NSpid:[^0-9]*[0-9]*[^0-9]*//p' $p/status 2>/dev/null)" = 1 ] && [ "$(cat $p/comm)" = init ] && echo ${p#/proc/}; done | head -1); done
 echo "WATCH Android's init is process $pid"
 in_android() { nsenter -t "$pid" -r -m -p -i -u /system/bin/sh -c "PATH=/system/bin:/vendor/bin $*" 2>/dev/null; }
 [ "$log" = 1 ] && (while :; do in_android "logcat -b all -v uptime -T 1" ; sleep 2; done > /dev/ttyAMA0) &
 while :; do
 	t=$(cut -d. -f1 /proc/uptime)
-	[ -d "/proc/$pid" ] || { echo "WATCH Android's init has ended"; end=0; }
+	[ -d "/proc/$pid" ] || { echo "WATCH Android's init has ended"; tail -20 /run/init.log; [ -n "$end" ] || exit; end=0; }  # without a.watch, as on the camera, the machine stays on
 	set -- $(awk '/^MemTotal/{t=$2}/^MemAvailable/{a=$2}/^SwapTotal/{s=$2}/^SwapFree/{f=$2} END{print int(t/1024), int(a/1024), int((s-f)/1024)}' /proc/meminfo)
 	[ -n "$last" ] && n=1 || n=$(in_android "getprop sys.boot_completed; getprop init.svc.zygote; getprop init.svc.surfaceflinger; getprop init.svc.bootanim" | tr '\n' ' ')
 	most=$(grep -s ^Threads /proc/[0-9]*/status | sed 's|/proc/\([0-9]*\)/status:Threads:.\(.*\)|\2 \1|' | sort -rn | head -1)

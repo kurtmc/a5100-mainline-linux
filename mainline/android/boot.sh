@@ -47,5 +47,5 @@ cat /etc/android.prop > /run/waydroid.prop; mount --bind /run/waydroid.prop $r/v
 [ -n "$(arg hold)" ] && { say "holding"; exec sleep 100000; }
 say "starting Android"
 container=lxc unshare --mount --uts --ipc --pid --fork sh -c "mount --make-rprivate /; mount -t proc proc $r/proc; cd $r; pivot_root . mnt_extra; umount -l /mnt_extra; exec /init" > /run/init.log 2>&1 &
-[ -x /watch.sh ] && exec /watch.sh
+[ -f /watch.sh ] && exec $bb sh /watch.sh
 exec sh

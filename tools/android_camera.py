@@ -9,14 +9,18 @@ android_camera.py files [CARD]   send the files of a folder of tools/android_car
 android_camera.py data [CARD]    the same for data.img, which replaces Android's data on the card
 android_camera.py start [words]  start the camera program and Android
 android_camera.py log            what Android's start says
+android_camera.py in COMMAND [SECONDS]  run a command inside Android
+android_camera.py screen FILE.png  what Android shows
 Nothing touches the camera's flash. On the card only files in A5100/ANDROID change."""
 import datetime, hashlib, os, re, subprocess, sys, time
 
 P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, P + "/tools")
 import camsh
+from android_shell import ENVIRONMENT, INIT
 
 UPPER, QUARTER, SEED = 0xA0000000, 0x08000000, 0x5EED
+PICTURE, PICTURE_SIZE = 0xA9800000, 0x02E00000  # as in tools/build_reload.sh
 LISTS, LIST_FILES = P + "/build/fullphoto", ("capture.ops", "develop.ops", "back.ops", "table.bin")
 ANDROID = "/mnt/A5100/ANDROID"
 
@@ -72,7 +76,13 @@ class Session:
         second = self.ramtest("check")
         wrong = self.ramtest("check", SEED + 1, 1 << 20)
         verdict(wrong.count("262144 words changed") == 4, "the test sees other contents:\n" + wrong[-300:])
-        verdict(second.count(" 0 words changed") == 4, "unchanged after live view and photos:\n" + second)
+        verdict(self.only_picture(second), "unchanged after live view and photos, except where the hardware puts a photo:\n" + "\n".join(l for l in second.splitlines() if "changed" in l))
+
+    @staticmethod
+    def only_picture(report):
+        """Is everything unchanged but the block that tools/build_reload.sh leaves out of Linux's memory?"""
+        changed = [(int(a, 16), int(b, 16)) for a, b in re.findall(r"words changed, from ([0-9a-f]+) to ([0-9a-f]+)", report)]
+        return report.count("words changed") == 4 and all(PICTURE <= a and b < PICTURE + PICTURE_SIZE for a, b in changed)
 
     def touch(self, seconds="0"):
         self.program("touch")
@@ -89,8 +99,12 @@ class Session:
         self.__init__()
         self.check()
 
-    def check(self):
+    def clock(self):
+        """Android refuses secure connections if the date is wrong."""
         self.run(f"date -u -s '{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M:%S}'")
+
+    def check(self):
+        self.clock()
         say(self.run("uname -r -v; free -m; grep 'System RAM' /proc/iomem; grep -E '^N|^H' /proc/bus/input/devices; ls -d /dev/dri/* /dev/mmcblk* /dev/ttyGS*; grep -E 'erofs|binder|exfat' /proc/filesystems"))
         say(self.run("dmesg | grep -iE 'error|fail|warn|bug|oops|i2c|touch|mmc|emulat|cannot' | tail -40"))
         verdict("android" in self.run("uname -r"), "kernel for Android")
@@ -104,7 +118,7 @@ class Session:
         say(out)
         verdict("/mnt " in self.run("cat /proc/mounts"), "card mounted")
 
-    def files(self, folder=P + "/build/android/card", names=("card.sh", "host.erofs", "vendor.erofs", "system.erofs")):
+    def files(self, folder=P + "/build/android/card", names=("card.sh", "watch.sh", "host.erofs", "vendor.erofs", "system.erofs")):
         self.card()
         self.program("take", "serve")
         for name in names:
@@ -124,6 +138,7 @@ class Session:
 
     def start(self, *words):
         self.card()
+        self.clock()
         self.program("serve")
         self.lists()
         self.run("(setsid /tmp/serve /tmp/lists > /tmp/serve.log 2>&1 < /dev/null &); sleep 1")
@@ -137,8 +152,19 @@ class Session:
     def log(self):
         say(self.run("tail -n 30 /tmp/android.log; tail -n 8 /tmp/serve.log; dmesg | tail -n 15; df -m /mnt | tail -1"))
 
+    def inside(self, command, seconds=30):
+        quoted = command.replace("'", "'\\''")
+        return self.run(f"nsenter -t {INIT} -r -m -p -i -u /system/bin/sh -c '{ENVIRONMENT} {quoted}'", seconds)
+
+    def screen(self, path):
+        say(self.inside("screencap -p /data/local/tmp/screen.png", 60))
+        with open(path, "wb") as f:
+            f.write(self.cam.pull(self.run(f"echo /proc/{INIT}/root/data/local/tmp/screen.png")))
+
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "check", "files", "data", "start", "log"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "check", "files", "data", "start", "log", "in", "screen"):
         sys.exit(__doc__)
+    if sys.argv[1] == "in":
+        sys.exit(print(Session().inside(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 30)))
     getattr(Session(), sys.argv[1])(*sys.argv[2:])

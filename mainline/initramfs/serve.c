@@ -62,6 +62,42 @@ static int deliver(const struct exif *e)
 	return !size || at < size || syscall(__NR_rename, FOLDER "/new", FOLDER "/photo.jpg");
 }
 
+/* Android has hundreds of threads. Go before all of them on this core, or most of the sensor's pictures are lost. Processes that start from here are ordinary ones. */
+static void follow_first(void)
+{
+	int priority = 10;
+
+	if (syscall(__NR_sched_setscheduler, 0, 1 /* SCHED_FIFO */ | 0x40000000 /* SCHED_RESET_ON_FORK */, &priority))
+		printf("no priority: %d\n", errno);
+}
+
+/* If something kept this process from its work in the middle of a picture, the engine that writes the picture can wait for ever, and a new start of live view does not change that.
+ * Call this all the time while live view runs. After half a second without a picture it changes to photo mode and back. */
+static void keep_alive(struct live *l, const struct photo_lists *lists, int begins)
+{
+	static unsigned int taken, since, tried;
+	struct exif unused;
+
+	if (begins || l->taken != taken) {
+		if (tried && !begins)
+			printf("pictures again after try %u\n", tried);
+		if (!begins)
+			tried = 0;
+		taken = l->taken;
+		since = now_us();
+		return;
+	}
+	if (now_us() - since < 500000)
+		return;
+	printf("no pictures: %u syncs, %u starts, late %u, jammed %u, slips %u, writing %u, armed %u; start %x setup %x capture %x output %x request %x half %x\n", l->c.count[SYNC], l->c.pictures, l->c.late, l->c.jammed, l->c.slips, l->c.writing, l->c.armed,
+	       rd(START), rd(SETUP_DONE), rd(CAPTURE), rd(OUTPUT), rd(FE_REQUEST), rd(HALF));
+	tried++;
+	live_stop(l);
+	printf("photo mode and back: %d\n", photo_take_automatic(l, lists, &unused));	/* sets everything. Setting up the engine again, or a new start of live view, did not help */
+	live_begin(l);
+	since = now_us();
+}
+
 int main(int argc, char **argv)
 {
 	unsigned int seen = 0, asked = 0, number = 0;
@@ -80,12 +116,15 @@ int main(int argc, char **argv)
 	if (!fork())
 		copier(l.copy);
 	use_cores(8);
+	follow_first();
 	for (;;) {
 		if (shared->wanted != seen) {
 			seen = shared->wanted;
 			asked = now_us();
-			if (!running)
+			if (!running) {
 				live_begin(&l);
+				keep_alive(&l, &lists, 1);
+			}
 			running = 1;
 		}
 		if (saving && waitpid(saving, &status, WNOHANG)) {
@@ -105,6 +144,7 @@ int main(int argc, char **argv)
 			printf("rests: %u pictures taken, %u corrected, %u not converted\n", l.taken, l.corrected, l.meter.failed);
 			continue;
 		}
+		keep_alive(&l, &lists, 0);
 		if (live_step(&l)) {
 			struct light now = light_split(l.meter.light, 14, STEADY, LIVE_MOST);
 
@@ -118,8 +158,9 @@ int main(int argc, char **argv)
 		status = photo_take_automatic(&l, &lists, &details);
 		if (status & 3)
 			shared->photo_error = number;
-		else if (!(saving = fork()))
+		else if (use_cores(15), !(saving = fork()))	/* on this core the new process would never get a turn */
 			exit(deliver(&details));
+		use_cores(8);
 		live_begin(&l);
 	}
 }
