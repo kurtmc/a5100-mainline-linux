@@ -338,6 +338,19 @@ static void hdrs(void)
 				printf(" dark %.1f became %.1f, its noise %.2f %.2f (more light alone: %.2f); middle %+.1f\n", before, after, noise0, noise1, noise0 * after / before, middle);
 				CHECK(after > before * 1.3 && noise1 < noise0 * after / before * .75, "HDR %d: dark %f to %f\n", range, before, after);
 				memcpy(first, done, sizeof(first));
+				if (range == 4) {	/* 16:9 leaves lines out, above and below */
+					const unsigned int *from = noisy + 40 * (WIDTH / 2);
+					double differ = 0;
+
+					munmap(finish_colours, 3 * DOWN * sizeof(*finish_colours));
+					finish_picture(from, HEIGHT - 80);
+					for (int y = 0; y < HEIGHT - 80; y += 8)
+						finish_band(memcpy(done, from + y * (WIDTH / 2), WIDTH * 16), from, y, 8, HEIGHT - 80);	/* the last lines stay in "done" */
+					for (int i = 0; i < WIDTH * 8; i++)
+						differ += abs(((unsigned char *)done)[i * 2 + 1] - ((unsigned char *)first)[(i + WIDTH * (HEIGHT - 48)) * 2 + 1]) / (WIDTH * 8.);
+					printf("  16:9 differs by %.2f\n", differ);
+					CHECK(differ < 2, "HDR with 16:9 differs by %f\n", differ);
+				}
 			}
 			munmap(finish_colours, 3 * DOWN * sizeof(*finish_colours));
 		}
