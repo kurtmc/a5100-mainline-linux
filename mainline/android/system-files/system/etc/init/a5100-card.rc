@@ -12,3 +12,7 @@ on post-fs-data
 # mainline/initramfs/usb.sh makes MTP for the USB cable, so nothing is left to do when Android wants it.
 on property:sys.usb.config=mtp
     setprop sys.usb.state mtp
+
+on property:sys.usb.config=mtp,adb
+    start adbd
+    setprop sys.usb.state mtp,adb

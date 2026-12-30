@@ -56,7 +56,7 @@ class Test:
         # Without these words from zygote's environment "content" ends without a word, and only root can read them there
         self.words = "export " + " ".join(re.findall(r"^(?:ANDROID|BOOT|DEX|SYSTEM|STAND)\w*=\S*$", self.m.android("env"), re.M)) + "; "
         self.m.android(f"pm grant {APP} android.permission.CAMERA; pm grant {APP} android.permission.READ_MEDIA_IMAGES")
-        self.m.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity; sleep 3")
+        self.m.first(powerSave=0)
 
     def off(self, properly=True):
         """Properly: as android_camera.py stop does it. Else: the battery falls out."""
@@ -114,49 +114,56 @@ class Test:
     def photos(self):
         self.card()
         self.start()
-        self.shoot(3)
-        there = self.collection()
-        self.check("the photo collection has them and the old ones", {"DCIM/Card/101MSDCF/DSC01235.JPG", "DCIM/Card/101MSDCF/DSC01237.JPG", "DCIM/Card/101MSDCF/DSC01234.JPG", "DCIM/Card/100MSDCF/DSC09998.JPG"} <= set(there), there)
-        self.m.shell(f"{self.words}content delete --uri {there.get('DCIM/Card/101MSDCF/DSC01237.JPG')}; am force-stop {APP}; am start -W -n {APP}/.CameraActivity; sleep 3")
+        self.shoot(2)
+        self.m.shell(f"{self.words}content delete --uri {self.saved()[1][-1]}", 60)
+        self.m.first(powerSave=0)
         self.shoot(1)
-        sums = {n: self.m.android(f"md5sum /data/media/0/DCIM/Card/101MSDCF/{n} | cut -c1-32").strip() for n in ("DSC01235.JPG", "DSC01236.JPG", "DSC01238.JPG")}
-        sums.update(self.move())
+        copied = self.copy()
+        there, stop = {}, time.time() + 240  # Android looks through the card when it has nothing else to do
+        want = {p.replace("DCIM/", "DCIM/Card/") for p in OLD if p.endswith("JPG")} | {f"DCIM/Card/101MSDCF/DSC0{n}.JPG" for n in (1235, 1237, 1240, 1241)} | {f"DCIM/Camera/DSC0{n}.JPG" for n in (1238, 1239)}
+        while time.time() < stop and not want <= set(there):
+            there = self.collection()
+        self.check("the photo collection has the old ones and the new ones", want <= set(there), sorted(want - set(there)))
+        sums = {n: self.m.android(f"md5sum /data/media/0/DCIM/Card/101MSDCF/{n} | cut -c1-32").split()[-1] for n in ("DSC01235.JPG", "DSC01237.JPG")}
         self.off()
         files = self.files()
-        for n, sum in sums.items():
+        for n, sum in {**sums, **copied}.items():
             data = files.get("DCIM/101MSDCF/" + n, b"")
             self.check(f"DCIM/101MSDCF/{n}: {len(data)} bytes, whole and the same as in Android", self.whole(data) and hashlib.md5(data).hexdigest() == sum, sum)
-        self.check("the number of the deleted photo did not come back", "DCIM/101MSDCF/DSC01237.JPG" not in files, "it is there")
+        self.check("the number of the deleted photo did not come back", "DCIM/101MSDCF/DSC01236.JPG" not in files)
         self.check("the card is clean", not exfat_image.Card(self.disk).flags & 2)
         self.old(files)
 
-    def move(self):
+    def copy(self):
         """Photos in Android's own memory come onto the card with "Photos to Card" of the menu. Without the card's folder new photos go there, that makes some. Returns what has to be on the card then."""
+        ls = lambda: set(re.findall(r"(?:inside-)?DSC\d{5}\.JPG", self.m.android("ls /data/media/0/DCIM/Card/101MSDCF; ls /data/media/0/DCIM/Camera | sed s/^/inside-/")))
         self.m.shell(f"am force-stop {APP}")
         self.m.android("umount /data/a5100/card && rmdir /data/a5100/card")
-        self.m.shell(f"am start -W -n {APP}/.CameraActivity; sleep 3")
+        self.m.first(powerSave=0)
         self.shoot(2)
         self.m.android("mkdir /data/a5100/card && mount -o bind /data/media/0/DCIM/Card /data/a5100/card")
-        inside = lambda there: sorted(p for p in there if p.startswith("DCIM/Camera/"))
-        before = set(self.collection())
-        self.check("without the card photos go into Android's own memory", inside(before) == ["DCIM/Camera/DSC01239.JPG", "DCIM/Camera/DSC01240.JPG"], before)
-        sums = self.m.android("cd /data/media/0/DCIM/Camera; md5sum *.JPG | cut -c1-32").split()
-        copies = {"DCIM/Card/101MSDCF/DSC01241.JPG", "DCIM/Card/101MSDCF/DSC01242.JPG"}
-        for word in ("Copy", "OK"):  # the second time there is nothing to copy
-            self.m.start([])
+        before = ls()
+        self.check("without the card photos go into Android's own memory", {"inside-DSC01238.JPG", "inside-DSC01239.JPG"} <= before, before)
+        sums = self.m.android("cd /data/media/0/DCIM/Camera; md5sum *.JPG").split()[-4::2]
+        for button in ("Copy", "OK"):  # the second time there is nothing to copy
+            self.m.first(powerSave=0)
             self.check("the menu has a way to it", not self.m.after(["MENU", "DPAD_LEFT"], {"open": "MENU Setup 2, Wi-Fi"}) and not self.m.after(["DPAD_DOWN"] * 3, {"open": "MENU Setup 2, Photos to Card"}), self.m.look().get("open"))
-            now = set(self.collection())
-            self.m.shell(KEY + "DPAD_CENTER; sleep 5")
-            self.check("nothing happens before the answer", set(self.collection()) == now)
-            self.screen(word)
+            self.m.shell(KEY + "DPAD_CENTER")
+            stop = time.time() + 40
+            while time.time() < stop and "ToCard" not in self.m.shell("dumpsys window displays | grep mCurrentFocus"):
+                time.sleep(1)
+            time.sleep(3)
+            now = ls()
+            self.check("nothing happens before the answer", now == before | ({"DSC01240.JPG", "DSC01241.JPG"} if button == "OK" else set()), now)
+            self.screen(button)
             self.m.shell(KEY + "DPAD_CENTER")  # the first button is marked
             stop = time.time() + 90
             while time.time() < stop and "2 of 2 photos were copied." not in self.said():
                 time.sleep(1)
-            time.sleep(5)
-            there = set(self.collection())
-            self.check(f"{word}: the card has them once, and Android still has its own", there == before | copies, there)
-        return dict(zip(("DSC01241.JPG", "DSC01242.JPG"), sums))
+            time.sleep(3)
+            now = ls()
+            self.check(f"{button}: the card has them once, and Android still has its own", now == before | {"DSC01240.JPG", "DSC01241.JPG"}, now)
+        return dict(zip(("DSC01240.JPG", "DSC01241.JPG"), sums))
 
     def screen(self, what):
         """The screen as build/NAME-WHAT.png, for a look at it."""
