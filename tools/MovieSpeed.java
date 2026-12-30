@@ -26,7 +26,46 @@ public class MovieSpeed {
                         System.out.println(name + ": " + e);
                     }
             }
+        if (a.length == 1)
+            try {
+                System.out.println("Android: sound as AAC, 48000 Hz in stereo: " + sound(most));
+            } catch (Exception e) {
+                System.out.println("Android: sound as AAC: " + e);
+            }
         System.exit(0);
+    }
+
+    static String sound(long most) throws Exception {
+        MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 48000, 2);
+        f.setInteger(MediaFormat.KEY_BIT_RATE, 128000);
+        f.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+        MediaCodec c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+        c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        c.start();
+        byte[][] blocks = new byte[8][4096];
+        int r = 1;
+        for (int k = 0; k < 8 * 2048; k++) { // two tones and some noise
+            r = r * 1103515245 + 12345;
+            int v = (int) (8000 * Math.sin((k / 2) * ((k & 1) == 0 ? .06 : .11))) + (r >> 21);
+            blocks[k / 2048][k % 2048 * 2] = (byte) v;
+            blocks[k / 2048][k % 2048 * 2 + 1] = (byte) (v >> 8);
+        }
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        long begin = SystemClock.uptimeMillis();
+        int in = 0, out = 0;
+        while (SystemClock.uptimeMillis() - begin < most) {
+            int i = c.dequeueInputBuffer(5000);
+            if (i >= 0) {
+                c.getInputBuffer(i).put(blocks[in % 8]);
+                c.queueInputBuffer(i, 0, 4096, in++ * 1024000L / 48, 0);
+            }
+            for (int o; (o = c.dequeueOutputBuffer(info, 0)) != MediaCodec.INFO_TRY_AGAIN_LATER; ) if (o >= 0) {
+                out++;
+                c.releaseOutputBuffer(o, false);
+            }
+        }
+        c.release();
+        return String.format("%.1f times as fast as needed", out * 1024 / 48.0 / (SystemClock.uptimeMillis() - begin));
     }
 
     static byte[] picture(int at) {

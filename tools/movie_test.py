@@ -96,7 +96,9 @@ def look(data, long):
         same = lines[np.abs(bright - bright[i]) < 2]
         if len(same) > 7:  # without the bar the picture is always the same
             other = np.abs(lines[i] - np.median(same, 0)).reshape(2, W).sum(0)
-            off[i] = np.convolve(other, np.ones(16), "valid").argmax() * 4 / W - times[i]
+            at = np.convolve(other, np.ones(16), "valid").argmax()
+            if at < W - 18:  # else a part of it is behind the edge
+                off[i] = at * 4 / W - times[i]
     off -= np.nanmedian(np.unwrap(off[~np.isnan(off)], period=4))
     return times, bright, np.abs(np.diff(lines[:, W:], axis=1)).max(1), (off + 2) % 4 - 2
 
