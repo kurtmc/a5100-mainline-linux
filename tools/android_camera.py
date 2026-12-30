@@ -22,7 +22,7 @@ import datetime, hashlib, os, re, subprocess, sys, time
 P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, P + "/tools")
 import camsh
-from android_shell import ENVIRONMENT, INIT
+from android_shell import EMPTY, ENVIRONMENT, INIT
 
 UPPER, QUARTER, SEED = 0xA0000000, 0x08000000, 0x5EED
 PICTURE, PICTURE_SIZE = 0xA9800000, 0x02E00000  # as in tools/build_reload.sh
@@ -208,7 +208,7 @@ class Session:
             self.inside("setprop ctl.stop zygote; sleep 3; sync", 40)
             self.run(f"kill -9 {init}; killall -q serve weston seatd udevd; sleep 2", 20)
         # what is left of the start scripts lives in the mount namespace that has the card's files
-        self.run("for p in /proc/[0-9]*; do [ \"$(readlink $p/ns/mnt)\" = \"$(readlink /proc/self/ns/mnt)\" ] || kill -9 ${p#/proc/}; done; sleep 1; cd /; sync; umount /mnt; sync", 60)
+        self.run(EMPTY + "; cd /; sync; umount /mnt; sync", 60)
         left = self.run("cat /sys/block/loop*/loop/backing_file 2>/dev/null; grep ' /mnt ' /proc/mounts")
         verdict(not left, "Android has stopped and the card is free" + ("" if not left else ": " + left))
 

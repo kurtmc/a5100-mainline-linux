@@ -11,6 +11,8 @@ import json, os, re, socket, subprocess, sys, time
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "android")
 INIT = "$(grep -slE '^NSpid:\\s[0-9]+\\s1$' /proc/[0-9]*/status | head -1 | cut -d/ -f3)"  # the first process of Android's own namespace
+# Ends every program of another mount namespace, until none is left: one that starts while the list is read would keep the card busy.
+EMPTY = """me=$(readlink /proc/self/ns/mnt); for i in 1 2 3 4 5 6 7 8; do n=; for p in /proc/[0-9]*; do [ "$(readlink $p/ns/mnt)" != "$me" ] && readlink $p/exe > /dev/null && { n=1; kill -9 ${p#/proc/}; }; done 2> /dev/null; [ "$n" ] || break; sleep 1; done"""  # the kernel's own threads have no exe
 
 # Java programs end without a word if these are not set
 ENVIRONMENT = r"""export PATH=/system/bin:/vendor/bin $(tr "\\0" "\\n" < /proc/$(pidof zygote | cut -d" " -f1)/environ | grep -E "^(ANDROID|BOOT|DEX|SYSTEM|STAND)[A-Z0-9_]*=");"""
