@@ -2,12 +2,11 @@
 """Translate every ARM program and library in an Android image (ext4) with neon_translate.py: neon_patch_image.py IN.img OUT.img [PREFIX PROFILE...]
 
 PROFILE is what the kernel shows in /sys/kernel/debug/neon/profile, PREFIX is where the image is mounted in the paths there ("" for the system image, "/vendor" for the vendor image).
-The other images in the folder of IN.img must be there too: a call may only go straight to a function when no other library has one of that name (android_calls.py).
 Works without root: debugfs reads the files from the image and puts the new ones in with the same owner, mode and labels. Compiled Java code (.odex, .oat) stays as it is."""
 import collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_calls, android_crypto, android_divide, android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_places, neon_translate
+import android_crypto, android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_places, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
@@ -23,37 +22,15 @@ def debugfs(image, commands, write=False):
 
 
 MADE_BY = ("tools/neon_translate.py", "tools/neon_direct.py", "mainline/neon/neon.h", "mainline/neon/uses.cc",
-           "tools/android_hooks.py", "tools/android_calls.py", "tools/android_crypto.py", "tools/android_divide.py", "mainline/android/divide.c", "tools/android_layer.py", "mainline/android/layer.c", "tools/android_jpeg.py", "mainline/android/jpeg.cc")
+           "tools/android_hooks.py", "tools/android_crypto.py", "tools/android_layer.py", "mainline/android/layer.c", "tools/android_jpeg.py", "mainline/android/jpeg.cc")
 TOOL = hashlib.sha256(b"".join(open(f"{neon_translate.PROJECT}/{f}", "rb").read() for f in MADE_BY)).digest()
 CACHE = f"{neon_translate.PROJECT}/build/neon/cache"
-WITHOUT = android_memory.WITHOUT  # words in the environment variable WITHOUT leave out: "malloc", "memcpy" (android_memory.py), "divide" (android_divide.py)
 
 
-def shared(source):
-    """The names of functions that more than one file has, in this image and the others in its folder."""
-    images = sorted(os.path.join(os.path.dirname(os.path.abspath(source)), n) for n in os.listdir(os.path.dirname(os.path.abspath(source))) if n.endswith(".img"))
-    key = hashlib.sha256(TOOL + repr([(os.path.basename(i), os.path.getsize(i), os.path.getmtime(i)) for i in images]).encode()).hexdigest()
-    kept = f"{CACHE}/{key}.names"
-    if not os.path.exists(kept):
-        with tempfile.TemporaryDirectory(prefix="names") as folder:
-            for n, i in enumerate(images):
-                os.mkdir(f"{folder}/{n}")
-                debugfs(i, [f"rdump / {folder}/{n}"])
-            names = android_calls.shared([folder])
-        with open(kept, "w") as f:
-            f.write("\n".join(sorted(names)))
-    return set(open(kept).read().split("\n"))
-
-
-OTHERS = set()  # what shared() says
-
-
-def improved(path, data, apart):
-    """The file with the changes that need no more room and that every file can get. They come before the translation, because that adds code. apart: shared() has not looked at this file."""
+def improved(path, data):
+    """The file with the changes that come before the translation"""
     new = android_layer.patched(data, lambda _: None) if path == "/system/bin/surfaceflinger" else android_jpeg.plain(data, lambda _: None) if path == android_jpeg.PATH else data
-    new = "divide" not in WITHOUT and android_divide.patched(new, lambda _: None) or new
-    new = android_crypto.patched(new, lambda _: None) or new
-    new = bytearray(new if apart else android_calls.patched(new, OTHERS, lambda _: None))
+    new = bytearray(android_crypto.patched(new, lambda _: None) or new)
     if new != data and b"FIPS integrity test\0" in data:
         elf = neon_translate.Elf(data)
         code = neon_translate.Code(elf)
@@ -68,11 +45,11 @@ CHECKED_BY = hashlib.sha256(TOOL + open(f"{neon_translate.PROJECT}/tools/neon_pl
 def checked(path, data, seeds, result):
     """Does each changed place of the new file give what the original gives (neon_places.py)? Returns the counts, or None if something is wrong, and what is to be said. Takes minutes for a large file, so the answer is kept
     under the checksum of the file and of the check."""
-    kept = f"{CACHE}/{hashlib.sha256(CHECKED_BY + repr((path, seeds, sorted(OTHERS))).encode() + hashlib.sha256(data).digest() + result).hexdigest()}.checked"
+    kept = f"{CACHE}/{hashlib.sha256(CHECKED_BY + repr((path, seeds)).encode() + hashlib.sha256(data).digest() + result).hexdigest()}.checked"
     if not os.path.exists(kept):
         said, counts = [], None
         try:
-            errors, counts = neon_places.check(data, improved(path, data, bool(android_calls.APART.search(path))), result, seeds, said.append, path)
+            errors, counts = neon_places.check(data, improved(path, data), result, seeds, said.append, path)
             if errors or counts[3]:
                 said, counts = [*said, f"{path}: {len(errors)} places are wrong, {counts[3]} did not run"], None
         except Exception as e:
@@ -101,8 +78,7 @@ def translated(job):
     path, source, target, seeds = job
     notes, data = [], open(source, "rb").read()
     neon_translate.THREADS = 3
-    apart = bool(android_calls.APART.search(path))
-    kept = f"{CACHE}/{hashlib.sha256(TOOL + repr((seeds, apart, sorted(OTHERS), *(["without divide"] if "divide" in WITHOUT else []))).encode() + data).hexdigest()}"
+    kept = f"{CACHE}/{hashlib.sha256(TOOL + repr(seeds).encode() + data).hexdigest()}"
     if os.path.exists(f"{kept}.note"):
         note = open(f"{kept}.note").read()
         if not os.path.exists(kept):
@@ -112,7 +88,7 @@ def translated(job):
     if len(data) > 24 << 20:
         return path, None, "FAILED too big for the reach of a branch"
     try:
-        better = improved(path, data, apart)
+        better = improved(path, data)
         result = neon_translate.translate(better, seeds, notes.append) or (better if better != data else None)
     except Exception as e:  # one file that cannot be translated must not stop the others: it stays as it was, and the kernel emulates its instructions
         return path, None, f"FAILED {type(e).__name__}: {str(e)[:200]}"
@@ -152,7 +128,6 @@ def unpacked(source, folder, prefix, profiles):
                 data = android_memory.patched(f.read())
             with open(folder + "/tree" + path, "wb") as f:
                 f.write(data)
-    others = shared(source)
     jobs = []
     for d, _, files in os.walk(f"{folder}/tree"):
         for name in files:
@@ -166,7 +141,7 @@ def unpacked(source, folder, prefix, profiles):
                 # Where the system image has a link to the directory of an APEX, the profile has another name for the same file.
                 jobs.append((path, p, f"{folder}/new/{len(jobs)}", sorted(seeds.get(path.removeprefix("/system") if path.startswith("/system/apex/") else path, ()))))
     jobs.sort(key=lambda j: -os.path.getsize(j[1]))
-    return jobs, others
+    return jobs
 
 
 def main():
@@ -175,9 +150,9 @@ def main():
     start = time.time()
     os.makedirs(CACHE, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="patch", dir=os.path.dirname(os.path.abspath(out))) as folder:
-        jobs, others = unpacked(source, folder, prefix, profiles)
+        jobs = unpacked(source, folder, prefix, profiles)
         done, failed, grown = [], [], 0
-        with ProcessPoolExecutor(int(os.environ.get("JOBS", 14)), initializer=globals().update, initargs=({"OTHERS": others},)) as pool:
+        with ProcessPoolExecutor(int(os.environ.get("JOBS", 14))) as pool:
             for r in as_completed([pool.submit(work, j) for j in jobs]):
                 path, target, note = r.result()
                 if target:

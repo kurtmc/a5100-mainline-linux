@@ -23,9 +23,9 @@ if sys.argv[1:2] == ["places"]:
     from concurrent.futures import ProcessPoolExecutor, as_completed
     os.makedirs(image.CACHE, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="places") as folder:
-        jobs, others = image.unpacked(sys.argv[2], folder, sys.argv[3] if len(sys.argv) > 3 else "", sys.argv[4:])
+        jobs = image.unpacked(sys.argv[2], folder, sys.argv[3] if len(sys.argv) > 3 else "", sys.argv[4:])
         total, wrong = [0] * 4, 0
-        with ProcessPoolExecutor(int(os.environ.get("JOBS", 14)), initializer=image.__dict__.update, initargs=({"OTHERS": others},)) as pool:
+        with ProcessPoolExecutor(int(os.environ.get("JOBS", 14))) as pool:
             for r in as_completed([pool.submit(places, j) for j in jobs if re.search(os.environ.get("ONLY", ""), j[0])]):
                 path, counts, said = r.result()
                 wrong, total = wrong + (counts is None), [a + b for a, b in zip(total, counts or [0] * 4)]
