@@ -164,10 +164,37 @@ static int find_places(const u32 *t, u32 at, u32 words)
 	if (!name) return 0;
 	for (u32 k = 3; k + 7 < words; k++) if (t[k] == at && t[k + 1] == at && t[k + 6] == at) {
 		u32 tgid = t[k - 1] ? k - 2 : k - 1;	/* a kernel with CONFIG_STACKPROTECTOR has a random number in between */
-		where.comm = name - (char *)t; where.tgid = tgid * 4; where.pid = tgid * 4 - 4;
+		where.tgid = tgid * 4; where.pid = tgid * 4 - 4;
+		__atomic_store_n(&where.comm, name - (char *)t, __ATOMIC_RELEASE);	/* last: the other processors look whether it is there */
 		return 1;
 	}
 	return 0;
+}
+
+static u32 *read_task(u32 task, GByteArray *b, u32 *size)
+{
+	for (*size = 4096; *size >= 1024; *size -= 512) {
+		g_byte_array_set_size(b, 0);
+		if (qemu_plugin_read_memory_vaddr(task, b, *size)) return (u32 *)b->data;
+	}
+	return NULL;
+}
+
+/* Every task descends from swapper/0, which may not run for a long time on a busy machine. A task has its parent's address twice in a row: goes up from all such pairs. */
+static void find_ancestor(u32 task)
+{
+	GByteArray *mine = g_byte_array_new(), *b = g_byte_array_new();
+	u32 size, other, *t = read_task(task, mine, &size), *up;
+
+	if (t && !find_places(t, task, size / 4)) for (u32 k = 3; k + 7 < size / 4 && !where.comm; k++) {
+		u32 at = t[k], before = task;
+		if (t[k + 1] != at) continue;
+		for (int depth = 0; depth < 40 && at >= 0xc0000000 && !(at & 31) && at != before; depth++) {
+			if (!(up = read_task(at, b, &other)) || other < (k + 7) * 4 || find_places(up, at, other / 4)) break;
+			before = at; at = up[k];
+		}
+	}
+	g_byte_array_free(mine, TRUE); g_byte_array_free(b, TRUE);
 }
 
 static u32 thread_of(u32 task)
@@ -178,10 +205,7 @@ static u32 thread_of(u32 task)
 
 	if (!b) b = g_byte_array_new();
 	if (!where.comm) {
-		for (u32 size = 4096; size >= 1024 && !where.comm; size -= 512) {
-			g_byte_array_set_size(b, 0);
-			if (qemu_plugin_read_memory_vaddr(task, b, size)) { find_places((u32 *)b->data, task, size / 4); break; }
-		}
+		find_ancestor(task);
 		if (!where.comm) return 0;
 	}
 	g_byte_array_set_size(b, 0);

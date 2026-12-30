@@ -433,6 +433,9 @@ def run(m, name, w, times, label="", rows=25, only=None):
             r["notes"].append(f"the machine was paused for {m.stood:.0f} s meanwhile, with its clock")
         r |= analyse(m, CONTROL + ".result", tables)
         r["error"] = wrong
+        lost = r["thread"].get("idle\t(not known)", [0])[0] / max(r["total"][0], 1e-9)
+        if lost > 0.1:
+            r["faults"].append(f"the plugin did not know whose work {100 * lost:.0f}% of this was")
         runs.append(r)
         idle = r["process"].get("idle", [0] * 10)
         print(f"{name} {i + 1}: {r['work']:.4g} {r['unit']}, " + (f"{r['time']} ms by the machine's clock, " if r["time"] else "") + f"{r['total'][0] - idle[0]:.0f} ms of processor, {r['total'][2] - idle[2]:.0f} M instructions, {r['total'][4]:.0f} k lines from memory | {', '.join(r['notes'])} ({took:.0f} s)"
