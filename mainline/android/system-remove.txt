@@ -157,3 +157,11 @@
 /system/etc/init/vendor.waydroid.task@1.0-service.rc
 # init.rc has its result.
 /system/apex/com.android.sdkext/etc/derive_sdk.rc
+# Telephone calls and mobile data. The camera has neither and says so (handheld_core_hardware.xml), but the phone's process started right before the home screen and stayed for good. And the partner app for watches:
+/system/priv-app/BlockedNumberProvider
+/system/priv-app/TeleService
+/system/priv-app/Telecom
+/system/priv-app/TelephonyProvider
+/system/app/CompanionDeviceManager
+# A second copy of NetworkStack for the makers of Android. It was read and refused at each start, because the first one is there already.
+/system/priv-app/NetworkStackNext
