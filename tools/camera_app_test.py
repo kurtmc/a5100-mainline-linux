@@ -607,10 +607,11 @@ class Machine:
 
     def focused(self, case):
         keys, want = FOCUS[case]
-        look = lambda: re.findall(r"focus at (\d+) (\d+)\n(?:photo \d+ light.*\n)?photo \d+ focus: mode (\d+), size (\d+) (\d+), on (\d+), early (\d+), by (-?\d+), live view holds (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
-        before, stop = len(look()), time.time() + 60
+        look = lambda: re.findall(r"focus at (\d+) (\d+)\n(?:photo \d+ (?!focus).*\n)*photo \d+ focus: mode (\d+), size (\d+) (\d+), on (\d+), early (\d+), by (-?\d+), live view holds (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
+        before = len(look())
         self.start(keys)
         self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA", 60)
+        stop = time.time() + 20
         while time.time() < stop and len(look()) <= before:
             time.sleep(0.3)
         got = [dict(zip("x y mode size high on early by hold".split(), map(int, m))) for m in look()[before:]]
