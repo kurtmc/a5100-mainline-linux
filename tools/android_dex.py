@@ -9,7 +9,7 @@ mainline/android/profile/PACKAGE.prof says what is used, android_profile.py reco
 compiled a start read 26 % more from the card, because the additional code threw other files out of the memory.
 The result goes to build/android/compiled, and build_android_files.sh puts it into the image and calls this script. What did not change comes from build/android/dex, so only the first run takes long (about 10 minutes).
 NAME: only these, for a try (boot, services.jar, Settings.apk ...). All others must fit to the boot image, or Android ignores them. -n: say what is to be done."""
-import concurrent.futures, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile
+import concurrent.futures, glob, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_oat
 
@@ -73,8 +73,8 @@ def compiler():
     return digest(data, open(android_oat.__file__, "rb").read(), file_sum(ART + "/bin/dex2oat32"), file_sum(ART + "/lib/libart.so"))
 
 
-def inside(program, words, work, log):
-    """Run a program of the image. work is /x there."""
+def inside(program, words, work, log, more=()):
+    """Run a program of the image. work is /x there. more: further words for bwrap."""
     os.makedirs(work + "/linkerconfig", exist_ok=True)
     os.makedirs(work + "/data", exist_ok=True)
     places = [ART + "/lib", "/system/lib", "/apex/com.android.runtime/lib/bionic", "/apex/com.android.i18n/lib", "/apex/com.android.conscrypt/lib", "/apex/com.android.os.statsd/lib"]
@@ -87,7 +87,7 @@ def inside(program, words, work, log):
         f.write("jni com_android_i18n libicu_jni.so\n")
     box = ["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent", "--ro-bind", TREE + "/system", "/system", "--ro-bind", TREE + "/system/apex", "/apex", "--ro-bind", f"{KEEP}/libart-compiler.so", ART + "/lib/libart-compiler.so",
            "--ro-bind", shutil.which("qemu-arm-static"), "/qemu", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", work, "/x", "--ro-bind", work + "/linkerconfig", "/linkerconfig", "--bind", work + "/data", "/data",
-           "--ro-bind", PROFILES, "/profile", "--ro-bind", OWN, "/own", "--ro-bind", OUT, "/compiled", "--unsetenv", "LD_LIBRARY_PATH"]
+           "--ro-bind", PROFILES, "/profile", "--ro-bind", OWN, "/own", "--ro-bind", OUT, "/compiled", "--unsetenv", "LD_LIBRARY_PATH", *more]
     if os.path.isdir(work + "/socket"):  # android_dex_test.py reads Android's log there
         box += ["--bind", work + "/socket", "/dev/socket"]
     for k, v in (("ROOT", "/system"), ("DATA", "/data"), ("ART_ROOT", ART), ("I18N_ROOT", "/apex/com.android.i18n"), ("TZDATA_ROOT", "/apex/com.android.tzdata")):
@@ -229,6 +229,23 @@ def put(source, target):
         os.link(source, target)
 
 
+def native_names():
+    """Zygote's libcompiler_rt.so with mainline/android/native_names.c in it, and beside it the true one under another name."""
+    lib, ndk = "/system/lib/libcompiler_rt.so", sorted(glob.glob(os.path.expanduser("~/Android/Sdk/ndk/28.*")))[-1] + "/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+    source, other = P + "/mainline/android/native_names.c", lib.replace("_rt", "_rx")
+
+    def make(work):
+        with open(TREE + lib, "rb") as f, open(work + "/libcompiler_rx.so", "wb") as g:
+            g.write(f.read().replace(b"libcompiler_rt.so\0", b"libcompiler_rx.so\0"))
+        subprocess.run([ndk, "--target=armv7a-linux-androideabi33", "-mcpu=cortex-a5", "-mfpu=vfpv4-d16", "-mfloat-abi=softfp", "-O2", "-Wall", "-Wno-unused-parameter", "-fPIC", "-fvisibility=hidden", "-shared", "-Wl,-s,--no-as-needed,-soname,libcompiler_rt.so",
+                        "-o", work + "/libcompiler_rt.so", source, work + "/libcompiler_rx.so", "-llog"], check=True)
+        os.chmod(work + "/libcompiler_rt.so", 0o644)
+
+    folder = keep(lambda _: map(os.path.basename, (lib, other)), digest(open(source, "rb").read(), open(TREE + lib, "rb").read(), ndk), make)
+    for x in lib, other:
+        put(folder + "/" + os.path.basename(x), OUT + x)
+
+
 def main():
     dry, only = "-n" in sys.argv, [a for a in sys.argv[1:] if a != "-n"]
     if os.path.islink(OUT):
@@ -241,6 +258,7 @@ def main():
             print(*w)
         return
     os.makedirs(OUT, exist_ok=True)
+    native_names()
     paths, image = boot(tool)
     for n in os.listdir(image):
         put(f"{image}/{n}", f"{OUT}/system/framework/arm/{n}")
