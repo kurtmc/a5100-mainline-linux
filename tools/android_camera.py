@@ -7,6 +7,7 @@ android_camera.py kernel         replace the kernel with the one for Android, 76
 android_camera.py gpu            load the driver of the graphics chip. Android draws with it if gpu.erofs is on the card (tools/android_gpu_files.py)
 android_camera.py check          what the new kernel found
 android_camera.py front            load the driver of the control wheel, the centre and playback buttons, the lens supply and the battery
+android_camera.py lens             start the camera program and the lens. files and start do it first, too, if it does not run
 android_camera.py files [CARD [NAME ..]]   send the files of a folder of tools/android_card.sh (or only those named) to the memory card, into A5100/ANDROID. Files that are there already stay
 android_camera.py install FILE.apk   install an app in the running Android, or a newer version of one
 android_camera.py data [CARD]    the same for data.img, which replaces Android's data on the card
@@ -143,8 +144,9 @@ class Session:
 
     def files(self, folder=P + "/build/android/card", *names):
         names = names or ("card.sh", "boot.sh", "watch.sh", "android.prop", "host.erofs", "vendor.erofs", "system.erofs", "gpu.erofs", "wifi.erofs")
+        self.lens()
         self.card()
-        self.program("take", "serve")
+        self.program("take")
         for name in names:
             path = f"{folder}/{name}"
             if name in ("boot.sh", "android.prop", "gpu.erofs", "wifi.erofs") and not os.path.exists(path):
@@ -162,22 +164,32 @@ class Session:
     def data(self, folder=P + "/build/android/card"):
         self.files(folder, "data.img")
 
+    def lens(self):
+        """Starts the camera program, and with it the lens, before anything uses the memory card. A lens that Sony's software or another program left behind only wakes up after its supply has been cut. Three times the whole
+        camera froze right after such a cut, each time while the card was read or seconds after it was written. Without the card it never did in more than 12 tries. Why is not known."""
+        if self.run("pidof serve"):
+            return
+        if "front_cxd90014" not in self.run("cat /proc/modules"):
+            self.front()
+        self.program("serve")
+        self.lists()
+        still = self.run("old=; n=0; for i in $(seq 60); do new=$(cat /sys/class/block/mmcblk*/stat 2>/dev/null | cut -c1-80); [ \"$new\" = \"$old\" ] && n=$((n + 1)) || n=0; old=$new; [ $n = 10 ] && echo still && break; sleep 1; done", 75)
+        verdict("still" in still, "nothing has used the memory card for ten seconds")
+        self.run("(setsid /tmp/serve /tmp/lists > /tmp/serve.log 2>&1 < /dev/null &); sleep 1")
+        say(self.run("cat /tmp/serve.log; ls -la /dev/a5100"))
+        verdict(self.run("pidof serve"), "the camera program runs")
+        state = self.run("for i in $(seq 30); do grep -qE 'lens: state (0|12|13) ' /tmp/serve.log && break; sleep 0.5; done; sleep 0.5; grep 'lens: state' /tmp/serve.log", 25)
+        say(state)
+        verdict(state, "the lens has been asked")
+
     def start(self, *words):
         loaded = self.run("cat /proc/modules")
         for module, load in (("sugilite", self.gpu), ("front_cxd90014", self.front)):
             if module not in loaded:
                 load()
+        self.lens()
         self.card()
         self.clock()
-        self.program("serve")
-        self.lists()
-        self.run("(setsid /tmp/serve /tmp/lists > /tmp/serve.log 2>&1 < /dev/null &); sleep 1")
-        say(self.run("cat /tmp/serve.log; ls -la /dev/a5100"))
-        verdict(self.run("pidof serve"), "the camera program runs")
-        # The lens starts now, before anything reads the card a lot: a cold start of the lens during that froze the whole camera twice in about 12 tries, and once the camera restarted by itself while Android started. Why is not known.
-        state = self.run("for i in $(seq 30); do grep -qE 'lens: state (0|12|13) ' /tmp/serve.log && break; sleep 0.5; done; sleep 0.5; grep 'lens: state' /tmp/serve.log", 25)
-        say(state)
-        verdict(state, "the lens has been asked")
         self.run(f"(setsid sh {ANDROID}/card.sh {ANDROID} a.zram=400 {' '.join(words)} > /tmp/android.log 2>&1 < /dev/null &)")
         for _ in range(8):
             time.sleep(5)
@@ -215,7 +227,7 @@ class Session:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "gpu", "front", "check", "files", "data", "start", "stop", "log", "in", "install", "screen"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "gpu", "front", "lens", "check", "files", "data", "start", "stop", "log", "in", "install", "screen"):
         sys.exit(__doc__)
     if sys.argv[1] == "in":
         sys.exit(print(Session().inside(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 30)))
