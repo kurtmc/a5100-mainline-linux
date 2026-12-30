@@ -115,3 +115,45 @@
 /system/etc/bpf/gpu_mem.o
 /system/etc/bpf/gpu_work.o
 /system/etc/bpf/time_in_state.o
+# What Android's init starts, or tries to, and a camera has no use for. storaged stays: Android would ask for it each second.
+# Numbers and traces for the makers of Android:
+/system/apex/com.android.os.statsd/etc/init.rc
+/system/etc/init/atrace.rc
+/system/etc/init/atrace_userdebug.rc
+/system/etc/init/bootstat-debug.rc
+/system/etc/init/bootstat.rc
+/system/etc/init/gpuservice.rc
+/system/etc/init/heapprofd.rc
+/system/etc/init/incidentd.rc
+/system/etc/init/mediametrics.rc
+/system/etc/init/perfetto.rc
+/system/etc/init/profcollectd.rc
+/system/etc/init/rss_hwm_reset.rc
+/system/etc/init/simpleperf.rc
+/system/etc/init/traced_perf.rc
+/system/etc/init/wifi.rc
+# Updates and repairs, and what belongs to a phone's own partitions, kernel or USB driver:
+/system/etc/init/blank_screen.rc
+/system/etc/init/clean_scratch_files.rc
+/system/etc/init/dmesgd.rc
+/system/etc/init/flags_health_check.rc
+/system/etc/init/gsid.rc
+/system/etc/init/init-debug.rc
+/system/etc/init/llkd.rc
+/system/etc/init/lpdumpd.rc
+/system/etc/init/odsign.rc
+/system/etc/init/recovery-persist.rc
+/system/etc/init/recovery-refresh.rc
+/system/etc/init/snapuserd.rc
+/system/etc/init/uncrypt.rc
+/system/etc/init/usbd.rc
+/system/system_ext/etc/init/adb_root.rc
+/system/system_ext/etc/init/init.lineage-updater.rc
+# Starts of a picture that is switched off (debug.sf.nobootanimation), identity cards, old kinds of VPN, and Waydroid's list of windows for a desktop:
+/system/etc/init/bootanim.rc
+/system/etc/init/credstore.rc
+/system/etc/init/mtpd.rc
+/system/etc/init/racoon.rc
+/system/etc/init/vendor.waydroid.task@1.0-service.rc
+# init.rc has its result.
+/system/apex/com.android.sdkext/etc/derive_sdk.rc

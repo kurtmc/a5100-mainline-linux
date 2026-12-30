@@ -34,3 +34,4 @@ ro.surface_flinger.supports_background_blur=0
 ro.sf.blurs_are_expensive=1
 log.tag.CompositionEngine=S
 wifi.interface=wlan0
+media.metrics.enabled=0
