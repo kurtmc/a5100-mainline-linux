@@ -3,6 +3,7 @@
 
 camera.py WORKLOAD.. [--runs=5]   for each: that many runs with their times and the processor time of all programs, then one more with simpleperf for the shares per process, library and function. About a minute each. --rows=N, --no-profile
 camera.py boot                    how long each part of the last start took, from card.sh on (read only: it starts nothing)
+camera.py memory                  is the memory slower while Settings scrolls? speed.c five times in peace, five times during slow swipes, five times in peace. 40 s, writes nothing
 camera.py show FILE [FILE]        a saved result again, or two side by side
 --label=WORD names the file, build/cost/camera-WORKLOAD-WORD.json. For a change that can be switched off: measure, switch, measure with another label, and once more the first one.
 --emulated=NAME                   in a machine of android_card.sh try, to test this program. Those times say nothing about the camera."""
@@ -76,12 +77,20 @@ class Camera(Meter):
     def press(self, steps, seconds=20):
         return self.root(f"/tmp/press {steps}", seconds)
 
+    def program(self, name):
+        self.session.program(name)
+        return f"/tmp/{name}"
+
 
 def emulated(name):
     import cost, android_shell
 
     class Emulated(Meter, cost.Machine):
         init = android_shell.INIT
+
+        def program(self, name):
+            self.push(f"{ROOT}/build/{name}", f"/run/{name}")
+            return f"/run/{name}"
     return Emulated(name)
 
 
@@ -164,6 +173,30 @@ def boot(m):
         last = at
 
 
+def memory(m):
+    """The prices of cost.c for lines from the second cache and from memory come from speed.c on a camera with nothing else to do. Do they hold while all four processors, the graphics chip and the screen want the memory?"""
+    s = workloads.SETTINGS
+    speed = m.program("speed")
+    five = f"for i in 1 2 3 4 5; do {speed}; done"
+    m.user(f"input keyevent KEYCODE_WAKEUP; am start -W -n {s}/.Settings > /dev/null; sleep 4; dumpsys gfxinfo {s} reset > /dev/null", 60)
+    swipes = "for i in 1 2 3 4 5 6 7 8; do cmd input swipe 320 270 320 90 900; cmd input swipe 320 90 320 270 900; done"
+    before = m.root(five, 60)
+    during = m.root(f"""nsenter -t {m.init} -r -m -p -i -u /system/bin/sh -c '{swipes}' > /dev/null 2>&1 < /dev/null & p=$!; sleep 2; {five}; kill -0 $p && echo STILL SWIPING; wait $p""", 120)
+    drawn = re.findall(r"Total frames rendered: (\d+)", m.user(f"dumpsys gfxinfo {s}"))
+    m.root("sleep 3")
+    texts = {"in peace": before, "while it scrolls": during, "in peace again": m.root(five, 60)}
+    found = {k: [(n, int(v)) for n, v in re.findall(r"^(.*\D) (\d+)\s*$", t, re.M)] for k, t in texts.items()}
+    print(f"us, median (range) of 5. Settings drew {drawn[0] if drawn else 'NO'} pictures in the meantime")
+    print(f"{'':28}" + "".join(f"{k:>28}" for k in found))
+    for n in dict(found["in peace"]):
+        v = [sorted(x for name, x in f if name == n) for f in found.values()]
+        print(f"{n:28}" + "".join(f"{f'{statistics.median(x):.0f} ({x[0]} to {x[-1]})' if x else '-':>28}" for x in v))
+    if "STILL SWIPING" not in during or not drawn or int(drawn[0]) < 100:
+        print("FAULT: it did not scroll all the time, the middle column says nothing")
+        return False
+    return True
+
+
 def beside(a, b):
     """Two results"""
     for title, of in ("ms, as Android measured it", lambda r: r["time"] or 0), ("ms of processor for each", lambda r: r["busy"] / r["work"]), ("ms from begin to end", lambda r: r["wall"]), ("MB read", lambda r: r["read"]):
@@ -184,8 +217,8 @@ if __name__ == "__main__":
     if words[:1] == ["show"]:
         sets = [json.load(open(p if os.path.exists(p) else f"{SAVED}/{p}.json")) for p in words[1:]]
         sys.exit(beside(*sets) if len(sets) == 2 else table(sets[0], rows))
-    if not words or any(w not in (*workloads.ALL, "boot") for w in words):
+    if not words or any(w not in (*workloads.ALL, "boot", "memory") for w in words):
         sys.exit(__doc__ + "\nThe workloads: " + ", ".join(f"{k} ({type(w).__doc__.splitlines()[0]})" for k, w in workloads.ALL.items()))
     m = emulated(options["emulated"]) if "emulated" in options else Camera()
-    good = [boot(m) is None if w == "boot" else run(m, w, int(options.get("runs", 5)), rows, options.get("label", ""), "no-profile" not in options) for w in words]
+    good = [boot(m) is None if w == "boot" else memory(m) if w == "memory" else run(m, w, int(options.get("runs", 5)), rows, options.get("label", ""), "no-profile" not in options) for w in words]
     sys.exit(not all(good))
