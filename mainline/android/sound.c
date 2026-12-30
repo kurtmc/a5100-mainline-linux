@@ -58,6 +58,10 @@ static void wake(struct stream *s)
 	s->opened = (nanoseconds() - s->due) / 1000000;
 	s->due = nanoseconds();
 	memset(s->low, 0, sizeof s->low);
+	if (e || !s->play) return;
+	/* The camera's speaker opens 25 ms after its ring has begun to run. A short beep would not be heard at all. */
+	memset(s->data, 0, sizeof s->data);
+	for (int i = 0; i < 3; i++) pcm_move(&s->card, 1, s->data, BLOCK / 2);
 }
 
 /* One channel is the middle of two, and two are the same one twice. */
@@ -158,16 +162,16 @@ static long waiting(struct pcm *p)
 static uint64_t position(const void *a, int since_awake, long long *now)
 {
 	struct stream *s = of(a);
-	uint64_t at, from;
+	uint64_t at;
 	long n;
 
 	pthread_mutex_lock(&s->lock);
 	n = waiting(&s->card);
 	*now = nanoseconds();
-	at = s->play ? s->all - n : s->all + n;
-	from = since_awake ? s->since : 0;
+	at = !s->play ? s->all + n : s->all > s->since + n ? s->all - n : s->since;	/* not less than before: the silence in wake() waits, too */
+	if (since_awake) at -= s->since;
 	pthread_mutex_unlock(&s->lock);
-	return at > from ? at - from : 0;
+	return at;
 }
 
 static int out_heard(const struct audio_stream_out *s, uint64_t *frames, struct timespec *t)

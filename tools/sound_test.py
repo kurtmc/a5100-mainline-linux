@@ -90,7 +90,7 @@ class Machine(app.Machine):
         name, us = self.look()["sound"].split()
         return name, int(us) / 1000
 
-    def press(self, *keys, pause=0.6):
+    def send(self, *keys, pause=0.6):
         for k in keys:
             self.shell(f"input keyevent KEYCODE_{k}")
             time.sleep(pause)
@@ -113,7 +113,7 @@ class Machine(app.Machine):
     def focus(self):
         self.first()
         faults, before = [], len(self.printed())
-        sound, since = self.hear(5, lambda: self.press("CAMERA"))
+        sound, since = self.hear(5, lambda: self.send("CAMERA"))
         got = parts(sound)
         if self.differs(got, FOCUS):
             faults.append(f"heard {self.short(got)}")
@@ -127,7 +127,7 @@ class Machine(app.Machine):
         if got := parts(sound):
             faults.append(f"nothing is sharp there: {self.short(got)}")
         self.first(focus=1)
-        sound, _ = self.hear(4, lambda: self.press("CAMERA"))
+        sound, _ = self.hear(4, lambda: self.send("CAMERA"))
         if got := parts(sound):
             faults.append(f"AF-C: {self.short(got)}")
         return self.say("focus", faults)
@@ -135,7 +135,7 @@ class Machine(app.Machine):
     def timer(self):
         faults, before = [], len(self.printed())
         self.first(drive=2, timer=10, focus=2)
-        sound, _ = self.hear(13, lambda: self.press("CAMERA"))
+        sound, _ = self.hear(13, lambda: self.send("CAMERA"))
         got = parts(sound)
         if self.differs(got, SECOND * 8 + LAST * 10):
             faults.append(f"10 s: {self.short(got)}")
@@ -145,7 +145,7 @@ class Machine(app.Machine):
         if len(self.printed()) != before + 1:
             faults.append("no photo")
         self.first(drive=2, timer=2, focus=2)
-        sound, _ = self.hear(5, lambda: self.press("CAMERA", "CAMERA", pause=0.3))
+        sound, _ = self.hear(5, lambda: self.send("CAMERA", "CAMERA", pause=0.3))
         got = parts(sound)
         if not 1 <= len(got) <= 8 or self.differs([g for g in got[:-1]], LAST * (len(got) - 1)):  # the last one may be cut
             faults.append(f"ended by hand: {self.short(got)}")
@@ -155,21 +155,21 @@ class Machine(app.Machine):
         self.first()
         faults = []
         for name, want in ("MENU", MENU), ("DPAD_DOWN", DOWN), ("DPAD_CENTER", CANNOT), ("DPAD_UP", UP), ("DPAD_CENTER", SELECT), ("NAVIGATE_NEXT", DOWN), ("NAVIGATE_PREVIOUS", UP), ("MENU", BACK), ("BACK", BACK), ("BACK", SELECT), ("DPAD_LEFT", UP), ("BACK", BACK):
-            sound, since = self.hear(1.6, lambda: self.press(name))
+            sound, since = self.hear(1.6, lambda: self.send(name))
             got = parts(sound)
             if self.differs(got, want):
                 faults.append(f"{name}: {self.short(got)}, not {want}")
         return self.say("keys", faults)
 
     def quiet(self, what):
-        sound, _ = self.hear(9, lambda: self.press("MENU", "DPAD_DOWN", "DPAD_CENTER", "MENU", "BACK", "BACK", "CAMERA"))
+        sound, _ = self.hear(9, lambda: self.send("MENU", "DPAD_DOWN", "DPAD_CENTER", "MENU", "BACK", "BACK", "CAMERA"))
         return [f"{what}: {self.short(parts(sound)) or 'a noise'}"] if sound.any() else []
 
     def off(self):
         self.first(signals=0)
         faults = self.quiet("off")
         self.first()
-        self.press(*app.pick("P", volume=-4), pause=0.2)
+        self.send(*app.pick("P", volume=-4), pause=0.2)
         if (v := self.look()["volume"]) != "0":
             faults.append(f"volume {v}")
         faults += self.quiet("volume 0")
@@ -183,9 +183,9 @@ class Machine(app.Machine):
             self.shell(f"cmd media_session volume --stream 3 --set {v}; am start -W -n {app.APP}/.PhotosActivity > /dev/null; am start -W -n {app.APP}/.CameraActivity > /dev/null")
             if (now := self.after([], dict(volume=str(v)))):
                 faults.append(f"the menu says {now}")
-            sound, _ = self.hear(1.6, lambda: self.press("MENU"))
+            sound, _ = self.hear(1.6, lambda: self.send("MENU"))
             loud[v] = np.abs(sound).max()
-            self.press("MENU")
+            self.send("MENU")
         self.android("cmd media_session volume --stream 3 --set 4")
         for v in 4, 1:
             db = 20 * np.log10(max(1, loud[v]) / max(1, loud[7]))
@@ -197,7 +197,7 @@ class Machine(app.Machine):
 
     def one(self):
         self.first()
-        sound, _ = self.hear(4, lambda: self.press("CAMERA"), 1)
+        sound, _ = self.hear(4, lambda: self.send("CAMERA"), 1)
         got = parts(sound)
         return self.say("one", [self.short(got)] if self.differs(got, FOCUS) else [])
 
@@ -250,7 +250,7 @@ class Machine(app.Machine):
         if not row:
             return self.say("movie", ["Android does not know the file"])
         self.shell(f"am force-stop {app.APP}; am start -W -n {app.APP}/.PhotosActivity -d content://media/external/video/media/{row[1]} > /dev/null; sleep 2")
-        sound, _ = self.hear(9, lambda: (self.press("DPAD_CENTER", pause=4), self.press("DPAD_UP", pause=2)))
+        sound, _ = self.hear(9, lambda: (self.send("DPAD_CENTER", pause=4), self.send("DPAD_UP", pause=2)))
         got = [p for p in parts(sound) if p[1] > 500]
         at = np.abs(sound).max(axis=1).reshape(-1, RATE // 10).max(axis=1)
         if not got or abs(got[0][2] - 700) > 15:
