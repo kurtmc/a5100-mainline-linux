@@ -227,13 +227,17 @@ final class Settings {
         faces.on(CAMERA, 3, 5);
         brighter.on(CAMERA, 3, 6);
         iso.on(CAMERA, 3, 7);
+        isoLeast.on(CAMERA, 3, 8);
+        isoMost.on(CAMERA, 3, 9);
         metering.on(CAMERA, 4, 1);
         white.on(CAMERA, 4, 2);
         kelvin.on(CAMERA, 4, 3);
         lockHalf.on(CUSTOM, 2, 2);
         lock.on(CUSTOM, 2, 3);
-        amber.on(CAMERA, 4, 4);
-        green.on(CAMERA, 4, 5);
+        amber.on(CAMERA, 4, 3); // belong to the white balance
+        green.on(CAMERA, 4, 3);
+        range.on(CAMERA, 4, 4);
+        noise.on(CAMERA, 5, 3);
         assist.on(CUSTOM, 1, 2);
         grid.on(CUSTOM, 1, 4);
         peaking.on(CUSTOM, 2, 5);

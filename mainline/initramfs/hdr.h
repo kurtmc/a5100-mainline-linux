@@ -177,7 +177,7 @@ static void hdr_part_make(struct hdr_part *part, int darker)
 {
 	int steps = abs(part->steps), most = steps ? divide(256 * (darker ? 480 : 800), steps) : 0;	/* with more, bright would become darker than less bright */
 
-	tone_make(&part->tone, part->steps);
+	tone_make(&part->tone, part->steps, finish.gain);
 	most = most < 256 ? most : 256;
 	for (int k = 0; k < 256; k++) {
 		int much = darker ? (k - 160) * 3 : (128 - k) * 5 / 2;
@@ -201,7 +201,7 @@ static void hdr_prepare(const volatile unsigned int *p)
 		part->down = hdr_moved(down[0], down[1], HDR_LINES);
 		printf("HDR: %d steps, moved by %d %d\n", part->steps, part->across, part->down);
 	}
-	tone_make(&finish_lifted, finish.light + hdr.part[0].steps);	/* the small copy only gets its dark parts lifted */
+	tone_make(&finish_lifted, finish.light + hdr.part[0].steps, finish.gain);	/* the small copy only gets its dark parts lifted */
 	memcpy(finish_part, hdr.part[0].much, sizeof(finish_part));
 	small_finish = finish_small;
 }
