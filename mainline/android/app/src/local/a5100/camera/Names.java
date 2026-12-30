@@ -1,12 +1,14 @@
 package local.a5100.camera;
 
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.os.StatFs;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.File;
@@ -23,7 +25,7 @@ final class Names {
     static final String ON_CARD = Environment.DIRECTORY_DCIM + "/Card/", INSIDE = Environment.DIRECTORY_DCIM + "/Camera/";
     private static final File CARD = new File("/data/a5100/card");
     private static final String FOLDER = "MSDCF"; // as in Sony's software, behind the folder's number
-    private static final int EACH = 10000;
+    private static final int EACH = 10000, PATIENCE = 120000; // ms
 
     private static int last; // the folder's number times EACH, and the photo's
 
@@ -88,6 +90,19 @@ final class Names {
     /** The bytes that are left where the next photo goes. */
     static long free() {
         return new StatFs((isCard() ? CARD : Environment.getDataDirectory()).getPath()).getAvailableBytes();
+    }
+
+    /** A new entry in Android's photo collection. Android brings that up after the camera app, now and then only at the second try. A photo that is taken before waits for it. */
+    static Uri insert(ContentResolver files, Uri list, ContentValues v) {
+        long end = SystemClock.elapsedRealtime() + PATIENCE;
+        while (true) {
+            try {
+                return files.insert(list, v);
+            } catch (IllegalArgumentException e) { // "Volume external_primary not found"
+                if (SystemClock.elapsedRealtime() > end) throw e;
+                SystemClock.sleep(300);
+            }
+        }
     }
 
     /** Takes a finished file out of the memory onto the card, with the card's lists. */

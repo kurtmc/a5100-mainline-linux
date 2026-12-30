@@ -696,7 +696,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         v.put(MediaStore.Images.Media.IS_PENDING, 1);
         Uri uri = null;
         try (InputStream in = from) {
-            uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            uri = Names.insert(getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
             long size = 0;
             try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                 byte[] part = new byte[1 << 16];

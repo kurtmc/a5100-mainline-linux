@@ -109,7 +109,7 @@ public class ToCardActivity extends Activity {
         v.put(Media.MIME_TYPE, "image/jpeg");
         v.put(Media.RELATIVE_PATH, names.folder);
         v.put(Media.IS_PENDING, 1);
-        Uri to = files.insert(Media.EXTERNAL_CONTENT_URI, v);
+        Uri to = Names.insert(files, Media.EXTERNAL_CONTENT_URI, v);
         if (to == null) throw new IOException("no new file");
         boolean good = false;
         try {

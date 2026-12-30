@@ -201,7 +201,7 @@ final class Movie extends View {
                 v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
                 v.put(MediaStore.Video.Media.RELATIVE_PATH, names.folder);
                 v.put(MediaStore.Video.Media.IS_PENDING, 1);
-                uri = files.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+                uri = Names.insert(files, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
                 ArrayDeque<Part> early = new ArrayDeque<>(); // until it is clear whether there is sound
                 Part picture = null; // the first one, where the movie's time begins
                 boolean heard = false;

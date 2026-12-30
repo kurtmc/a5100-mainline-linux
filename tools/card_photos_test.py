@@ -2,7 +2,7 @@
 """Do photos of the camera app arrive on the memory card where computers and Sony's software look for them? In the emulated machine, with a card like one that was in the camera with Sony's software.
 
 card_photos_test.py NAME START [CASE ..]   NAME: the machine. START: a command that starts it with the card $DISK and returns when Android is up. The files for the card are those in build/android/card
-  photos   photos get the numbers after the highest one on the card, and a deleted number does not come back. The machine is killed while photos are written, and all is read from the card: what was finished before is whole
+  photos   a photo taken before Android's photo collection is there is not lost. Photos get the numbers after the highest one on the card, and a deleted number does not come back. The machine is killed while photos are written, and all is read from the card: what was finished before is whole
   after    on the same card, without a repair: Android starts, says that the card was not switched off properly, the numbers go on, and the photo collection has all photos. "Photos to Card" in the menu copies those
            there that are in Android's own memory. Then the machine is switched off as the camera
 Each case starts the machine, that takes 2 to 10 minutes."""
@@ -124,7 +124,15 @@ class Test:
     def photos(self):
         self.card()
         self.start()
-        self.shoot(2)
+        self.m.android("sm unmount 'emulated;0'; sleep 1")  # as if Android were not ready yet
+        self.m.shell(KEY + "CAMERA; sleep 10", 40)
+        early = len(self.saved()[0])
+        self.m.android("sm mount 'emulated;0'", 60)
+        stop = time.time() + 120
+        while not self.saved()[1] and time.time() < stop:
+            time.sleep(0.5)
+        self.check("a photo waits until Android's photo collection is there", early == 0 and len(self.saved()[1]) == 1, self.said()[-900:])
+        self.shoot(1)
         # The newest. "on the card" can come in another order
         self.m.shell(f"{self.words}content delete --uri {max(self.saved()[0], key=lambda u: int(u.split('/')[-1]))}", 60)
         self.app()
