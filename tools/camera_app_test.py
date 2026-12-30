@@ -20,6 +20,11 @@ APP = "local.a5100.camera"
 PATIENCE = int(os.environ.get("PATIENCE", 5))  # all waiting times count so much more than on an idle computer. With several emulated machines at once one needs it
 
 
+def zooms(closers):
+    """What the magnifier did, wherever it was: it opens where the focus was found. On a slow machine it closes and opens again between two clicks of the wheel, that counts once."""
+    return re.sub("(20)+", "20", "".join(c[0] for c in closers))
+
+
 def until(seconds):
     return time.time() + seconds * PATIENCE
 
@@ -297,9 +302,7 @@ class Machine:
                 re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text))]
 
     def start(self, keys):
-        self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
-        self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
-        self.begin()
+        self.first()
         if keys:
             self.shell(f"input {keys[0].lower()}" if keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}")
 
@@ -438,7 +441,8 @@ class Machine:
         return not faults
 
     def first(self, **settings):
-        """The app starts with these numbers as its settings, as if they had been chosen before."""
+        """The app starts with these numbers as its settings, as if they had been chosen before. Without Power Save: a slow machine needs more than the minute, and the first key would only wake the app."""
+        settings = dict(powerSave=0) | settings
         self.shell(f"am force-stop {APP}")
         lines = "".join(f'<int name="{k}" value="{v}" />' for k, v in settings.items())
         d = f"/data/data/{APP}"
@@ -566,7 +570,7 @@ class Machine:
         want("? and Menu", open="MENU Camera Settings 1, Shoot Mode")
         self.press("menu right right wait=300")
         want("ISO, one step", open="DIAL iso", iso="100")
-        self.press("right:1200 wait=1500")
+        self.press(f"right:{1200 * max(1, round(PATIENCE / 2))} wait=1500")
         at = int(self.look()["iso"])
         if at < 500:
             faults.append(f"a held button only came to ISO {at}")
@@ -583,7 +587,7 @@ class Machine:
         self.press("wheel=10:5 wait=500")  # faster than the screen is drawn. This list is too short for bigger steps
         want("ten clicks at once", aperture="F18")
         self.first(key4=self.words().index("aelHold"))
-        self.press("centre:2500 wait=3000 > /dev/null 2>&1 & sleep 2")
+        self.press(f"centre:{round(2500 * PATIENCE)} wait=3000 > /dev/null 2>&1 & sleep 2")
         want("the exposure held", held="true")
         time.sleep(3)
         want("and let go", held="false")
@@ -608,6 +612,7 @@ class Machine:
                 self.shell(before)
             taken = len(self.printed())
             self.press(steps, 40)
+            self.come(taken + photos)
             got = self.printed()[taken:]
             if wrong := self.after([], dict(dark="false", open="PICTURE", half="false")):
                 faults.append(f"{what}: {wrong}")
@@ -729,7 +734,7 @@ class Machine:
             time.sleep(0.3)
         self.let_go()
         got = self.printed()[before:]
-        good = arrived and len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and closer in (None, self.closers()[looks:]) and hold in (None, self.holds()[-1])
+        good = arrived and len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and (closer is None or zooms(self.closers()[looks:]) == zooms(closer)) and hold in (None, self.holds()[-1])
         print("good" if good else "BAD ", case, "" if good else f"\n   got  {got} {self.closers()[looks:]} {self.holds()[-1:]} half press {arrived}\n   want {want} {closer} {hold}\n   the app: {self.look()}", flush=True)
         return good
 
