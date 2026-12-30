@@ -19,8 +19,9 @@ OWN = B + "/system-files"
 PROFILES = P + "/mainline/android/profile"
 KEEP = B + "/dex"
 OUT = os.environ.get("OUT", B + "/compiled")
-FILTER = os.environ.get("FILTER")  # "verify" compiles nothing, for android_profile.py: only the interpreter counts what is used
+FILTER = os.environ.get("FILTER")  # "speed-profile" compiles only what a profile names, a quarter of the size. "verify" compiles nothing, for android_profile.py: only the interpreter counts what is used
 ART = "/apex/com.android.art"
+READY = "Settings.apk", "DocumentsUI.apk", "Gallery2.apk", "A5100Camera.apk", "services.jar"  # these get an .art: it makes a start shorter and takes a few MB of memory in the process, so not for what always runs behind them
 JOBS = int(os.environ.get("JOBS", 6))
 
 
@@ -195,7 +196,7 @@ def app(job, tool, paths, image_key):
     own = os.path.exists(OWN + place)  # our app changes with each version, and it is small
     profiles, profile_key = (["--profile-file=/x/all.prof"], None) if own else profile(user(place))
     words = ["--dex-file=" + ("/own" if own else "") + place, "--dex-location=" + place, "--oat-location=" + target + ".odex", "--class-loader-context=" + libs, *paths, "--boot-image=/compiled/system/framework/boot.art",
-             "--oat-file=/x/r.odex", "--output-vdex=/x/r.vdex", "--compiler-filter=" + (FILTER or "speed"), "--compilation-reason=prebuilt", *profiles] + (["--app-image-file=/x/r.art"] if profiles and not FILTER and (place.endswith(".apk") or place == "/system/framework/services.jar") else [])
+             "--oat-file=/x/r.odex", "--output-vdex=/x/r.vdex", "--compiler-filter=" + (FILTER or "speed"), "--compilation-reason=prebuilt", *profiles] + (["--app-image-file=/x/r.art"] if profiles and FILTER != "verify" and os.path.basename(place) in READY else [])
     needs = [file_sum(x) for x in (place, *re.findall(r"/[^:\[\]*#;]+", libs)) if os.path.exists(outside(x))]
 
     def make(t):

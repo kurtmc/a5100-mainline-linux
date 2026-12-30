@@ -4,9 +4,9 @@
 MACHINE is a running emulated machine (android_card.sh try). Its files should be made with FILTER=verify android_dex.py, so that nothing in it is compiled: Android counts the functions that its interpreter runs, and of compiled apps only the classes.
 For the libraries and the system server it also needs these lines in android.prop: dalvik.vm.extra-opts=-Xps-profile-boot-class-path -Xps-profile-aot-code and dalvik.vm.profilesystemserver=true. (dalvik.vm.profilebootclasspath=true would make zygote compile everything again at each start.) Do there first what should be fast: start the apps, open their pages.
 The result goes to mainline/android/profile, together with what is there already (-n: without it). MACHINE -: only what Android's makers found out: boot.prof for the libraries of all apps, services.prof for the system server, and one for each app."""
-import base64, hashlib, os, re, subprocess, sys, tempfile
+import base64, hashlib, os, re, struct, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_dex as dex
+import android_dex as dex, android_oat
 
 MACHINE = sys.argv[1]
 SERVER = "services"
@@ -48,6 +48,33 @@ def lines(work, profile, places):
     return set(re.findall(r"^[HSP]*L\S+$", profman(["--dump-classes-and-methods", "--profile-file=" + profile, *files(places)], work), re.M))
 
 
+def parents(dex):
+    """The classes of a dex file, as in Lcom/android/Name;, each with its superclass and its interfaces"""
+    word = lambda at: struct.unpack_from("<I", dex, at)[0]
+
+    def name(i):
+        at = word(word(60) + 4 * word(word(68) + 4 * i))
+        while dex[at] & 128:
+            at += 1
+        return dex[at + 1:dex.index(0, at)].decode()
+    for at in range(word(100), word(100) + 32 * word(96), 32):
+        more = word(at + 12)
+        yield name(word(at)), [name(i) for i in ([word(at + 8)] if word(at + 8) != 0xffffffff else []) + (list(struct.unpack_from(f"<{word(more)}H", dex, more + 4)) if more else [])]
+
+
+def start(ran, place):
+    """Android notes the classes and the functions of a start 5 s after an app began. The emulated machine is so slow that nothing has happened then. So all that ran counts as part of the start, with its
+    classes and what these are made from: a class can only be ready if they are, too."""
+    up = dict(x for d in android_oat.dex_files(dex.outside(place)) for x in parents(d))
+    todo, classes = [re.sub(r"^[HSP]*|->.*", "", l) for l in ran], set()
+    while todo:
+        n = todo.pop()
+        if n in up and n not in classes:
+            classes.add(n)
+            todo += up[n]
+    return classes | {"HSP" + l[l.index("L"):] for l in ran if "->" in l}
+
+
 def record():
     """The apps of the machine, and the profiles that it has now"""
     apps = dict(re.findall(r"package:(\S+\.apk)=(\S+)", inside("pm list packages -f").replace("\r", "")))
@@ -77,7 +104,7 @@ def main():
                 if package == "android":
                     used[SERVER] |= lines(work, "/x/p", server)
                 elif package in owner and owner[package] not in libraries and os.path.exists(dex.outside(owner[package])):
-                    used.setdefault(owner[package], set()).update(lines(work, "/x/p", [owner[package]]))
+                    used.setdefault(owner[package], set()).update(start(lines(work, "/x/p", [owner[package]]), owner[package]))
         for name, want in used.items():
             places = dict(boot=libraries).get(name, server if name == SERVER else [name])
             short = os.path.splitext(os.path.basename(name))[0]
