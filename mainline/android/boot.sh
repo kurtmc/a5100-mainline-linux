@@ -77,6 +77,7 @@ if [ -n "$gpu" ] && [ -f "$files" ]; then
 elif [ -n "$gpu" ]; then
 	chmod 600 /dev/dri/$gpu  # gralloc.c would take the chip's memory
 fi
+[ -n "$(arg zone)" ] && echo "persist.sys.timezone=$(arg zone)" >> /run/waydroid.prop  # until somebody chooses another one in Android
 [ -n "$(arg sound)" ] && echo "ro.a5100.sound=$(arg sound)" >> /run/waydroid.prop  # a.sound=N: so many blocks of 20 ms are ready for the speaker, see sound.c
 
 # Android waits for its lock screen at the start and whenever the camera comes on, even if nothing is locked. Without a PIN (no such file, or 4 bytes of ones at its start) it gets the settings that know no lock screen

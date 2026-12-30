@@ -201,6 +201,9 @@ class Session:
         self.lens()
         self.card()
         self.clock()
+        zone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]  # that of this computer. Android begins with UTC
+        if re.fullmatch(r"[A-Za-z0-9_+/-]+", zone):
+            words += (f"a.zone={zone}",)
         self.run(f"(setsid sh {ANDROID}/card.sh {ANDROID} a.zram=400 {' '.join(words)} > /tmp/android.log 2>&1 < /dev/null &)")
         for _ in range(8):
             time.sleep(5)
