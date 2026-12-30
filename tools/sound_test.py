@@ -90,6 +90,14 @@ class Machine(app.Machine):
             sound = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(int).reshape(-1, channels)
         return sound, int(found[1]) / 1000
 
+    def photo(self, steps):
+        """Presses, and waits until the photo is there."""
+        before = len(self.printed())
+        self.press(steps)
+        stop = app.until(40)
+        while time.time() < stop and len(self.printed()) == before:
+            time.sleep(0.3)
+
     def asked(self):
         """The last sound that the app asked for, and when on the kernel's clock, in ms."""
         name, _, us = self.look().get("sound", "").partition(" ")
@@ -113,7 +121,7 @@ class Machine(app.Machine):
     def focus(self):
         self.first()
         faults, before = [], len(self.printed())
-        sound, since = self.hear(lambda: self.press(FOCUSES))
+        sound, since = self.hear(lambda: self.photo(FOCUSES))
         got = parts(sound)
         if self.differs(got, FOCUS):
             faults.append(f"heard {self.short(got)}")
@@ -127,7 +135,7 @@ class Machine(app.Machine):
         if got := parts(sound):
             faults.append(f"nothing is sharp there: {self.short(got)}")
         self.first(focus=1)
-        sound, _ = self.hear(lambda: self.press(FOCUSES))
+        sound, _ = self.hear(lambda: self.photo(FOCUSES))
         if got := parts(sound):
             faults.append(f"AF-C: {self.short(got)}")
         return self.say("focus", faults)
@@ -135,7 +143,7 @@ class Machine(app.Machine):
     def timer(self):
         faults, before = [], len(self.printed())
         self.first(drive=2, timer=10, focus=2)
-        sound, _ = self.hear(lambda: self.press("shoot"), 12)
+        sound, _ = self.hear(lambda: self.photo("shoot"))
         got = parts(sound)
         if self.differs(got, SECOND * 8 + LAST * 10):
             faults.append(f"10 s: {self.short(got)}")
@@ -168,7 +176,7 @@ class Machine(app.Machine):
         return self.say("keys", faults)
 
     def quiet(self, what):
-        sound, _ = self.hear(lambda: self.press("menu wait=600 down wait=600 centre wait=600 menu wait=600 shoot"))
+        sound, _ = self.hear(lambda: self.photo("menu wait=600 down wait=600 centre wait=600 menu wait=600 " + FOCUSES))
         return [f"{what}: {self.short(parts(sound)) or 'a noise'}"] if sound.any() else []
 
     def off(self):
@@ -179,7 +187,7 @@ class Machine(app.Machine):
         if (v := self.look()["volume"]) != "0":
             faults.append(f"volume {v}")
         faults += self.quiet("volume 0")
-        self.android("cmd media_session volume --stream 3 --set 4")
+        self.shell("cmd media_session volume --stream 3 --set 4")
         return self.say("off", faults)
 
     def volume(self):
@@ -191,7 +199,7 @@ class Machine(app.Machine):
                 faults.append(f"the menu says {now}")
             sound, _ = self.hear(lambda: self.press("menu wait=1000 menu"))
             loud[v] = np.abs(sound).max()
-        self.android("cmd media_session volume --stream 3 --set 4")
+        self.shell("cmd media_session volume --stream 3 --set 4")
         for v in 4, 1:
             db = 20 * np.log10(max(1, loud[v]) / max(1, loud[7]))
             if abs(db - (v - 7) * 4) > 1:
@@ -202,7 +210,7 @@ class Machine(app.Machine):
 
     def one(self):
         self.first()
-        sound, _ = self.hear(lambda: self.press(FOCUSES), channels=1)
+        sound, _ = self.hear(lambda: self.photo(FOCUSES), channels=1)
         got = parts(sound)
         return self.say("one", [self.short(got)] if self.differs(got, FOCUS) else [])
 
@@ -244,7 +252,7 @@ class Machine(app.Machine):
                 clean = np.abs(np.diff(x.astype(int))).max() < loud * 2 * np.pi * hz / rate * 1.3 + 30  # a gap would be a jump
                 if abs(f - hz) > 3 or not .85 < np.abs(x).max() / loud < 1.15 or not clean:
                     faults.append(f"{name}, channel {i}: {f:.0f} Hz, loudest {np.abs(x).max()}, greatest step {np.abs(np.diff(x.astype(int))).max()}, not {hz} Hz and {loud}")
-        self.android("cmd media_session volume --stream 3 --set 4")
+        self.shell("cmd media_session volume --stream 3 --set 4")
         check("stereo", record(2, 48000, 1000, 1500), 48000, (1000, 8000), (1500, 8000))
         check("mono", record(1, 48000, 1000), 48000, (1000, 8000))
         check("16000 Hz", record(1, 16000, 1000), 16000, (1000, 8000))
