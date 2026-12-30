@@ -286,7 +286,8 @@ class Machine:
 
     def shell(self, command, seconds=30):
         quoted = command.replace("'", "'\\''")
-        return a.shell(self.name, f"nsenter -t {a.INIT} -r -m -p -i -u -S 2000 -G 2000 /system/bin/sh -c '{a.ENVIRONMENT} {quoted}'", seconds * PATIENCE)[1]
+        words = "$(tr '\\0' '\\n' < /proc/$(pgrep -f '^zygote' | head -1)/environ | grep -E '^(ANDROID|BOOT|DEX|SYSTEM|STAND)[A-Z0-9_]*=')"  # read out here: the user 2000 may not, and Java programs end without a word
+        return a.shell(self.name, f"env PATH=/system/bin:/vendor/bin {words} /usr/bin/nsenter -t {a.INIT} -r -m -p -i -u -S 2000 -G 2000 /system/bin/sh -c '{quoted}'", seconds * PATIENCE)[1]
 
     def beside(self, command, seconds=30):
         """In the system around Android"""

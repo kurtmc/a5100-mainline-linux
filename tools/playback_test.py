@@ -162,7 +162,7 @@ def filled(name):
 def cell(name, row, column, chosen=False):
     """A photo in the index with 12 images, and whether it has the frame."""
     x, y = BAR + CELL * column, 98 * row
-    return lambda s: near(s, x + 40, y + 30, COLOURS[name]) and near(s, x + 60, y, ORANGE) == chosen
+    return lambda s: near(s, x + 40, y + 30, COLOURS[name]) and any(near(s, x + 60, y + d, ORANGE) for d in (0, 1)) == chosen  # the frame begins between two lines of the screen
 
 
 def lines(many, at):
