@@ -1,0 +1,134 @@
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -565,11 +565,28 @@
+    return data;
+ }
+ 
++/* Did it come with the driver? If not, whoever collects items is told. */
++static bool
++is_ready(struct disk_cache *cache, const cache_key key, const void *data,
++         size_t size)
++{
++   size_t length;
++
++   if (cache->ready_cb && cache->ready_cb(key, &length))
++      return true;
++   if (cache->new_cb)
++      cache->new_cb(key, data, size);
++   return false;
++}
++
+ void
+ disk_cache_put(struct disk_cache *cache, const cache_key key,
+                const void *data, size_t size,
+                struct cache_item_metadata *cache_item_metadata)
+ {
++   if (is_ready(cache, key, data, size))
++      return;
++
+    if (!util_queue_is_initialized(&cache->cache_queue))
+       return;
+ 
+@@ -588,7 +605,8 @@
+                       void *data, size_t size,
+                       struct cache_item_metadata *cache_item_metadata)
+ {
+-   if (!util_queue_is_initialized(&cache->cache_queue)) {
++   if (is_ready(cache, key, data, size) ||
++       !util_queue_is_initialized(&cache->cache_queue)) {
+       free(data);
+       return;
+    }
+@@ -611,6 +629,15 @@
+    if (size)
+       *size = 0;
+ 
++   size_t length;
++   const void *ready = cache->ready_cb ? cache->ready_cb(key, &length) : NULL;
++   if (ready && length && (buf = malloc(length))) {
++      memcpy(buf, ready, length);
++      if (size)
++         *size = length;
++      return buf;
++   }
++
+    if (cache->foz_ro_cache)
+       buf = disk_cache_load_item_foz(cache->foz_ro_cache, key, size);
+ 
+@@ -645,6 +672,9 @@
+    int i = CPU_TO_LE32(*key_chunk) & CACHE_INDEX_KEY_MASK;
+    unsigned char *entry;
+ 
++   if (is_ready(cache, key, NULL, 0))
++      return;
++
+    if (cache->blob_put_cb) {
+       cache->blob_put_cb(key, CACHE_KEY_SIZE, key_chunk, sizeof(uint32_t));
+       return;
+@@ -671,6 +701,10 @@
+    const uint32_t *key_chunk = (const uint32_t *) key;
+    int i = CPU_TO_LE32(*key_chunk) & CACHE_INDEX_KEY_MASK;
+    unsigned char *entry;
++   size_t length;
++
++   if (cache->ready_cb && cache->ready_cb(key, &length))
++      return true;
+ 
+    if (cache->blob_get_cb) {
+       uint32_t blob;
+@@ -707,4 +741,12 @@
+    disk_cache_init_queue(cache);
+ }
+ 
++void
++disk_cache_set_ready(struct disk_cache *cache, disk_cache_ready_cb ready,
++                     disk_cache_new_cb is_new)
++{
++   cache->ready_cb = ready;
++   cache->new_cb = is_new;
++}
++
+ #endif /* ENABLE_SHADER_CACHE */
+--- a/src/util/disk_cache.h
++++ b/src/util/disk_cache.h
+@@ -77,6 +77,12 @@
+    uint32_t num_keys;
+ };
+ 
++typedef const void *
++(*disk_cache_ready_cb) (const cache_key key, size_t *size);
++
++typedef void
++(*disk_cache_new_cb) (const cache_key key, const void *data, size_t size);
++
+ struct disk_cache;
+ 
+ #ifdef HAVE_DLADDR
+@@ -270,6 +276,14 @@
+ disk_cache_set_callbacks(struct disk_cache *cache, disk_cache_put_cb put,
+                          disk_cache_get_cb get);
+ 
++/* ready: items that came with the driver. It is asked first, and what it knows
++ * is not stored again. is_new: is told of each other item that is stored, data
++ * is NULL if it is only a key. Both can be NULL.
++ */
++void
++disk_cache_set_ready(struct disk_cache *cache, disk_cache_ready_cb ready,
++                     disk_cache_new_cb is_new);
++
+ #else
+ 
+ static inline struct disk_cache *
+--- a/src/util/disk_cache_os.h
++++ b/src/util/disk_cache_os.h
+@@ -95,6 +95,10 @@
+    disk_cache_put_cb blob_put_cb;
+    disk_cache_get_cb blob_get_cb;
+ 
++   /* See disk_cache_set_ready(). */
++   disk_cache_ready_cb ready_cb;
++   disk_cache_new_cb new_cb;
++
+    /* Don't compress cached data. This is for testing purposes only. */
+    bool compression_disabled;
+ 

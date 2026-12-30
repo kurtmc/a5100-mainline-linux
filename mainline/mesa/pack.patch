@@ -1,0 +1,11 @@
+--- a/src/util/compress.c
++++ b/src/util/compress.c
+@@ -96,7 +96,7 @@
+    strm.avail_in = in_data_size;
+    strm.avail_out = out_buff_size;
+ 
+-   int ret = deflateInit(&strm, Z_BEST_COMPRESSION);
++   int ret = deflateInit(&strm, Z_BEST_SPEED);
+    if (ret != Z_OK) {
+        (void) deflateEnd(&strm);
+        return 0;

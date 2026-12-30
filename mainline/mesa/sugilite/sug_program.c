@@ -16,6 +16,29 @@ struct pair { const struct sug_program *vs, *fs; };
 static uint32_t pair_hash(const void *key) { return _mesa_hash_data(key, sizeof(struct pair)); }
 static bool pair_equal(const void *a, const void *b) { return !memcmp(a, b, sizeof(struct pair)); }
 
+/* Programs for flat drawings write a position with w = 1. */
+static bool
+is_flat(nir_shader *nir)
+{
+   bool flat = true, found = false;
+
+   nir_foreach_function_impl(impl, nir) nir_foreach_block(block, impl) nir_foreach_instr(instr, block) {
+      nir_intrinsic_instr *in = instr->type == nir_instr_type_intrinsic ? nir_instr_as_intrinsic(instr) : NULL;
+      bool output = in && in->intrinsic == nir_intrinsic_store_output, variable = in && in->intrinsic == nir_intrinsic_store_deref;
+      unsigned first = output ? nir_intrinsic_component(in) : 0;
+      nir_scalar w;
+
+      if (variable && !nir_intrinsic_get_var(in, 0)) return false;
+      if (!(output && nir_intrinsic_io_semantics(in).location == VARYING_SLOT_POS) &&
+          !(variable && nir_deref_mode_is(nir_src_as_deref(in->src[0]), nir_var_shader_out) && nir_intrinsic_get_var(in, 0)->data.location == VARYING_SLOT_POS)) continue;
+      if (!(nir_intrinsic_write_mask(in) << first & 8)) continue;
+      w = nir_scalar_resolved(in->src[variable].ssa, 3 - first);
+      flat &= nir_scalar_is_const(w) && nir_scalar_as_float(w) == 1;
+      found = true;
+   }
+   return flat && found;
+}
+
 static void *
 create(struct pipe_context *pctx, const struct pipe_shader_state *cso, bool pixel)
 {
@@ -24,6 +47,7 @@ create(struct pipe_context *pctx, const struct pipe_shader_state *cso, bool pixe
    s->nir = cso->type == PIPE_SHADER_IR_NIR ? cso->ir.nir : tgsi_to_nir(cso->tokens, pctx->screen, false);
    ralloc_steal(s, s->nir);
    list_inithead(&s->variants);
+   s->flat = pixel ? BITSET_TEST(s->nir->info.system_values_read, SYSTEM_VALUE_FRAG_COORD) || s->nir->info.inputs_read & VARYING_BIT_POS : is_flat(s->nir);
    sug_cache_name(sug_screen(pctx->screen), s);
    return s;
 }
@@ -39,6 +63,7 @@ forget(struct sug_context *ctx, struct hash_entry *e)
    struct sug_linked *l = e->data;
    if (ctx->batch.linked == l)
       ctx->batch.linked = NULL;
+   ctx->dirty |= SUG_DIRTY_PROGRAM;
    sug_bo_reference(&l->bo, NULL);
    _mesa_hash_table_remove(ctx->linked, e);
    ralloc_free(l);
@@ -116,6 +141,8 @@ make(struct sug_context *ctx, struct sug_program *vs, struct sug_program *fs)
    }
 
    util_dynarray_init(&list, l);
+   if (!sug_room(&list, 4 * length + 2 * SUG_TABLE + 6 * SUG_CONSTANTS + 100))
+      return l;
    for (unsigned at = 0; at < length; at += 255) sug_after(&list, 0x458, at, code[at], 2 * MIN2(length - at, 255));
    sug_after(&list, 0x460, 0, table, entries);
    for (unsigned s = 0; s < 2; s++) {
@@ -159,6 +186,9 @@ sug_link(struct sug_context *ctx)
    struct hash_entry *e;
    struct sug_linked *l;
 
+   if (!(ctx->dirty & SUG_DIRTY_PROGRAM))
+      return ctx->now;
+   ctx->now = NULL;
    if (!ctx->vs || !ctx->fs)
       return NULL;
    for (int u = 0; u < SUG_UNITS; u++) {
@@ -170,6 +200,7 @@ sug_link(struct sug_context *ctx)
    }
    if (ctx->fb.nr_cbufs && ctx->fb.cbufs[0].texture)
       fk.swap = ctx->fb.cbufs[0].format == PIPE_FORMAT_B8G8R8A8_UNORM || ctx->fb.cbufs[0].format == PIPE_FORMAT_B8G8R8X8_UNORM;
+   fk.flat = ctx->vs->flat && ctx->fs->flat;
    pair.fs = variant(ctx->screen, ctx->fs, &fk, sizeof fk);
    vk.slots = pair.fs->inputs - 1;
    memcpy(vk.slot, pair.fs->slot + 1, vk.slots);
@@ -184,7 +215,11 @@ sug_link(struct sug_context *ctx)
       *key = pair;
       _mesa_hash_table_insert(ctx->linked, key, l);
    }
-   return l->entries ? l : NULL;
+   if (l->entries) {
+      ctx->now = l;
+      ctx->dirty &= ~SUG_DIRTY_PROGRAM;
+   }
+   return ctx->now;
 }
 
 void
