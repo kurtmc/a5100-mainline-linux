@@ -44,11 +44,12 @@ d=/data/a5100; mkdir -p $d
 # Java code that Android made for an older system image goes too: it would win over the compiled code in the new one. Not if the old mark can't be read, then nobody knows that it is another image.
 case "$old" in "" | "$system"*) ;; *) rm -rf /data/dalvik-cache/arm/*;; esac
 [ "$id" = "$old" ] || { rm -rf /data/system/package_cache $d/image $d/trying $d/failed; echo "$id" > /data/image-id; }
-# The short start: init.rc leaves out what it knows from a start before (/data/a5100/image, made by a5100-image.sh). Only if that is whole, belongs to these images, and the last short start got to the home screen, which
-# takes "trying" away. After three that did not (or were switched off before) it is always the long start with this image.
+# The short start: init.rc leaves out what it knows from a start before (/data/a5100/image, made by a5100-image.sh). Only if that is whole, belongs to these images, and the last short start got to the home screen:
+# init.rc then takes "trying" away. If it is still there, this is a long start, which makes all of it again. Also counted, with an x: 1 for a start that ended in the middle (mostly somebody switched the camera off),
+# 3 for one that got stuck (watch.sh writes xx into "trying"). From 6 on, with no good short start between them, it is always the long start with this image.
 image=new
-if [ -f $d/trying ]; then echo x >> $d/failed; rm -rf $d/image $d/trying; say "the last short start did not get to its end, so this is a long one"
-elif [ -f $d/image/sum ] && [ "$(cat $d/image/id)" = "$id" ] && [ "$(cat $d/failed 2> /dev/null | grep -c x)" -lt 3 ]; then
+if [ -f $d/trying ]; then echo "x$(cat $d/trying)" >> $d/failed; rm -rf $d/image $d/trying; say "the last short start did not get to its end, so this is a long one"
+elif [ -f $d/image/sum ] && [ "$(cat $d/image/id)" = "$id" ] && [ "$(cat $d/failed 2> /dev/null | tr -dc x | wc -c)" -lt 6 ]; then
 	if (cd $d/image && md5sum -c -s sum); then image=known; : > $d/trying; fsync $d/trying; else rm -rf $d/image; say "what is kept from the last start is damaged, so this is a long one"; fi
 fi
 [ "$(arg start)" = long ] && { image=new; rm -f $d/trying; }

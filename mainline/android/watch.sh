@@ -19,12 +19,14 @@ look() {
 next=0
 while :; do
 	read -r t _ < /proc/uptime; t=${t%.*}
+	# A short start that is stuck, see boot.sh
+	[ -z "$up" ] && [ -f /data/a5100/trying ] && { [ "$t" -gt 240 ] || [ ! -d "/proc/$pid" ]; } && [ ! -s /data/a5100/trying ] && { echo "WATCH the short start is stuck"; echo xx > /data/a5100/trying; fsync /data/a5100/trying; }
 	[ -d "/proc/$pid" ] || { echo "WATCH Android's init has ended"; tail -20 /run/init.log; [ -n "$end" ] || exit; end=0; }  # without a.watch, as on the camera, the machine stays on
 	[ -z "$up" ] && [ -e /dev/a5100/up ] && { up=$t; next=0; echo "WATCH ANDROID IS UP after ${t}s"; }  # from a5100-settings.rc
 	[ "$t" -ge "$next" ] && { look; [ -n "$up" ] && next=$((t + 60)) || next=$((t + 10)); }
 	# The images' battery service is a stand-in that always says 85% and charging. While the camera is on it does not charge
 	b=0; [ -n "$up" ] && [ -e /sys/class/power_supply/battery/capacity ] && read -r b < /sys/class/power_supply/battery/capacity
-	[ "$b" -gt 0 ] && [ "$b" != "$told" ] && { in_android "cmd battery unplug; cmd battery set status 3; cmd battery set level $b" > /dev/null; told=$b; }
+	[ "${b:-0}" -gt 0 ] && [ "$b" != "$told" ] && { in_android "cmd battery unplug; cmd battery set status 3; cmd battery set level $b" > /dev/null; told=$b; }
 	[ -n "$end" ] && [ "$t" -gt "$end" ] && { dmesg | tail -40; tail -20 /run/init.log; echo "WATCH the end"; poweroff -f; }
 	[ -n "$up" ] && sleep 20 || sleep 1
 done
