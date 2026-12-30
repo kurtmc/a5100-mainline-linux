@@ -23,7 +23,7 @@ for n in null zero full tty fuse; do [ -e /dev/$n ] && { touch $r/dev/$n; mount 
 for n in binder hwbinder vndbinder; do chmod 666 /dev/binderfs/$n; touch $r/dev/$n; mount --bind /dev/binderfs/$n $r/dev/$n; done
 for n in /dev/video*; do [ -e "$n" ] && { touch $r$n; mount --bind $n $r$n; }; done
 # The camera program and Android's camera service meet in this folder (mainline/android/camera/shared.h).
-mkdir -p /dev/a5100 $r/dev/a5100; mount --bind /dev/a5100 $r/dev/a5100
+mkdir -p /dev/a5100 $r/dev/a5100; rm -f /dev/a5100/up; mount --bind /dev/a5100 $r/dev/a5100
 [ "$(arg camera)" = test ] && { /usr/share/camera/stand_in /usr/share/camera/test.jpg 6000 4000 & }
 # Android's first random numbers come from this device. Its reader waits forever without one, and so does every program that asks it.
 grep -q none /sys/class/misc/hw_random/rng_current && { touch $r/dev/hw_random; mount --bind /dev/urandom $r/dev/hw_random; }
