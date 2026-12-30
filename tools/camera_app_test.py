@@ -269,7 +269,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -914,6 +914,37 @@ class Machine:
             subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30 * PATIENCE, check=True, stdout=subprocess.DEVNULL)
             return Image.open(f"{t}/s.png").convert("RGB").getpixel((x, y))
 
+    def changed(self, new):
+        """Those of these files that are not what the camera has made"""
+        sums = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/(\S+)", self.android(f"md5sum {' '.join('/data/media/0/DCIM/Card/*MSDCF/' + k for k in new)}"))}
+        given = {k.upper(): s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
+        return [k for k in new if sums.get(k) != given[k[-4:]]]
+
+    def full_card(self):
+        """The card has room for one photo with its raw picture and half of the next. The first one is whole. Nothing is left of the second, and the app says so. With room again it goes on."""
+        card, before, faults = movie_test.CARD, self.pictures(), []
+        self.first(quality=302)
+        both = sum(int(n) for n in self.beside("stat -c %s /usr/share/camera/test.*").split() if n.isdigit()) >> 10
+        self.android("logcat -c")
+        self.beside(f"truncate -s $(($(df -k {card} | tail -1 | awk '{{print $4}}') - {both + 900}))K {card}/fill; sync")
+        try:
+            self.quickly(2)
+            if wrong := self.after([], dict(unsaved="0", ready="true"), 40):
+                faults.append(f"after two photos: {wrong}")
+            new = self.pictures() - before
+            if sorted(k[-4:] for k in new) != [".DNG", ".JPG"] or len({k[:-4] for k in new}) != 1 or self.changed(new):
+                faults.append(f"files {sorted(new)}, changed {self.changed(new)}")
+            if (said := self.android("logcat -d -s a5100:E").count(": not saved")) != 1:
+                faults.append(f"said {said} times that a photo is not saved")
+            if left := self.android("ls /dev/a5100/raw; ls -A /data/media/0/DCIM/Card/*MSDCF | grep pending").split():
+                faults.append(f"left: {left}")
+        finally:
+            self.beside(f"rm -f {card}/fill")
+        self.quickly(1)
+        if not self.soon(lambda: len(self.pictures() - before) == len(new) + 2, 40):
+            faults.append(f"with room again: {sorted(self.pictures() - before)}")
+        return self.say("full-card", faults)
+
     def with_raw(self, case, quality, ends, photos=1):
         """Each photo becomes files with these ends. Playback shows them as one photo, enlarges it, and deletes all of them."""
         begin, before, faults = len(self.log()), self.pictures(), []
@@ -934,9 +965,7 @@ class Machine:
             return self.say(case, faults + [f"files {sorted(new)}"])
         if not self.soon(lambda: {(k, types[k[-4:]]) for k in new} <= set(self.types().items()), 15):
             faults.append(f"Android's list has {self.types()}")
-        sums = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/(\S+)", self.android(f"md5sum {' '.join('/data/media/0/DCIM/Card/*MSDCF/' + k for k in new)}"))}
-        given = {k.upper(): s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
-        if wrong := [k for k in new if sums.get(k) != given[k[-4:]]]:
+        if wrong := self.changed(new):
             faults.append(f"changed on the way: {wrong}")
         if left := self.android("ls /dev/a5100/raw").split():
             faults.append(f"still in memory: {left}")
