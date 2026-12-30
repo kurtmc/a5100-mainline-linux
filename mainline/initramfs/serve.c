@@ -2,7 +2,7 @@
  * serve LISTS [PICTURES] [flash=WHAT]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
  * Live view runs while somebody asks for pictures. LISTS is a directory with the files of tools/still_replay.py, for full-size photos.
  * Photos wait for their files in a queue (queue.h), so the next one can be taken before. In between live view shows at least so many PICTURES: BETWEEN, if they are not given.
- * flash: off, as without it. charge: the flash is charged when the photographer wants it, but photos are taken without it. signal: that, and 100 signals for the pre-flash that the power chip ignores.
+ * flash: off, as without it. up: the power chip hears that the flash is up when the photographer wants it, nothing more. charge: the flash is charged when the photographer wants it, but photos are taken without it. signal: that, and 100 signals for the pre-flash that the power chip ignores.
  * low: photos with the flash as weak as it can be. on: photos with the flash (strobe.h).
  *
  * Five processes, six with the flash: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), the fourth looks for faces (people.h), and some more make each photo's file.

@@ -120,9 +120,9 @@ int main(int argc, char **argv)
 	}
 	/* the permission to charge */
 	{
-		struct front_flash f = { 0 }; struct front_state up = { .flash = 1 }, down = { 0 }, wrong = { .flash = 1, .wrong = 1 }; unsigned int on, most = 0;
+		struct front_flash f = { 0 }; struct front_state up = { .flash = 1, .lens = 1 }, down = { .lens = 1 }, wrong = { .flash = 1, .lens = 1, .wrong = 1 }, cold = { .flash = 1 }; unsigned int on, most = 0;
 		IS(front_flash_next(&f, &up, 1, 0) == FLASH_REST);	/* nobody asked */
-		front_flash_want(&f, FLASH_UP, 0); IS(front_flash_next(&f, &up, 1, 0) == FLASH_UP); IS(front_flash_next(&f, &down, 1, 0) == FLASH_REST); IS(front_flash_next(&f, &up, 0, 0) == FLASH_REST);
+		front_flash_want(&f, FLASH_UP, 0); IS(front_flash_next(&f, &up, 1, 0) == FLASH_UP); IS(front_flash_next(&f, &down, 1, 0) == FLASH_REST); IS(front_flash_next(&f, &up, 0, 0) == FLASH_REST); IS(front_flash_next(&f, &cold, 1, 0) == FLASH_REST);
 		for (unsigned int begin = 0; begin < 2; begin++) {	/* also when the clock starts again at 0 meanwhile */
 			unsigned int from = begin ? 0u - 2000 : 7000;
 			f = (struct front_flash){ 0 }; IS(!front_flash_want(&f, FLASH_CHARGE, from)); on = 0;
@@ -155,6 +155,8 @@ KERNEL = r'''
 #include <stdint.h>
 typedef uint32_t u32; typedef uint16_t u16; typedef long ssize_t; typedef int spinlock_t;
 #define __iomem
+#define module_param(...)
+#define MODULE_PARM_DESC(...)
 #define HZ 100
 #define GFP_KERNEL 0
 #define EIO 5
@@ -198,13 +200,13 @@ static void fsleep(unsigned long us) { }
 static u32 readl(void *a), readw(void *a); static void writel(u32 v, void *a), writew(u32 v, void *a);
 '''
 PLAY = r'''
-static unsigned int regs[5][128], answer[32], next[32], flash_up = 1, says_wrong, silent, allowed, cycles, spoiled; static unsigned long allowed_at, longest;
+static unsigned int regs[5][128], answer[32], next[32], flash_up = 1, says_wrong, silent, allowed, cycles, spoiled, told_up, rises, lens = 1; static unsigned long allowed_at, longest;
 static void entry(unsigned int *f, unsigned int at, unsigned int number, unsigned int size) { f[at / 4] = number | size << 8; }
 static void make(unsigned int *f, int kind)
 {
 	memset(f, 0, 128); f[0] = kind | 96 << 16;
 	if (kind == 0x20) f[7] = 1 | (flash_up ? 0 : 0x200);
-	else { entry(f, 4, 0, 4); entry(f, 12, 1, 4); entry(f, 20, 2, 4); entry(f, 28, 3, 4); entry(f, 36, 0xa, 32); entry(f, 72, 0xb, 16); entry(f, 92, 0x10, 4); f[6] = says_wrong ? 0x4a : 0x0a; f[8] = 0x03000000; f[22] = allowed ? 2 : 0; }
+	else { entry(f, 4, 0, 4); entry(f, 12, 1, 4); entry(f, 20, 2, 4); entry(f, 28, 3, 4); entry(f, 36, 0xa, 32); entry(f, 72, 0xb, 16); entry(f, 92, 0x10, 4); f[6] = says_wrong ? 0x4a : 0x0a; f[8] = lens ? 0x03000000 : 0x02000000; f[22] = allowed ? 2 : 0; }
 	f[31] = front_sum(f) << 16 ^ (spoiled ? 0x10000 : 0);
 }
 static u32 readl(void *a) { return *(u32 *)a; } static u32 readw(void *a) { return 0; } static void writew(u32 v, void *a) { }
@@ -215,7 +217,7 @@ static void writel(u32 v, void *a)
 	unsigned int *data = regs[0] + 64;
 	regs[0][0] = 0;
 	if (silent) { regs[0][0] = 0x20000000; return; }
-	if ((data[0] & 255) == 0x31) { int now = !!(data[12] & 4); if (now && !allowed) allowed_at = jiffies; if (!now && allowed && jiffies - allowed_at > longest) longest = jiffies - allowed_at; allowed = now; cycles++; }
+	if ((data[0] & 255) == 0x31) { int now = !!(data[12] & 4); if (now && !allowed) allowed_at = jiffies; if (!now && allowed && jiffies - allowed_at > longest) longest = jiffies - allowed_at; allowed = now; cycles++; now = !!(data[8] & 0x8000); rises += now && !told_up; told_up = now; }
 	int kind = (data[0] & 255) == 0x21 ? 0x30 : 0x20;
 	memcpy(data, next, 128); make(next, kind);
 }
@@ -232,35 +234,45 @@ static void run(unsigned int ms, int polls, int looks)
 		if (looks) dev_attr_flash.show(&dev, &dev_attr_flash, text);
 	}
 }
-static void fresh(void) { memset(&it, 0, sizeof(it)); it.wheel = &wheel; memset(regs, 0, sizeof(regs)); regs[4][0xb0 / 4] = regs[4][0x30 / 4] = 0x08004020; allowed = flash_up = 1; allowed = says_wrong = silent = spoiled = 0; longest = 0; make(next, 0x20); }
+static void fresh(void) { memset(&it, 0, sizeof(it)); it.wheel = &wheel; memset(regs, 0, sizeof(regs)); regs[4][0xb0 / 4] = regs[4][0x30 / 4] = 0x08004020; allowed = flash_up = 1; allowed = says_wrong = silent = spoiled = told_up = rises = first_up = 0; lens = 1; longest = 0; make(next, 0x20); }
 int main(void)
 {
 	static const unsigned int start[] = { 0xf2405600, 0xf2404000, 0xf2910500, 0xf2912500, 0xf2a30000 };
 	struct platform_device pdev = { dev };
 	for (int i = 0; i < 5; i++) { blocks[i].start = start[i]; blocks[i].regs = regs[i]; }
 	/* without a wish nothing is new, whatever the flash does */
-	fresh(); run(1000, 1, 0); IS(cycles == 50); IS(it.sends == 0 && !allowed); flash_up = 0; run(100, 1, 0); IS(it.sends == 0); IS(put(&dev_attr_flash, "2") == -ENXIO); IS(put(&dev_attr_flash, "3") == -EINVAL); IS(put(&dev_attr_flash, "x") == -EINVAL);
+	fresh(); run(1000, 1, 0); IS(cycles == 50); IS(it.sends == 0 && !allowed); flash_up = 0; run(100, 1, 1); IS(it.sends == 0); IS(put(&dev_attr_flash, "2") == -ENXIO); IS(put(&dev_attr_flash, "3") == -EINVAL); IS(put(&dev_attr_flash, "x") == -EINVAL);
 	/* somebody polls all the time and forgets the permission: 5 s */
-	fresh(); run(100, 1, 0); IS(put(&dev_attr_flash, "2") == 1); run(4900, 1, 0); IS(allowed); run(200, 1, 0); IS(!allowed && longest <= 501); IS(put(&dev_attr_flash, "2") == -EBUSY); run(1000, 1, 0); IS(put(&dev_attr_flash, "2") == 1);
-	run(100, 1, 0); IS(allowed); IS(put(&dev_attr_flash, "1") == 1); run(40, 1, 0); IS(!allowed && it.sends == 1); IS(put(&dev_attr_flash, "0") == 1); run(40, 1, 0); IS(it.sends == 0);
+	fresh(); run(100, 1, 1); IS(put(&dev_attr_flash, "2") == 1); run(4900, 1, 1); IS(allowed); run(200, 1, 1); IS(!allowed && longest <= 501); IS(put(&dev_attr_flash, "2") == -EBUSY); run(1000, 1, 1); IS(put(&dev_attr_flash, "2") == 1);
+	run(100, 1, 1); IS(allowed); IS(put(&dev_attr_flash, "1") == 1); run(40, 1, 1); IS(!allowed && it.sends == 1); IS(put(&dev_attr_flash, "0") == 1); run(40, 1, 1); IS(it.sends == 0);
 	/* only the camera program looks, and it dies */
 	fresh(); run(100, 0, 1); IS(put(&dev_attr_flash, "2") == 1); run(1000, 0, 1); IS(allowed && it.sends == 2); longest = 0; run(200, 0, 0); IS(!allowed); { unsigned int n = cycles; run(60000, 0, 0); IS(cycles == n); }
 	/* the flash is pushed down, and up again */
-	fresh(); run(100, 1, 0); put(&dev_attr_flash, "2"); run(500, 1, 0); IS(allowed); flash_up = 0; run(80, 1, 0); IS(!allowed && it.sends == 0); flash_up = 1; run(500, 1, 0); IS(!allowed && it.sends == 1);
+	fresh(); run(100, 1, 1); put(&dev_attr_flash, "2"); run(500, 1, 1); IS(allowed); flash_up = 0; run(80, 1, 1); IS(!allowed && it.sends == 0); flash_up = 1; run(500, 1, 1); IS(!allowed && it.sends == 1);
 	/* an error of the controller, and a spoiled answer */
-	fresh(); run(100, 1, 0); put(&dev_attr_flash, "2"); run(500, 1, 0); says_wrong = 1; run(100, 1, 0); IS(!allowed); IS(put(&dev_attr_flash, "2") == -ENXIO); says_wrong = 0;
-	fresh(); run(100, 1, 0); put(&dev_attr_flash, "2"); run(500, 1, 0); spoiled = 1; run(40, 1, 0); spoiled = 0; run(100, 1, 0); IS(!allowed);
+	fresh(); run(100, 1, 1); put(&dev_attr_flash, "2"); run(500, 1, 1); says_wrong = 1; run(100, 1, 1); IS(!allowed); IS(put(&dev_attr_flash, "2") == -ENXIO); says_wrong = 0;
+	fresh(); run(100, 1, 1); put(&dev_attr_flash, "2"); run(500, 1, 1); spoiled = 1; run(40, 1, 1); spoiled = 0; run(100, 1, 1); IS(!allowed);
 	/* a photo that never says that it is over: the permission of its own messages ends with the driver's patience, whether anybody polls or not */
 	for (int polls = 0; polls < 2; polls++) {
-		fresh(); run(100, 1, 0); put(&dev_attr_flash, "2"); run(500, 1, 0); IS(put(&dev_attr_hold, "1") == 1); { unsigned int n = cycles; run(39000, polls, 0); IS(cycles == n && allowed); } run(1300, polls, 0); IS(!allowed);
-		fresh(); run(100, 1, 0); put(&dev_attr_flash, "1"); run(100, 1, 0); put(&dev_attr_hold, "1"); allowed = 1; run(41000, polls, 0); IS(!allowed);
+		fresh(); run(100, 1, 1); put(&dev_attr_flash, "2"); run(500, 1, 1); IS(put(&dev_attr_hold, "1") == 1); { unsigned int n = cycles; run(39000, polls, polls); IS(cycles == n && allowed); } run(1300, polls, 0); IS(!allowed);
+		fresh(); run(100, 1, 1); put(&dev_attr_flash, "1"); run(100, 1, 1); put(&dev_attr_hold, "1"); allowed = 1; run(41000, polls, 0); IS(!allowed);
 	}
 	/* a photo that is over */
-	fresh(); run(100, 1, 0); put(&dev_attr_flash, "2"); run(500, 1, 0); put(&dev_attr_hold, "1"); run(700, 1, 0); put(&dev_attr_hold, "0"); run(40, 1, 0); IS(allowed); put(&dev_attr_flash, "1"); run(40, 1, 0); IS(!allowed);
+	fresh(); run(100, 1, 1); put(&dev_attr_flash, "2"); run(500, 1, 1); put(&dev_attr_hold, "1"); run(700, 1, 1); put(&dev_attr_hold, "0"); run(40, 1, 1); IS(!allowed && !told_up && it.sends == 0); IS(put(&dev_attr_flash, "2") == 1); run(40, 1, 1); IS(allowed && told_up);
+	/* the message for a flash that is up: never without a wish, and never without power for the lens */
+	fresh(); run(5000, 1, 1); put(&dev_attr_hold, "1"); run(500, 1, 1); put(&dev_attr_hold, "0"); run(500, 1, 1); IS(!told_up && !rises);
+	fresh(); lens = 0; put(&dev_attr_flash, "1"); run(1000, 1, 1); IS(!rises && it.sends == 0); lens = 1; run(100, 1, 1); IS(told_up && rises == 1 && it.sends == 1); lens = 0; run(100, 1, 1); IS(!told_up);
+	/* first_up: the controller was told by Sony's software that the flash is up. It never hears anything else, and nothing of the kind if the flash is down or the first answer is no answer */
+	fresh(); first_up = 1; told_up = 1; next[0] = 0; make(next, 0x20); run(3000, 1, 1); IS(told_up && !rises && it.sends == 1 && !allowed); IS(put(&dev_attr_flash, "0") == 1); run(100, 1, 1); IS(!told_up); run(1000, 1, 1); IS(!rises);
+	fresh(); first_up = 1; flash_up = 0; make(next, 0x20); run(100, 1, 1); IS(!rises && !told_up); flash_up = 1; run(1000, 1, 1); IS(!rises && !told_up);
+	fresh(); first_up = 1; make(next, 0x30); run(1000, 1, 1); IS(!rises && !told_up);
+	fresh(); told_up = 1; make(next, 0x20); run(100, 1, 1); IS(!told_up && !rises);
+	/* the camera program dies while others still read the buttons */
+	for (int want = '1'; want < '3'; want++) { char what[2] = { want }; fresh(); run(100, 1, 1); IS(put(&dev_attr_flash, what) == 1); run(400, 1, 1); IS(told_up); run(480, 1, 0); IS(told_up); run(100, 1, 0); IS(!told_up && !allowed); run(1000, 1, 1); IS(!told_up && it.sends == 0); }
 	/* the driver is unloaded, also in the middle of a photo */
-	for (int held = 0; held < 2; held++) { fresh(); run(100, 1, 0); put(&dev_attr_flash, "2"); run(500, 1, 0); if (held) put(&dev_attr_hold, "1"); IS(allowed); front_remove(&pdev); IS(!allowed); }
+	for (int held = 0; held < 2; held++) { fresh(); run(100, 1, 1); put(&dev_attr_flash, "2"); run(500, 1, 1); if (held) put(&dev_attr_hold, "1"); IS(allowed); front_remove(&pdev); IS(!allowed); }
 	/* the port does not answer any more: no message gets through, and none that allows it follows when it answers again */
-	fresh(); run(100, 1, 0); put(&dev_attr_flash, "2"); run(500, 1, 0); silent = 1; run(200, 1, 0); silent = 0; regs[0][0] = 0; run(100, 1, 0); IS(!allowed);
+	fresh(); run(100, 1, 1); put(&dev_attr_flash, "2"); run(500, 1, 1); silent = 1; run(200, 1, 1); silent = 0; regs[0][0] = 0; run(100, 1, 1); IS(!allowed);
 	puts("OK");
 	return 0;
 }
@@ -304,5 +316,5 @@ states = [s[0] for i, s in enumerate(say) if not i or say[i - 1][0] != s[0]]
 check('the controller about the flash, as it was recorded', len(frames) > 20 and say == want, '%d different answers, charger: %s' % (len(frames), ' '.join(states)))
 check('and an answer without these parts says nothing', subprocess.run([OUT + '/front_test', 'flash'], input=other * 3 + real['still1'] + frames[0][:127] + b'x', stdout=subprocess.PIPE).stdout.decode() == '3 0 0 ffffffff ffffffff\n' * 3)
 out = subprocess.run([OUT + '/driver_test'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode().splitlines()
-check('the driver: the permission to charge always ends', out[-1:] == ['OK'], ' | '.join(out[:3]))
+check('the driver: the permission to charge always ends, and nobody hears about the flash without a wish', out[-1:] == ['OK'], ' | '.join(out[:3]))
 sys.exit(bad)

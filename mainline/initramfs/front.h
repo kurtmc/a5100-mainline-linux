@@ -173,7 +173,7 @@ static void front_read_flash(const unsigned int *reply, struct front_state *s)
 	s->charger = is == 1 ? FRONT_FULL : is == 2 ? FRONT_CHARGES : is ? FRONT_UNKNOWN : FRONT_OFF;
 }
 
-enum { FLASH_REST, FLASH_UP, FLASH_CHARGE };	/* which message 31: as if there was no flash, for one that is up, and that one with the permission to charge */
+enum { FLASH_REST, FLASH_UP, FLASH_CHARGE, FLASH_KEEP };	/* which message 31: as if there was no flash, for one that is up, and that one with the permission to charge. KEEP: like UP if the answer just before says that the flash is up, otherwise like REST */
 
 /* What is wanted for the flash, and since when. ms: any clock */
 struct front_flash {
@@ -194,7 +194,7 @@ static int front_flash_want(struct front_flash *f, unsigned int want, unsigned i
 	return 0;
 }
 
-/* Which message comes next. The permission ends for good with the flash down, with an error, or when the time is over. "known": s is from the cycle before. */
+/* Which message comes next. The permission ends for good with the flash down, with an error, or when the time is over. Without power for the lens the flash is not mentioned: Sony's software was never seen to do that. "known": s is from the cycle before. */
 static unsigned int front_flash_next(struct front_flash *f, const struct front_state *s, int known, unsigned int ms)
 {
 	if (f->want == FLASH_CHARGE && (!known || !s->flash || s->wrong))
@@ -204,7 +204,7 @@ static unsigned int front_flash_next(struct front_flash *f, const struct front_s
 		f->ended = ms;
 		f->pause = 1;
 	}
-	return known && s->flash ? f->want : FLASH_REST;
+	return known && s->flash && s->lens == 1 ? f->want : FLASH_REST;
 }
 
 /* The two messages of one cycle. lens: whether it shall have power, always 1 except for a short time to restart it. flash: FLASH_. The state is the one after the cycle before, so call it every 20 ms like Sony, or twice for a fresh one. */
@@ -213,6 +213,8 @@ static int front_cycle(struct front_state *s, int lens, unsigned int flash)
 	unsigned int reply[FRONT_WORDS], second[FRONT_WORDS], send[FRONT_WORDS];
 	int bad = front_transfer(front_ask, reply);
 
+	if (flash == FLASH_KEEP)
+		flash = !bad && !front_read(reply, s) && s->flash ? FLASH_UP : FLASH_REST;
 	for (unsigned int i = 0; i < FRONT_WORDS; i++)
 		send[i] = lens && flash ? front_second_up[i] : front_second[i];
 	if (lens && flash == FLASH_CHARGE) {

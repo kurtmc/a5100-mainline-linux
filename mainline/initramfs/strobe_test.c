@@ -3,7 +3,8 @@
  *
  * A test of strobe.h on a PC: everything of a photo with the flash that happens while live view runs. The sync, the sensor and the capture chain are those of frames_sim.h, which ends the test when picture.h does something too late.
  * The power chip is the one of shutter_test.c, on the same clock. In front of the camera there is a scene with a lamp and a subject that the flash lights, and at the end the photo has to be bright enough.
- * Not in it: serve.c itself, the driver, and whether the real sensor sees the pre-flash in the picture that flash.h names.
+ * The process that works the driver's file runs too, with an ordinary file, to see that it says nothing without the argument "flash=".
+ * Not in it: serve.c itself, the driver (tools/front_test.py), and whether the real sensor sees the pre-flash in the picture that flash.h names.
  */
 #define rd ca_rd
 #define wr ca_wr
@@ -24,6 +25,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
 
 static unsigned int wobble, wobbled, later, pulse_at, pulse_half, pulses_seen, flashed_at, sync_seen;
@@ -94,6 +96,8 @@ static void live_sensor(struct live *l, struct light s)
 }
 static struct exposure live_decide(struct live *l, const struct live_wish *w, int *off) { return decide(w, l->meter.need, l->lens, off); }
 static unsigned int live_step(struct live *l);
+static char work_file[60];
+#define STROBE_FILE work_file
 #include "strobe.h"
 
 /* The scene: how much light it needs, in stops as light.h counts them, and how bright the flash makes the subject at level 16, f/1 and ISO 100, against BRIGHTNESS. The subject covers the middle, the rest is too far away. */
@@ -416,12 +420,13 @@ static int window_bad(void)
 	int full_at = -1;
 
 	strobe = &is;
+	is.allowed = STROBE_CHARGE;
 	bad += strobe_read("sends 2 up 1 charger 1 ready 0 error 1 02 00000000 10 00000000\n", &s) || s.sends != 2 || s.up != 1 || s.charger != 1 || s.ready != 0 || s.error != 1;
 	bad += !strobe_read("sends 9 up 1 charger 1 ready 1 error 0", &s) || !strobe_read("", &s) || !strobe_read("sends 1 up 1", &s);
 	s = (struct strobe_state){ .sends = 1, .up = 1 };
 	for (now = 1000; now < 20000000; now += 25000) {	/* the focus is asked for at 1 s, a photo at 8 s that is taken at 9 s */
 		unsigned int focus = now > 1000000, again = now > 9000000;
-		int photo = now > 8000000 && now < 9000000, wants = strobe_wants(&w, &s, FLASH_ALWAYS, focus, again, photo, now);
+		int photo = now > 8000000 && now < 9000000, wants = strobe_wants(&w, &s, 1, FLASH_ALWAYS, focus, again, photo, now);
 
 		on = wants == 2 ? on + 25000 : 0;
 		two += wants == 2;
@@ -437,13 +442,95 @@ static int window_bad(void)
 		if (photo && now > 8200000 && is.good < 2)
 			bad++;
 	}
-	bad += !two || longest_on > 5000000 || strobe_wants(&w, &s, FLASH_NEVER, 9, 1, 1, now) != 0;
+	bad += !two || longest_on > 5000000 || strobe_wants(&w, &s, 1, FLASH_NEVER, 9, 1, 1, now) != 0;
 	s.up = 0;
-	bad += strobe_wants(&w, &s, FLASH_ALWAYS, 10, 1, 1, now) != 1;	/* pushed down */
+	bad += strobe_wants(&w, &s, 1, FLASH_ALWAYS, 10, 1, 1, now) != 1;	/* pushed down */
 	s.up = 1, s.error = 1;
 	strobe_seen(&w, &s);
-	bad += !is.broken || strobe_wants(&w, &s, FLASH_ALWAYS, 11, 1, 1, now) != 1;	/* after an error never again */
+	bad += !is.broken || strobe_wants(&w, &s, 1, FLASH_ALWAYS, 11, 1, 1, now) != 1;	/* after an error never again */
 	return bad;
+}
+
+/* When may the driver say that the flash is up? Only with the argument, and only while live view runs and the lens has power. */
+static int quiet_bad(void)
+{
+	static struct strobe is;
+	struct strobe_calm c = { 0 };
+	struct strobe_window w;
+	struct strobe_state s = { .sends = 1, .up = 1 };
+	unsigned int bad = 0, now = 5000000, picture = 7;
+	int off;
+
+	strobe = &is;
+	for (int i = 0; i < 100; i++, now += 40000)	/* pictures come, one a time */
+		bad += strobe_may(&c, ++picture, 1, 20000, now) != (i >= STROBE_CALM - 1);
+	bad += !strobe_may(&c, picture, 1, 20000, now + 100000);
+	bad += strobe_may(&c, picture, 1, 20000, now + 300000);	/* live view stands still */
+	for (int i = 0; i < 100; i++, now += 40000)
+		bad += strobe_may(&c, ++picture, i != 50, 20000, now) != (i >= STROBE_CALM - 1 && (i < 50 || i > 50 + STROBE_CALM - 1));	/* a moment without the lens */
+	bad += strobe_may(&c, ++picture, 1, 100001, now) || strobe_may(&c, ++picture, 1, 20000, now);	/* and one without a sync */
+	for (int allowed = STROBE_OFF; allowed <= STROBE_ON; allowed++)
+		for (int i = 0; i < 4 * 2 * 2 * 2 * 2; i++) {
+			unsigned int mode = i & 3, seen = 0;
+			int may = i >> 2 & 1, photo = i >> 3 & 1, focus = i >> 4 & 1, again = i >> 5 & 1;
+
+			is = (struct strobe){ .allowed = allowed, .up = 1 };
+			w = (struct strobe_window){ 0 };
+			for (now = 1000; now < 3000000; now += 25000)
+				seen |= 1u << strobe_wants(&w, &s, may, mode, focus, again, photo, now);
+			if (!allowed || !may || !mode)
+				bad += seen != 1;
+			else
+				bad += !(seen & 6) || seen & 1 || (allowed == STROBE_UP && seen != 2) || (allowed > STROBE_UP && (photo || focus || again) && !(seen & 4));
+		}
+	for (int i = 0; i < 4 * STROBE_LOW; i++) {	/* and the talk about a photo, which says it too */
+		static struct live v;
+		struct live_wish wants = { .flash = i & 3 };
+
+		is = (struct strobe){ .allowed = i >> 2, .up = 1, .charges = 1, .good = 0 };
+		v.meter.need = 8 * STOP;
+		v.lens = shared;
+		strobe_plan(&v, &wants, shared);
+		bad += strobe_photo.planned || strobe_awaited(&v, &wants, shared, 0) || strobe_would(&v, &wants, live_decide(&v, &wants, &off));
+	}
+	return bad;
+}
+
+/* The process itself, for one second. Returns the last thing that it wrote into the file, or the end of the driver's answer if it was nothing. */
+static int work_writes(int allowed, int pictures)
+{
+	static const char answer[] = "sends 0 up 1 charger 0 ready 1 error 0 02 00000000 10 00000000\n";
+	int fd = open(STROBE_FILE, O_RDWR | O_CREAT | O_TRUNC, 0644), child, status;
+	char got = 0;
+
+	if (fd < 0 || write(fd, answer, sizeof(answer) - 1) < 0)
+		return -1;
+	memset((void *)strobe, 0, sizeof(*strobe));
+	strobe->allowed = allowed;
+	shared->able |= ABLE_APERTURE | ABLE_FOCUS;
+	shared->wish.flash = FLASH_ALWAYS;
+	shared->photo_taken = 0;
+	shared->photo_wanted = 1;
+	shared->photo[1].flash = FLASH_ALWAYS;
+	child = fork();
+	if (!child)
+		strobe_work(shared);
+	for (int i = 0; i < 50; i++, usleep(26000)) {
+		shared->newest += pictures;
+		shared->wish.focus_start = i / 10;
+	}
+	kill(child, SIGKILL);
+	waitpid(child, &status, 0);
+	pread(fd, &got, 1, lseek(fd, 0, SEEK_END) - 1);	/* it reads the whole answer first, so its orders come behind that */
+	close(fd);
+	unlink(STROBE_FILE);
+	return got;
+}
+static int work_bad(void)
+{
+	begin();
+	snprintf(work_file, sizeof(work_file), "build/strobe_test.%d", getpid());
+	return (work_writes(STROBE_OFF, 1) != '\n') + (work_writes(STROBE_ON, 0) != '\n') + (work_writes(STROBE_UP, 1) != '1') + (work_writes(STROBE_CHARGE, 1) != '2');
 }
 
 int main(void)
@@ -455,6 +542,17 @@ int main(void)
 		(printf)("BAD: what is planned\n"), bad++;
 	if (window_bad())
 		(printf)("BAD: the windows for charging\n"), bad++;
+	{
+		int child = fork(), status = 1;	/* it begins a live view of its own */
+
+		if (!child) {
+			begin();
+			_exit((quiet_bad() ? 1 : 0) | (work_bad() ? 2 : 0));
+		}
+		waitpid(child, &status, 0);
+		if (status)
+			(printf)("BAD: says that the flash is up when it must not, or does not when it may (%x)\n", status), bad++;
+	}
 	for (int i = 0; i < SCENES; i++)
 		bad += try(scene_try, i, "scene");
 	for (int i = 0; i < 10; i++)

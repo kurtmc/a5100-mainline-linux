@@ -16,12 +16,14 @@
  */
 #include "flash.h"
 
+#ifndef STROBE_FILE
 #define STROBE_FILE	"/sys/bus/platform/devices/f2405600.front/flash"	/* drivers/front-cxd90014.c */
+#endif
 
-enum { STROBE_OFF, STROBE_CHARGE, STROBE_SIGNAL, STROBE_LOW, STROBE_ON };	/* CHARGE: only what the driver does. SIGNAL: that, and 100 signals for the pre-flash without a talk, to see whether live view stays as it is. LOW: photos, but the flash is as weak as it can be */
+enum { STROBE_OFF, STROBE_UP, STROBE_CHARGE, STROBE_SIGNAL, STROBE_LOW, STROBE_ON };	/* UP: only the messages that the flash is up, it never charges. CHARGE: only what the driver does. SIGNAL: that, and 100 signals for the pre-flash without a talk, to see whether live view stays as it is. LOW: photos, but the flash is as weak as it can be */
 static int strobe_argument(const char *a)
 {
-	static const char *const names[] = { "flash=off", "flash=charge", "flash=signal", "flash=low", "flash=on" };
+	static const char *const names[] = { "flash=off", "flash=up", "flash=charge", "flash=signal", "flash=low", "flash=on" };
 
 	for (unsigned int i = 0; i < sizeof(names) / sizeof(*names); i++)
 		if (!strcmp(a, names[i]))
@@ -61,12 +63,34 @@ static int strobe_read(const char *text, struct strobe_state *to)
 
 #define STROBE_WINDOW	2500000		/* us. How long the permission stays without a photo. Sony's longest was 2.48 s, and the driver ends it after 5 s */
 
-/* What the driver shall do: 0, 1 or 2 as in its file. A window begins when the focus is asked for (the shutter button is half pressed), when a photo waits, and after a photo with the flash. It ends when the flash is full and nobody waits for it. */
+/*
+ * May the driver say that the flash is up? Sony's software was only ever seen to do it in live view and right after a photo, with power for the lens, and when we did it without live view the whole camera froze, for a reason that nobody knows yet (30 Dec 2026).
+ * So live view has to run for a second without a break, with the sensor's syncs, and a lens has to answer. As soon as one of these ends, the answer is no.
+ */
+#define STROBE_CALM	25	/* pictures, 25 a second */
+struct strobe_calm { unsigned int picture, at, count; };
+static int strobe_may(struct strobe_calm *c, unsigned int newest, int lens, unsigned int since_sync, unsigned int now)
+{
+	if (newest != c->picture) {
+		c->picture = newest;
+		c->at = now;
+		c->count += c->count < STROBE_CALM;
+	}
+	if (!lens || since_sync > 100000 || now - c->at > 200000)
+		c->count = 0;
+	return c->count == STROBE_CALM;
+}
+
+/* What the driver shall do: 0, 1 or 2 as in its file. Without the argument "flash=" that is always 0, whatever the app wishes. A window begins when the focus is asked for (the shutter button is half pressed), when a photo waits, and after a photo with the flash. It ends when the flash is full and nobody waits for it. */
 struct strobe_window { unsigned int focus, again, told, since; int began, full; };
-static int strobe_wants(struct strobe_window *w, const struct strobe_state *is, unsigned int mode, unsigned int focus, unsigned int again, int photo, unsigned int now)
+static int strobe_wants(struct strobe_window *w, const struct strobe_state *is, int may, unsigned int mode, unsigned int focus, unsigned int again, int photo, unsigned int now)
 {
 	int asked = focus != w->focus || photo;
 
+	if (strobe->allowed < STROBE_UP || !may) {	/* what is asked for now counts later */
+		w->began = w->full = 0;
+		return 0;
+	}
 	if (mode == FLASH_NEVER || strobe->broken) {
 		w->began = 0;
 		w->focus = focus;
@@ -88,7 +112,7 @@ static int strobe_wants(struct strobe_window *w, const struct strobe_state *is, 
 		w->began = 0;
 	if (w->began && (!is->up || now - w->since > 5000000))	/* the driver has ended it already */
 		w->began = 0;
-	return w->began ? 2 : 1;
+	return w->began && strobe->allowed >= STROBE_CHARGE ? 2 : 1;
 }
 
 /* One answer of the driver */
@@ -123,6 +147,7 @@ static void strobe_work(volatile struct live_shared *s)
 {
 	static struct strobe_window window;
 	static struct strobe_state is;
+	static struct strobe_calm calm;
 	int fd = open(STROBE_FILE, O_RDWR), wrote = 0, charged = 0;
 	unsigned int again = 0;
 	char text[100] = { 0 };
@@ -135,11 +160,13 @@ static void strobe_work(volatile struct live_shared *s)
 	}
 	window.focus = s->wish.focus_start;
 	for (;; usleep(25000)) {	/* the CA has a new answer every 20 ms */
-		int wants, n;
+		int may = strobe_may(&calm, s->newest, s->able & (ABLE_APERTURE | ABLE_FOCUS), (ticks() - rd(0xf3c30038)) / 2, now_us()), wants, n;
 
-		if (strobe->busy)
+		if (strobe->busy) {	/* the driver is silent, and after the photo it begins with 0. Say everything again then */
+			wrote = -1;
 			continue;
-		wants = strobe_wants(&window, &is, s->wish.flash, s->wish.focus_start, strobe->again, s->photo_wanted != s->photo_taken && s->photo[s->photo_wanted % LIVE_PHOTOS].flash, now_us());
+		}
+		wants = strobe_wants(&window, &is, may, s->wish.flash, s->wish.focus_start, strobe->again, s->photo_wanted != s->photo_taken && s->photo[s->photo_wanted % LIVE_PHOTOS].flash, now_us());
 		if (wants != wrote && write(fd, &"012"[wants], 1) == 1) {	/* it may refuse for a moment */
 			wrote = wants;
 			if (wants == 2)
@@ -152,8 +179,8 @@ static void strobe_work(volatile struct live_shared *s)
 			continue;
 		}
 		strobe_seen(&window, &is);
-		if (is.sends < 2 && wrote == 2)
-			wrote = 1;	/* it ended the window by itself */
+		if (is.up && (int)is.sends < wrote)
+			wrote = is.sends;	/* it ended the window by itself, or there was a photo without the flash */
 		if (strobe->again != again || !is.up)
 			charged = 0;
 		again = strobe->again;
