@@ -326,8 +326,8 @@ def report(runs, rows=25, only=None):
     print(f"\n{len(good)} good runs, median per {unit} (range):  " + ",  ".join([text("ms", each(lambda r: busy(r, 0))), text("M instructions", each(lambda r: busy(r, 2))), text("k lines from memory", each(lambda r: busy(r, 4)), 1)])
           + (",  " + text("the machine's clock ms", [r["time"] for r in good], 0) if good[0]["time"] else ""))
     r = sorted(good, key=lambda r: busy(r, 0) / r["work"])[len(good) // 2]
-    per, total = r["work"], r["total"][0]
-    print(f"Tables: one run, per {unit}")
+    per, total = r["work"], r["total"][0] if only is None else r["process"].get(only, [1])[0]
+    print(f"Tables: one run, per {unit}" + (f", and shares of {only}" if only else ""))
     if only is None:
         show("process", r["process"], total, per, rows)
     show("thread", {k: x for k, x in r["thread"].items() if only in (None, k.split("\t")[0])}, total, per, rows)
@@ -347,6 +347,9 @@ def compare(a, b, rows=25, only=None):
         good = [r for r in runs if not r["faults"]]
         return sorted(good, key=lambda r: r["total"][0] / r["work"])[len(good) // 2], good
     (x, gx), (y, gy) = middle(a), middle(b)
+    for which, runs in ("before", a), ("after", b):
+        if runs[0].get("error", "?"):
+            print(f"{which}: {runs[0].get('error', 'ERROR: from a version of cost.py that did not check how much the loop devices read ahead')}")
     for name, i, digits in ("ms", 0, 2), ("M instructions", 2, 2), ("k lines from memory", 4, 1):
         vx, vy = ([(r["total"][i] - r["process"].get("idle", [0] * 10)[i]) / r["work"] for r in g] for g in (gx, gy))
         mx, my = statistics.median(vx), statistics.median(vy)
@@ -361,12 +364,23 @@ def compare(a, b, rows=25, only=None):
             print(f"{n:60.60} {d[k][1][0]:10.2f} {d[k][0][0]:+8.2f} {d[k][0][2]:+13.3f} {d[k][0][4]:+11.2f} {d[k][0][9]:+11.1f}")
 
 
+def read_ahead(m):
+    """An error if the loop devices do not read 128 KB ahead, as from a memory card. Too much of it costs LZ4, erofs and reclaim that the camera does not have"""
+    found = sorted(set(re.findall(r"^(\d+)\s*$", m.root("cat /sys/block/loop*/queue/read_ahead_kb"), re.M)))
+    if found == ["128"]:
+        return ""
+    error = f"ERROR: the loop devices read {' and '.join(found) or 'an unknown number of'} KB ahead, not 128. What this says about files, LZ4, erofs and reclaim is wrong for the camera: take commit 31f79cc and start the machine again"
+    print(error, flush=True)
+    return error
+
+
 def run(m, name, w, times, label="", rows=25, only=None):
     os.makedirs(FILES, exist_ok=True)
     runs, tables = [], {}
     m.pause()
     if "here" not in m.root("echo here", 4):
         sys.exit(f"the machine {m.name} does not answer")
+    wrong = read_ahead(m)
     w.once(m)
     for i in range(times):
         w.ready(m)
@@ -378,6 +392,7 @@ def run(m, name, w, times, label="", rows=25, only=None):
             m.pause()
         took = time.time() - start
         r |= analyse(m, CONTROL + ".result", tables)
+        r["error"] = wrong
         runs.append(r)
         idle = r["process"].get("idle", [0] * 10)
         print(f"{name} {i + 1}: {r['work']:.4g} {r['unit']}, " + (f"{r['time']} ms by the machine's clock, " if r["time"] else "") + f"{r['total'][0] - idle[0]:.0f} ms of processor, {r['total'][2] - idle[2]:.0f} M instructions, {r['total'][4]:.0f} k lines from memory | {', '.join(r['notes'])} ({took:.0f} s)"
@@ -385,6 +400,8 @@ def run(m, name, w, times, label="", rows=25, only=None):
     path = f"{SAVED}/{name}{'-' + label if label else ''}.json"
     json.dump(runs, open(path, "w"))
     report(runs, rows, only)
+    if wrong:
+        print("\n" + wrong)
     print(f"\nsaved as {os.path.relpath(path, ROOT)}")
     return not all(r["faults"] for r in runs)
 
@@ -393,7 +410,7 @@ def boot(name, label, rows, only, disk):
     """Starts a machine that counts from its first instruction on, waits for the home screen, and leaves it running. emu.sh is not in the repository: it starts android_card.sh try, and not more machines than this computer can bear."""
     os.makedirs(FILES, exist_ok=True)
     switch = next(l.split()[0] for l in open(f"{ROOT}/build/k-virt/System.map") if l.endswith(" T __switch_to\n"))
-    env = os.environ | dict(COUNTER="1", COST_START="0x" + switch, LD_PRELOAD=f"{ROOT}/build/instructions.so", LIFE="7200") | (dict(DISK=os.path.abspath(disk)) if disk else {})
+    env = os.environ | dict(COUNTER="1", COST_START="0x" + switch, LD_PRELOAD=f"{ROOT}/build/instructions.so", LIFE=os.environ.get("LIFE", "2400")) | (dict(DISK=os.path.abspath(disk)) if disk else {})
     for f in glob.glob(f"{android_shell.ROOT}/{name}.sh") + [CONTROL + ".ctl"]:
         if os.path.exists(f):
             os.remove(f)
@@ -408,6 +425,8 @@ def boot(name, label, rows, only, disk):
     m.counting, begin = True, time.time()
     # logcat sleeps until the line comes
     enter = f"nsenter -t {android_shell.INIT} -r -m -p -i -u /system/bin/sh -c"
+    # On a new data disk SystemUI crashes until an operation of an app is recorded (emu.sh does the same)
+    m.root(f"""(until {enter} 'PATH=/system/bin; pidof system_server && cmd appops set com.android.shell CAMERA allow'; do sleep 5; done > /dev/null 2>&1 < /dev/null &)""", 4)
     text = m.root(f"""until {enter} 'PATH=/system/bin logcat -b events -v monotonic -m 1 -e "wm_activity_launch_time.*{workloads.APP}/.HomeActivity"' 2> /dev/null | grep launch_time; do sleep 5; done""", 120)
     m.pause()
     r = workloads.result(1, "start", faults=[] if "launch_time" in text else ["no home screen"])
@@ -417,6 +436,7 @@ def boot(name, label, rows, only, disk):
         print(f"{at:8.1f} s  {what[:90]}")
     r["time"], r["marks"] = int(1000 * next((a for a, b in marks if "HomeActivity" in b), 0)), marks
     r |= analyse(m, CONTROL + ".result", {})
+    r["error"] = read_ahead(m)
     print(f"boot: {r['total'][0] - r['process']['idle'][0]:.0f} ms of processor, {r['total'][2]:.0f} M instructions ({time.time() - begin:.0f} s)" + "".join(f"\n   FAULT {f}" for f in r["faults"]))
     json.dump([r], open(f"{SAVED}/boot{'-' + label if label else ''}.json", "w"))
     report([r], rows, only)

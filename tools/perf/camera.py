@@ -143,8 +143,9 @@ def run(m, name, times, rows, label, profile):
         else:
             runs.append(r)
         print(f"{name} {i + 1 if i < times else 'with simpleperf'}: {r['work']:.4g} {r['unit']}, " + (f"{r['time']} ms, " if r["time"] else "") + f"{r['busy']} ms of processor, {r['read']:.1f} MB read | {', '.join(r['notes'])}" + "".join(f"\n   FAULT {f}" for f in r["faults"]), flush=True)
-    result = dict(name=name, runs=runs, shares=found if profile else {}, when=time.strftime("%F %T"), kernel=m.root("uname -v; cat /proc/cmdline"))
+    result = dict(name=name, runs=runs, shares=found if profile else {}, when=time.strftime("%F %T"), kernel=m.root("uname -v; cat /proc/cmdline"), ahead=sorted(set(m.root("cat /sys/block/loop*/queue/read_ahead_kb").split())))
     os.makedirs(SAVED, exist_ok=True)
+    print(f"the loop devices read {' and '.join(result['ahead'])} KB ahead (the emulated machine is set to 128)")
     path = f"{SAVED}/camera-{name}{'-' + label if label else ''}.json"
     json.dump(result, open(path, "w"))
     table(result, rows)
