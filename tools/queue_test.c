@@ -19,7 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MEM	"build/queue_test.memory"	/* the camera's memory from address 0 on. Only the place of the picture takes room on the disk */
+#define MEM	"memory"	/* the camera's memory from address 0 on. Only the place of the picture takes room on the disk */
 #define PRETEND	1
 #define SIMULATE
 static int sim_play(const unsigned int *op, unsigned int count) { return 0; }
@@ -39,7 +39,7 @@ static unsigned int slow_us;	/* the camera needs 20 times longer than a PC for a
 #define jpeg_lines(...) (usleep(slow_us), jpeg_lines(__VA_ARGS__))
 #include "../mainline/initramfs/still.h"
 
-#define MEMINFO "build/queue_test.meminfo"
+#define MEMINFO "meminfo"
 static int bad;
 #define CHECK(ok, ...) do { if (!(ok)) { bad++; printf("  BAD: " __VA_ARGS__); } } while (0)
 
@@ -158,12 +158,12 @@ static int deliver(unsigned int number, const struct run *r, volatile struct pla
 	unsigned char *file = room(JPEG_ROOM);
 	unsigned int size = picture_jpeg(file, JPEG_ROOM, 95, 0, r->wide ? LINES_16_9 : HEIGHT, r->half, place);
 	char name[40];
-	int fd = open("build/queue_test.new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	int fd = open("new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 
-	snprintf(name, sizeof(name), "build/queue_test.%u", number % LIVE_PHOTOS);
+	snprintf(name, sizeof(name), "photo%u", number % LIVE_PHOTOS);
 	if (!place->turn)	/* two files at once would take twice as long, and both write "new" */
 		return 2;
-	return write(fd, file, size) != (int)size || !size || rename("build/queue_test.new", name);
+	return write(fd, file, size) != (int)size || !size || rename("new", name);
 }
 
 static void test(struct run r)
@@ -196,7 +196,7 @@ static void test(struct run r)
 			unsigned int n = seen + 1, failed = shared.photo_error[n % LIVE_PHOTOS] == n;
 			char name[40];
 
-			snprintf(name, sizeof(name), "build/queue_test.%u", n % LIVE_PHOTOS);
+			snprintf(name, sizeof(name), "photo%u", n % LIVE_PHOTOS);
 			CHECK(failed == (n == r.fails), "photo %u %s\n", n, failed ? "failed" : "should have failed");
 			if (failed)
 				CHECK(access(name, F_OK), "photo %u failed, but there is a file\n", n);
@@ -309,7 +309,8 @@ int main(void)
 		{ "all work, 6 megapixels", 6, 1, 1000, .bend = 1, .grain = 3 }, { "all work, 12 megapixels, 16:9", 6, 2, 1000, .bend = 1, .wide = 1, .grain = 3 }, { "every third photo HDR", 9, 0, 1000, .grain = 1, .hdr = 3 }, { "only HDR", 5, 1, 1000, .hdr = 1 },
 		{ "the sensor fails", 9, 1, 1000, 4, SENSOR_FAILS }, { "the first one fails", 5, 1, 1000, 1, SENSOR_FAILS }, { "a process dies", 9, 1, 1000, 4, MAKER_DIES }, { "the last one fails", 7, 0, 1000, 7, MAKER_DIES },
 	};
-	int fd = open(MEM, O_RDWR | O_CREAT, 0600);
+	char folder[] = "build/queue_test.XXXXXX";	/* of its own: two tests at once took each other's photos */
+	int fd = mkdtemp(folder) && !chdir(folder) ? open(MEM, O_RDWR | O_CREAT, 0600) : -1;
 
 	setvbuf(stdout, 0, _IOLBF, 0);
 	if (fd < 0 || ftruncate(fd, 0) || ftruncate(fd, 0xc0000000))
@@ -321,6 +322,15 @@ int main(void)
 		test(runs[i]);
 	unlink(MEM);
 	unlink(MEMINFO);
+	for (unsigned int i = 0; i < LIVE_PHOTOS; i++) {
+		char name[16];
+
+		snprintf(name, sizeof(name), "photo%u", i);
+		unlink(name);
+	}
+	unlink("new");
+	if (chdir("../..") || rmdir(folder))
+		printf("the folder %s stays\n", folder);
 	printf("%s\n", bad ? "BAD" : "all good");
 	return !!bad;
 }
