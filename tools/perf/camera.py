@@ -4,6 +4,7 @@
 camera.py WORKLOAD.. [--runs=5]   for each: that many runs with their times and the processor time of all programs, then one more with simpleperf for the shares per process, library and function. About a minute each. --rows=N, --no-profile
 camera.py boot                    how long each part of the last start took, from card.sh on (read only: it starts nothing)
 camera.py memory                  is the memory slower while Settings scrolls? speed.c five times in peace, five times during slow swipes, five times in peace. 40 s, writes nothing
+camera.py loops                   what single instructions cost, and waiting for each other: tools/cost_loops.c three times, 10 s, writes nothing. For the prices in cost.c
 camera.py show FILE [FILE]        a saved result again, or two side by side
 --label=WORD names the file, build/cost/camera-WORKLOAD-WORD.json. For a change that can be switched off: measure, switch, measure with another label, and once more the first one.
 --emulated=NAME                   in a machine of android_card.sh try, to test this program. Those times say nothing about the camera."""
@@ -78,7 +79,12 @@ class Camera(Meter):
         return self.root(f"/tmp/press {steps}", seconds)
 
     def program(self, name):
-        self.session.program(name)
+        near = f"{os.path.dirname(HERE)}/{name}"  # beside a released copy of these tools
+        if os.path.exists(near):
+            self.session.cam.push(open(near, "rb").read(), f"/tmp/{name}")
+            self.session.run(f"chmod 755 /tmp/{name}")
+        else:
+            self.session.program(name)
         return f"/tmp/{name}"
 
 
@@ -197,6 +203,26 @@ def memory(m):
     return True
 
 
+def loops(m):
+    """The prices of single instructions, by the processor itself. Beside each what cost.c (model 2) charges today, worked out by hand"""
+    today = dict(zip(("two additions", "two additions, one needs the other", "addition, shifted in the next", "multiplication, addition", "multiplication, addition that needs it", "load, addition", "load, addition that needs it", "load, store of the same",
+                      "load that needs the last", "addition, load from there", "load of 2 (ldrd)", "load of 4 (ldm)", "push and pop of 4", "store", "compare, branch not taken", "compare, addition, branch not taken", "compare, branch taken", "compare, addition, branch taken",
+                      "branch", "call and return", "call through a register and return", "barrier (dmb ish)", "store, barrier", "load, barrier", "add to a counter (ldrex, add, strex, cmp, branch)", "the same between two barriers", "reading the thread's register",
+                      "float: addition", "float: addition that needs the last", "float: multiplication that needs the last", "float: multiply and add to the last", "float: division that needs the last", "float: compare, flags, branch not taken", "float: from r1, addition that needs it",
+                      "float: load, addition that needs it", "float: addition, back to r1, addition", "double: multiplication that needs the last"),
+                     (4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 4, 8, 16, 2, 4, 6, 4, 6, 2, 4, 4, 2, 4, 4, 10, 14, 2, 2, 8, 8, 16, 28, 12, 10, 6, 12, 14)))
+    program, found = m.program("cost_loops"), {}
+    for _ in range(3):
+        for l in m.root(program, 60).split("\n"):
+            if x := re.match(r"(.*\S)\s+([0-9.]+)\s*$", l):
+                found.setdefault(re.sub(r"\s+", " ", x[1]), []).append(float(x[2]))
+    lines = [f"{'ns':54}{'least':>8}{'most':>8}{'model 2':>9}"] + [f"{n:54}{min(v):8.2f}{max(v):8.2f}{today.get(n, ''):>9}" for n, v in found.items()]
+    os.makedirs(SAVED, exist_ok=True)
+    open(f"{SAVED}/camera-loops.txt", "w").write("\n".join(lines) + "\n")
+    print("\n".join(lines) + f"\nsaved as {os.path.relpath(SAVED, ROOT)}/camera-loops.txt")
+    return len(found) >= 40
+
+
 def beside(a, b):
     """Two results"""
     for title, of in ("ms, as Android measured it", lambda r: r["time"] or 0), ("ms of processor for each", lambda r: r["busy"] / r["work"]), ("ms from begin to end", lambda r: r["wall"]), ("MB read", lambda r: r["read"]):
@@ -217,8 +243,8 @@ if __name__ == "__main__":
     if words[:1] == ["show"]:
         sets = [json.load(open(p if os.path.exists(p) else f"{SAVED}/{p}.json")) for p in words[1:]]
         sys.exit(beside(*sets) if len(sets) == 2 else table(sets[0], rows))
-    if not words or any(w not in (*workloads.ALL, "boot", "memory") for w in words):
+    if not words or any(w not in (*workloads.ALL, "boot", "memory", "loops") for w in words):
         sys.exit(__doc__ + "\nThe workloads: " + ", ".join(f"{k} ({type(w).__doc__.splitlines()[0]})" for k, w in workloads.ALL.items()))
     m = emulated(options["emulated"]) if "emulated" in options else Camera()
-    good = [boot(m) is None if w == "boot" else memory(m) if w == "memory" else run(m, w, int(options.get("runs", 5)), rows, options.get("label", ""), "no-profile" not in options) for w in words]
+    good = [boot(m) is None if w == "boot" else memory(m) if w == "memory" else loops(m) if w == "loops" else run(m, w, int(options.get("runs", 5)), rows, options.get("label", ""), "no-profile" not in options) for w in words]
     sys.exit(not all(good))
