@@ -14,8 +14,8 @@
 
 #define FACES_W		320	/* The smallest face is FACE_SIZE / FACES_W of the picture's width: a thirteenth */
 #define FACES_H		(FACES_W * 9 / 16)
-#define FACES_LINE	512	/* from one line of the sums to the next */
-enum { FACES_HITS = 100, FACES_LEAST = 2 /* windows for a face */, FACES_NEAR = 4, FACES_FAR = 4, FACES_LOOKS = sizeof(face_looks) / sizeof(*face_looks), FACES_STEPS = sizeof(face_steps) / sizeof(*face_steps) };
+#define FACES_LINE	328	/* from one line of the sums to the next. Not a power of two: the lines of a window would push each other out of the cache */
+enum { FACES_HITS = 100, FACES_LEAST = 2 /* windows for a face */, FACES_FIELD = 16, FACES_AGAIN = 4, FACES_NEAR = 4, FACES_FAR = 4, FACES_LOOKS = sizeof(face_looks) / sizeof(*face_looks), FACES_STEPS = sizeof(face_steps) / sizeof(*face_steps) };
 
 struct face_finder {
 	unsigned char grey[FACES_H + 1][FACES_W + 4];
@@ -23,6 +23,7 @@ struct face_finder {
 	struct { int at, wide, down; } look[FACES_LOOKS];	/* where in the sums, from the window's corner */
 	struct { int x, y, size, windows; } hit[FACES_HITS];	/* sums of all windows that belong together. x and y: of the corner */
 	unsigned int hits, windows, looks;			/* the last two only for the test */
+	unsigned int field[(FACES_H - 1) / FACES_FIELD][(FACES_W - 1) / FACES_FIELD], again;	/* the picture of the last search in large fields, and how many looks ago that was, + 1 */
 };
 
 static void faces_prepare(struct face_finder *f)
@@ -31,21 +32,6 @@ static void faces_prepare(struct face_finder *f)
 		f->look[i].at = face_looks[i].y * FACES_LINE + face_looks[i].x;
 		f->look[i].wide = face_looks[i].w;
 		f->look[i].down = face_looks[i].h * FACES_LINE;
-	}
-}
-
-/* The grey copy of a picture with 640x360 points, U Y V Y. Each point is the mean of two neighbours. */
-static void faces_read(struct face_finder *f, const unsigned int *picture)
-{
-	for (unsigned int y = 0; y < FACES_H; y++) {
-		const unsigned int *from = picture + (divide(y * 360 * 2 + 360, FACES_H * 2)) * 320;
-		unsigned char *to = f->grey[y];
-
-		for (unsigned int x = 0, at = 65536 * 320 / FACES_W / 2; x < FACES_W; x++, at += 65536 * 320 / FACES_W) {
-			unsigned int uyvy = from[at >> 16];
-
-			to[x] = ((uyvy >> 8 & 255) + (uyvy >> 24)) >> 1;
-		}
 	}
 }
 
@@ -73,6 +59,43 @@ static void faces_sum(struct face_finder *f, int wide, int high, unsigned int st
 				to[x + 1] = above[x + 1] + line;
 			}
 	}
+}
+
+/* The grey copy of a picture with 640x360 points, U Y V Y. Each point is the mean of two neighbours. And its sums */
+static void faces_read(struct face_finder *f, const unsigned int *picture)
+{
+	for (unsigned int y = 0; y < FACES_H; y++) {
+		const unsigned int *from = picture + (divide(y * 360 * 2 + 360, FACES_H * 2)) * 320;
+		unsigned char *to = f->grey[y];
+
+		for (unsigned int x = 0, at = 65536 * 320 / FACES_W / 2; x < FACES_W; x++, at += 65536 * 320 / FACES_W) {
+			unsigned int uyvy = from[at >> 16];
+
+			to[x] = ((uyvy >> 8 & 255) + (uyvy >> 24)) >> 1;
+		}
+	}
+	faces_sum(f, FACES_W - 1, FACES_H - 1, 256);
+}
+
+/* A search costs 16 times what faces_read() does (counted with qemu), and most of the time a camera looks at something that stands still. So if no field of the picture is more than 2 of 255 brighter or darker than in the last search,
+ * its faces are still right. But not for longer than FACES_AGAIN looks. */
+static int faces_same(struct face_finder *f)
+{
+	enum { N = FACES_FIELD, DOWN = N * FACES_LINE };
+	int same = f->again && f->again < FACES_AGAIN;
+
+	for (int keep = 0; keep < 2 - same; keep++)
+		for (int y = 0; y < (FACES_H - 1) / N; y++)
+			for (int x = 0; x < (FACES_W - 1) / N; x++) {
+				const unsigned int *p = f->sums + y * DOWN + x * N, is = p[DOWN + N] - p[DOWN] - p[N] + p[0];
+
+				if (keep)
+					f->field[y][x] = is;
+				else if (is - f->field[y][x] + 2 * N * N > 4 * N * N)
+					same = 0;
+			}
+	f->again = same ? f->again + 1 : 1;
+	return same;
 }
 
 /* How many steps the window that begins here gets. A face gets all of them. */
@@ -143,7 +166,8 @@ static unsigned int faces_find(struct face_finder *f, struct live_face *to)
 
 			if (h < FACE_SIZE)
 				break;
-			faces_sum(f, w, h, steps[s]);
+			if (half || s)	/* faces_read() has made the first ones */
+				faces_sum(f, w, h, steps[s]);
 			for (int y = 0; y <= h - FACE_SIZE; y += down)
 				for (int x = 0, got; x <= w - FACE_SIZE; x += got >= FACES_NEAR ? 1 : FACES_FAR) {
 					got = faces_window(f, f->sums + y * FACES_LINE + x);

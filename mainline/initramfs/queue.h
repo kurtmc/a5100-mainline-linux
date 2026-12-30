@@ -2,24 +2,39 @@
 /*
  * Photos between the sensor and their files. A file takes longer than a photo (0.9 s with 6 megapixels, 2 to 3 s with 24, against 0.5 s), so several can wait here. serve.c uses it, tools/queue_test.c tests it on a PC.
  *
+ * A file is made in pieces of PIECE lines. Each process takes the next piece as soon as it has finished one, so all cores have work until the end, however busy each of them is with something else.
  * The hardware puts every picture in the same place, in memory that Linux does not use. When the next photo wants to go there, the processes that make the last one's file copy the lines that they still need
  * and go on with the copy. As long as nobody wants the place they read the picture where it is, so a single photo costs no copy.
- * A copy has up to 51 MB, for every size of the file, because it is the picture as the hardware made it. If the memory is short, the next photo waits until the file before it is finished. So a full queue makes the camera slower, and no photo is lost.
+ * A copy has up to 48 MB, for every size of the file, because it is the picture as the hardware made it. If the memory is short, the next photo waits until the file before it is finished. So a full queue makes the camera slower, and no photo is lost.
  * The files are made one after the other, in the order of the photos, because each needs all the cores it can get.
  */
 #include "../android/camera/shared.h"
+#include "wait.h"
 
-#define QUEUE_PARTS	4		/* processes that make a file together (picture_jpeg) */
-#define QUEUE_COPY	(PICTURE_SIZE / 1024 / 16 * 17)	/* KB. The parts overlap a little */
+#define MAKERS		4		/* processes that make a file together (picture_file in still.h) */
+#define QUEUE_PARTS	(MAKERS + 1)	/* those, and the one that has started them: it makes the small picture */
+#define QUEUE_COPY	(PICTURE_SIZE / 1024)	/* KB */
 #define QUEUE_SPARE	(160 << 10)	/* KB that have to stay for Android after a copy. With less it throws programs out of its memory and reads them from the card again */
 
-enum { QUEUE_ROW = WIDTH / 2, QUEUE_PAGES = 128 };	/* words in a line. So many lines are whole pages of memory */
+enum { PIECE = 128, PIECES = (HEIGHT + PIECE - 1) / PIECE, PIECE_ROOM = 2 << 20 };	/* so many lines are whole pages of memory */
+enum { QUEUE_ROW = WIDTH / 2 };	/* words in a line */
 
 /* What they and the main process tell each other about one photo */
 struct place {
 	volatile int turn;			/* all older files are finished: go on */
 	volatile int leave;			/* the next photo wants the place */
 	volatile int left[QUEUE_PARTS];		/* 1: does not read there any more */
+};
+
+/* What the processes that make a file tell each other. "Lines" here are those of the hardware's picture, blocks have PIECE of them */
+struct making {
+	volatile int next;			/* the first piece that nobody has begun */
+	volatile int at[MAKERS];		/* the piece that each of them makes */
+	volatile unsigned int size[PIECES];	/* of a finished piece. PIECE_ROOM and more: it has no room */
+	volatile int fresh[PIECES];		/* of each block of the picture's memory: 0: the caches can have something older, 1: somebody does something about it, 2: they have not */
+	volatile int since;			/* the copy begins with this line, + 1. 0: there is none */
+	volatile int begun, copied;		/* blocks of it */
+	volatile int freed;			/* blocks of it that nobody needs any more */
 };
 
 /* The main process' side */
@@ -82,6 +97,7 @@ static void queue_step(struct queue *q, volatile struct live_shared *s)
 			s->photo_error[at] = number;
 		__sync_synchronize();
 		s->photo_done = q->done = number;
+		wake(&s->photo_done);
 		q->place[(number + 1) % LIVE_PHOTOS].turn = 1;
 	}
 }
@@ -108,78 +124,145 @@ static int queue_free(struct queue *q)
 	return 0;
 }
 
-/* One of the processes that make a file, for the lines FROM to TO of it. It gets them eight at a time. */
+/* One of the processes that make a file */
 struct part {
 	volatile struct place *place;		/* 0: nobody else wants the picture's memory */
+	volatile struct making *making;
 	int number;				/* which of them */
 	void (*read)(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int lines);
-	const volatile unsigned int *picture;	/* the photo's first line, also if only a copy of later ones is there */
+	const volatile unsigned int *picture;	/* the photo's first line */
+	unsigned int *copy;			/* room for the hardware's whole picture. It takes memory only where something is written. 0: there is none */
 	unsigned int lines, high;		/* of the picture and of the file */
-	unsigned int from, to;
+	unsigned int pieces, each;		/* of the file, and how many of its lines a piece has */
+	unsigned int more;			/* lines on both sides of a piece that it needs, too */
+	unsigned int from, to;			/* the piece, with those */
 	unsigned int *band;			/* room for eight lines */
-	char *copy;
-	int since;				/* the copy's first line that is still there */
-	int stays;				/* there was no memory */
+	int styled;				/* part_styled() in still.h is in the middle of a piece */
 };
 
-/* The lines of the picture from which the file's lines from "line" on are made. finish.h looks at two more on each side, and medium.h reads 14 for eight. */
-static void part_reach(const struct part *p, unsigned int line, int *from, int *to)
+/* The hardware has written a picture without the caches' knowledge. This has to come before the first look at these of its lines. Whoever needs a block first does it. */
+static void part_fresh(volatile struct making *m, int from, int to)
 {
+	for (int i = from / PIECE; i * PIECE < to; i++) {
+		if (m->fresh[i] == 2)
+			continue;
+		if (!__sync_bool_compare_and_swap(&m->fresh[i], 0, 1))
+			for (unsigned int begin = now_us(); m->fresh[i] != 2 && now_us() - begin < 100000;)	/* it takes 4 ms. Twice does no harm */
+				usleep(300);
+		if (m->fresh[i] == 2)
+			continue;
+		picture_fresh(PICTURE + i * PIECE * QUEUE_ROW * 4, (i < PIECES - 1 ? PIECE : HEIGHT - i * PIECE) * QUEUE_ROW * 4);
+		__sync_synchronize();
+		m->fresh[i] = 2;
+	}
+	__sync_synchronize();
+}
+
+/* The lines from which the file's lines "line" to before "end" are made. finish.h looks at two more on each side, and medium.h reads 14 for eight. */
+static void part_reach(const struct part *p, unsigned int line, unsigned int end, int *from, int *to)
+{
+	const int above = (HEIGHT - p->lines) / 2;
+
 	*from = divide(line * p->lines, p->high) - 3;
-	*to = divide(p->to * p->lines, p->high) + 6;
+	*to = divide(end * p->lines, p->high) + 6;
 	*from = *from < 0 ? 0 : *from;
 	*to = *to > (int)p->lines ? (int)p->lines : *to;
 	unbend_reach(from, to, p->lines);
+	*from += above;
+	*to += above;
 }
 
-/* The photographer waits for this. So it copies the picture as it is, and all work on it comes later. */
+static void part_copy(struct part *p, int from, int to)
+{
+	const int above = (HEIGHT - p->lines) / 2;
+
+	if (from >= to)
+		return;
+	part_fresh(p->making, from, to);
+	copy_lines(p->copy + from * QUEUE_ROW, p->picture + (from - above) * QUEUE_ROW, (to - from) * QUEUE_ROW * 4);
+}
+
+/* The photographer waits for this. So it copies the picture as it is, and all work on it comes later. line: the first one that is still to do of the piece, p->to: it is finished.
+ * The rest of its own piece each process copies itself. What nobody has begun they copy together. */
 static void part_leave(struct part *p, unsigned int line)
 {
-	int from, to;
+	volatile struct making *m = p->making;
+	unsigned int next = m->next * p->each;
+	int since, end, from, to;
 
-	part_reach(p, line, &from, &to);
-	p->copy = mmap(0, (to - from) * QUEUE_ROW * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	p->stays = p->copy == MAP_FAILED;
-	if (p->stays) {
-		p->copy = 0;
-		return;
+	part_reach(p, next > p->high ? p->high : next > p->more ? next - p->more : 0, p->high, &since, &end);
+	if (next >= p->high)
+		since = HEIGHT;	/* all are begun */
+	__sync_bool_compare_and_swap(&m->since, 0, since + 1);
+	since = m->since - 1;
+	if (line < p->to) {
+		part_reach(p, line, p->to, &from, &to);
+		part_copy(p, from, to < since ? to : since);
 	}
-	copy_lines((unsigned int *)p->copy, p->picture + from * QUEUE_ROW, (to - from) * QUEUE_ROW * 4);
-	p->picture = (unsigned int *)p->copy - from * QUEUE_ROW;
-	p->since = from;
+	for (int i; since + (i = __sync_fetch_and_add(&m->begun, 1)) * PIECE < end; __sync_fetch_and_add(&m->copied, 1))
+		part_copy(p, since + i * PIECE, since + (i + 1) * PIECE < end ? since + (i + 1) * PIECE : end);
 	__sync_synchronize();
 	p->place->left[p->number] = 1;
+	for (; since + m->copied * PIECE < end; usleep(500)) ;
+	__sync_synchronize();
+	p->picture = p->copy + (HEIGHT - p->lines) / 2 * QUEUE_ROW;
 }
+
+static int part_leaves(const struct part *p) { return p->place && p->place->leave && p->copy && !p->place->left[p->number]; }
 
 /* Waits for the older files */
 static void part_begin(struct part *p)
 {
 	while (p->place && !p->place->turn) {
-		if (p->place->leave && !p->copy && !p->stays)
-			part_leave(p, p->from);
-		usleep(p->copy ? 10000 : 4000);
+		if (part_leaves(p))
+			part_leave(p, p->to);
+		usleep(p->place->left[p->number] ? 10000 : 4000);
 	}
+}
+
+/* The next piece of the file for this process. Returns its number, or -1 if there is none. */
+static int part_next(struct part *p)
+{
+	volatile struct making *m = p->making;
+	const int n = __sync_fetch_and_add(&m->next, 1);
+	int least = n, from, to;
+
+	m->at[p->number] = n;
+	if (n >= (int)p->pieces)
+		return -1;
+	p->from = n * p->each - (n ? p->more : 0);
+	p->to = (n + 1) * p->each + p->more < p->high ? (n + 1) * p->each + p->more : p->high;
+	p->styled = 0;
+	if (p->place && p->place->left[p->number]) {	/* give back what was read of the copy */
+		for (int i = 0; i < MAKERS; i++)
+			least = m->at[i] < least ? m->at[i] : least;
+		part_reach(p, least ? least * p->each - p->more : 0, p->high, &from, &to);
+		for (int i = m->freed; i < from / PIECE; i = m->freed)
+			if (__sync_bool_compare_and_swap(&m->freed, i, i + 1))
+				syscall(__NR_madvise, p->copy + i * PIECE * QUEUE_ROW, PIECE * QUEUE_ROW * 4, MADV_REMOVE);
+	}
+	return n;
 }
 
 static const unsigned int *part_lines(struct part *p, unsigned int line)
 {
 	int from, to;
 
-	if (p->place && p->place->leave && !p->copy && !p->stays)
+	if (part_leaves(p))
 		part_leave(p, line);
-	if (p->copy) {	/* what was read is not needed any more */
-		part_reach(p, line, &from, &to);
-		for (; from - p->since >= QUEUE_PAGES; p->since += QUEUE_PAGES, p->copy += QUEUE_PAGES * QUEUE_ROW * 4)
-			syscall(__NR_madvise, p->copy, QUEUE_PAGES * QUEUE_ROW * 4, MADV_DONTNEED);
+	if (!p->place || !p->place->left[p->number]) {
+		part_reach(p, line, line + 8, &from, &to);
+		part_fresh(p->making, from, to);
 	}
 	p->read(p->band, p->picture, line, p->lines);
 	return p->band;
 }
 
-static void part_end(struct part *p)
+/* It does not read there any more. */
+static void part_end(volatile struct place *place, int number)
 {
-	if (!p->place)
+	if (!place)
 		return;
 	__sync_synchronize();
-	p->place->left[p->number] = 1;
+	place->left[number] = 1;
 }

@@ -1,0 +1,55 @@
+The way of a VFP or NEON instruction that traps, without the list of hooks and its lock.
+--- a/arch/arm/kernel/traps.c
++++ b/arch/arm/kernel/traps.c
+@@ -442,6 +442,17 @@
+ 	return fn ? fn(regs, instr) : 1;
+ }
+ 
++#ifdef CONFIG_VFP
++extern int vfp_undefined(struct pt_regs *regs, u32 instr);
++#else
++static inline int vfp_undefined(struct pt_regs *regs, u32 instr) { return 1; }
++#endif
++#ifdef CONFIG_NEON
++extern bool neon_quick(struct pt_regs *regs, u32 instr);
++#else
++static inline bool neon_quick(struct pt_regs *regs, u32 instr) { return false; }
++#endif
++
+ asmlinkage void do_undefinstr(struct pt_regs *regs)
+ {
+ 	unsigned int instr;
+@@ -478,6 +489,17 @@
+ 		instr = __mem_to_opcode_arm(instr);
+ 	}
+ 
++	/*
++	 * Of these there are thousands in a second: NEON on a processor without
++	 * it, and the first VFP instruction after each switch between threads.
++	 * No other hook takes them.
++	 */
++	if (user_mode(regs) && (instr & 0x0c000e00) == 0x0c000a00) {
++		if (neon_quick(regs, instr) || !vfp_undefined(regs, instr))
++			return;
++		goto die_sig;
++	}
++
+ 	if (call_undef_hook(regs, instr) == 0)
+ 		return;
+ 
+--- a/arch/arm/vfp/vfpmodule.c
++++ b/arch/arm/vfp/vfpmodule.c
+@@ -830,6 +830,13 @@
+ 	return 0;
+ }
+ 
++/* do_undefinstr() comes here straight, without the list of hooks. */
++int vfp_undefined(struct pt_regs *regs, u32 trigger);
++int vfp_undefined(struct pt_regs *regs, u32 trigger)
++{
++	return vfp_support_entry(regs, trigger);
++}
++
+ static struct undef_hook neon_support_hook[] = {{
+ 	.instr_mask	= 0xfe000000,
+ 	.instr_val	= 0xf2000000,

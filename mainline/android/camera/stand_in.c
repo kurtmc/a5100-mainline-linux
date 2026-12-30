@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include "decide.h"
@@ -187,6 +188,7 @@ int main(int n, char **a)
 			if (give_all(a[1], number, l->photo[number % LIVE_PHOTOS].raw))
 				l->photo_error[number % LIVE_PHOTOS] = number;
 			l->photo_done = number;
+			syscall(SYS_futex, &l->photo_done, 1 /* wake */, 100, 0, 0, 0);
 		}
 		if (l->photo_wanted != l->photo_taken && l->state.focus != FOCUS_SEARCHES && focus_seen == l->wish.focus_start) {	/* else it waits for the focus */
 			unsigned number = l->photo_taken + 1, before = finished[(number - 1) % LIVE_PHOTOS];
@@ -276,5 +278,6 @@ int main(int n, char **a)
 		l->picture_us[(count + 1) % LIVE_PICTURES] = at * 1000;
 		__sync_synchronize();
 		l->newest = ++count;
+		syscall(SYS_futex, &l->newest, 1, 100, 0, 0, 0);
 	}
 }

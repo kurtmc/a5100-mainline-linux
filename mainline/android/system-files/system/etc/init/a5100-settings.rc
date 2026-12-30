@@ -7,4 +7,7 @@ service a5100-settings /system/bin/sh /system/etc/a5100-settings.sh
     disabled
 
 on property:sys.boot_completed=1
+    # for watch.sh, outside of Android
+    write /dev/a5100/up 1
+    mkdir /data/a5100/settings 0755 shell shell
     start a5100-settings

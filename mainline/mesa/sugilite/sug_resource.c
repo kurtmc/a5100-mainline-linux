@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Pictures are tiles of 8x8 points for the chip. The processor always gets lines of points: a copy that is put in order on the way.
- * A picture that others see (a window) has lines in shared memory, and the chip's copy engine goes between them and the tiles.
- * Memory for tiles is only taken when something is drawn or read. A picture that others see gives it back at every flush, because all programs together have little.
+ * A picture that others see (a window) has tiles in shared memory if the kernel agrees. Otherwise it has lines there, and the chip's copy engine goes between them and tiles of our own.
+ * Memory for these is only taken when something is drawn or read, and given back at every flush, because all programs together have little.
  */
 #include "sug.h"
 
+#include <errno.h>
 #include <unistd.h>
 #include <xf86drm.h>
 
@@ -97,7 +98,6 @@ make_lines(struct sug_resource *res)
    res->lines_stride = align(p->width0, LINE_POINTS);
    res->lines_offset = 0;
    res->lines = sug_bo_new(sug_screen(p->screen), res->lines_stride * align(p->height0, 8) * util_format_get_blocksize(p->format), false);
-   res->lines_old = true;
    return res->lines != NULL;
 }
 
@@ -144,7 +144,6 @@ from_handle(struct pipe_screen *screen, const struct pipe_resource *template, st
    res->lines = sug_bo_import(sug_screen(screen), handle->handle);
    res->lines_offset = handle->offset;
    res->lines_stride = handle->stride / bytes;
-   res->tiles_old = true;
    if (res->lines && handle->stride % (LINE_POINTS * bytes) == 0 && handle->offset % 8 == 0 && res->lines_stride >= template->width0 &&
        (uint64_t)handle->offset + handle->stride * align(template->height0, 8) <= res->lines->size && lay_out(res))
       return &res->base;
@@ -202,17 +201,32 @@ sug_resource_screen_init(struct sug_screen *screen)
 
 /* --- Lines and tiles --- */
 
+static unsigned height_of(const struct sug_resource *res) { return align(res->base.height0, 8); }
+static bool in_place(const struct sug_resource *res) { return res->lines && res->bo == res->lines; }
+
+/* Some lines of a shared picture go from the lines to the tiles or back */
 static void
-convert(struct sug_context *ctx, struct sug_resource *res, bool to_tiles)
+convert(struct sug_context *ctx, struct sug_resource *res, struct sug_rows rows, bool to_tiles)
 {
-   uint32_t size = align(res->base.height0, 8) << 16 | res->lines_stride, tiles = res->bo->address + res->level[0].offset, lines = res->lines->address + res->lines_offset;
-   uint32_t format = util_format_get_blocksize(res->base.format) == 2 ? SUGILITE_RGBA4 : SUGILITE_RGBA8;
-   struct drm_sugilite_submit job = { .kind = SUGILITE_COPY, .copy = {
+   unsigned bytes = util_format_get_blocksize(res->base.format), first = rows.from * res->lines_stride * bytes;
+   uint32_t size = (uint32_t)(rows.to - rows.from) << 16 | res->lines_stride, tiles = res->bo->address + res->level[0].offset + first, lines = res->lines->address + res->lines_offset + first;
+   uint32_t format = bytes == 2 ? SUGILITE_RGBA4 : SUGILITE_RGBA8;
+   struct drm_sugilite_step step = { .kind = SUGILITE_COPY, .copy = {
       .from = to_tiles ? lines : tiles, .to = to_tiles ? tiles : lines, .size_from = size, .size_to = size,
       .config = SUGILITE_COPY_FROM(format) | SUGILITE_COPY_TO(format) | (to_tiles ? SUGILITE_COPY_TO_TILES : 0) } };
-   struct sug_bo *bos[2] = { res->bo, res->lines };
 
-   sug_submit(ctx, &job, bos, 2);
+   sug_add_step(ctx, &step);
+   sug_use(ctx, res->bo);
+   sug_use(ctx, res->lines);
+}
+
+/* Lets others see what was drawn */
+static void
+write_lines(struct sug_context *ctx, struct sug_resource *res)
+{
+   if (res->bo && !in_place(res) && res->drawn.from < res->drawn.to)
+      convert(ctx, res, res->drawn, false);
+   res->drawn = (struct sug_rows){ 0 };
 }
 
 static void
@@ -220,18 +234,39 @@ let_go(struct sug_context *ctx, struct sug_resource *res)
 {
    struct pipe_resource *p = &res->base;
 
-   ctx->base.flush_resource(&ctx->base, p);
+   write_lines(ctx, res);
    sug_bo_reference(&res->bo, NULL);
-   res->tiles_old = true;
+   res->good = (struct sug_rows){ 0 };
    ctx->dirty |= SUG_DIRTY_FB | SUG_DIRTY_TEX;
    pipe_resource_reference(&p, NULL);
 }
 
-bool
-sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res)
+/* What does the shared memory hold? Asked again after each flush, because others may have changed it. */
+static void
+look(struct sug_context *ctx, struct sug_resource *res)
 {
-   if (!take_memory(ctx, res))
-      return false;
+   struct drm_sugilite_gem_info info = { .handle = res->lines->handle };
+   uint32_t size = height_of(res) << 16 | res->lines_stride;
+
+   if (res->lines_offset || res->level[0].stride != res->lines_stride || drmIoctl(ctx->screen->fd, DRM_IOCTL_SUGILITE_GEM_INFO, &info) || !info.tiles)
+      return;
+   if (info.tiles != size && info.tiles != SUGILITE_BLANK) {     /* tiles of another shape: then the kernel has to make lines */
+      struct drm_sugilite_gem_sync sync = { .handle = res->lines->handle, .to = SUGILITE_SYNC_FOR_CPU, .size = res->lines->size };
+      drmIoctl(ctx->screen->fd, DRM_IOCTL_SUGILITE_GEM_SYNC, &sync);
+      return;
+   }
+   if (info.tiles == SUGILITE_BLANK && !ctx->screen->tiles)
+      return;
+   sug_bo_reference(&res->bo, res->lines);
+   res->bo->cached = true;
+   res->good = (struct sug_rows){ 0, ~0 };
+   res->told = info.tiles == size;
+   ctx->dirty |= SUG_DIRTY_FB | SUG_DIRTY_TEX;
+}
+
+bool
+sug_shared_tiles(struct sug_context *ctx, struct sug_resource *res, unsigned from, unsigned to, bool change)
+{
    if (res->lines && !_mesa_set_search(ctx->seen_by_others, res)) {
       /* The program may have deleted some of the others already, and never flush. Android's system process does that with its previews of the apps. */
       set_foreach(ctx->seen_by_others, e) {
@@ -243,10 +278,36 @@ sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res)
       }
       _mesa_set_add(ctx->seen_by_others, res);
       p_atomic_inc(&res->base.reference.count);
+      look(ctx, res);
    }
-   if (res->tiles_old)
-      convert(ctx, res, true);
-   res->tiles_old = false;
+   if (!take_memory(ctx, res))
+      return false;
+   if (!res->lines)
+      return true;
+
+   struct sug_rows rows = { from & ~7, MIN2(align(MIN2(to, 0xfff8), 8), height_of(res)) }, *good = &res->good;
+   if (rows.from < good->from || rows.to > good->to) {
+      if (good->from >= good->to) {
+         convert(ctx, res, rows, true);
+         *good = rows;
+      } else {
+         if (rows.from < good->from) convert(ctx, res, (struct sug_rows){ rows.from, good->from }, true);
+         if (rows.to > good->to) convert(ctx, res, (struct sug_rows){ good->to, rows.to }, true);
+         *good = (struct sug_rows){ MIN2(rows.from, good->from), MAX2(rows.to, good->to) };
+      }
+   }
+   if (!change)
+      return true;
+   if (in_place(res) && !res->told) {
+      struct drm_sugilite_gem_tiles tell = { .handle = res->lines->handle, .tiles = height_of(res) << 16 | res->lines_stride, .bytes = util_format_get_blocksize(res->base.format) };
+      if (drmIoctl(ctx->screen->fd, DRM_IOCTL_SUGILITE_GEM_TILES, &tell))
+         mesa_loge("sugilite: the kernel does not take tiles: %s", strerror(errno));
+      res->told = true;
+   }
+   if (res->drawn.from >= res->drawn.to)
+      res->drawn = rows;
+   else
+      res->drawn = (struct sug_rows){ MIN2(rows.from, res->drawn.from), MAX2(rows.to, res->drawn.to) };
    return true;
 }
 
@@ -265,45 +326,47 @@ invalidate_resource(struct pipe_context *pctx, struct pipe_resource *p)
    if (p->target == PIPE_BUFFER || p->last_level || p->array_size > 1)
       return;
    if (res->lines) {
-      res->tiles_old = false;   /* no need to bring them up to date */
+      res->good = (struct sug_rows){ 0, ~0 };   /* no need to bring the tiles up to date */
       return;
    }
    sug_bo_reference(&res->bo, NULL);
    sug_context(pctx)->dirty |= SUG_DIRTY_FB | SUG_DIRTY_TEX;
 }
 
-void
-sug_resource_drawn(struct sug_resource *res)
-{
-   if (res->lines)
-      res->lines_old = true;
-}
-
-static void
-flush_resource(struct pipe_context *pctx, struct pipe_resource *p)
-{
-   struct sug_context *ctx = sug_context(pctx);
-   struct sug_resource *res = sug_resource(p);
-
-   if (!res->lines || !res->lines_old || !res->bo)
-      return;
-   res->lines_old = false;
-   sug_flush(ctx);
-   convert(ctx, res, false);
-}
+static void flush_resource(struct pipe_context *pctx, struct pipe_resource *p) { write_lines(sug_context(pctx), sug_resource(p)); }
 
 /* --- For the processor --- */
 
 static const uint8_t z_order[8] = { 0, 1, 4, 5, 16, 17, 20, 21 };
 
+/*
+ * Tile by tile. A whole tile is put together in the processor's cache and goes
+ * to or from the memory from its first byte to its last, several words at a
+ * time: that memory is not cached, and single points in the order of the lines
+ * would each go their own way to the memory chip.
+ */
 #define TILES(type) \
-   for (int y = 0; y < box->height; y++) { \
-      type *line = (type *)(lines + (size_t)y * lines_stride); \
-      unsigned ty = box->y + y; \
-      type *row = (type *)tiles + (size_t)(ty & ~7u) * stride + 2 * z_order[ty & 7]; \
-      if (to_tiles) for (int x = 0; x < box->width; x++) { unsigned tx = box->x + x; row[(tx & ~7u) * 8 + z_order[tx & 7]] = line[x]; } \
-      else for (int x = 0; x < box->width; x++) { unsigned tx = box->x + x; line[x] = row[(tx & ~7u) * 8 + z_order[tx & 7]]; } \
+   for (unsigned ty = box->y, end = box->y + box->height; ty < end; ty = (ty | 7) + 1) { \
+      unsigned rows = MIN2(8 - (ty & 7), end - ty); \
+      for (unsigned tx = box->x, right = box->x + box->width; tx < right; tx = (tx | 7) + 1) { \
+         unsigned columns = MIN2(8 - (tx & 7), right - tx); \
+         type *line = (type *)(lines + (size_t)(ty - box->y) * lines_stride) + (tx - box->x), *there = (type *)tiles + (size_t)(ty & ~7u) * stride + (tx & ~7u) * 8; \
+         bool whole = rows == 8 && columns == 8; \
+         struct burst burst[2 * sizeof(type)]; \
+         type *t = whole ? (type *)burst : there; \
+         if (whole && !to_tiles) for (unsigned i = 0; i < ARRAY_SIZE(burst); i++) burst[i] = ((struct burst *)there)[i]; \
+         for (unsigned y = 0; y < rows; y++, line = (type *)((uint8_t *)line + lines_stride)) { \
+            type *row = t + 2 * z_order[(ty & 7) + y]; \
+            if (whole && to_tiles) row[0] = line[0], row[1] = line[1], row[4] = line[2], row[5] = line[3], row[16] = line[4], row[17] = line[5], row[20] = line[6], row[21] = line[7]; \
+            else if (whole) line[0] = row[0], line[1] = row[1], line[2] = row[4], line[3] = row[5], line[4] = row[16], line[5] = row[17], line[6] = row[20], line[7] = row[21]; \
+            else if (to_tiles) for (unsigned x = 0; x < columns; x++) row[z_order[(tx & 7) + x]] = line[x]; \
+            else for (unsigned x = 0; x < columns; x++) line[x] = row[z_order[(tx & 7) + x]]; \
+         } \
+         if (whole && to_tiles) for (unsigned i = 0; i < ARRAY_SIZE(burst); i++) ((struct burst *)there)[i] = burst[i]; \
+      } \
    }
+
+struct burst { uint32_t words[8]; };
 
 static void
 tile(uint8_t *tiles, unsigned stride, uint8_t *lines, unsigned lines_stride, const struct pipe_box *box, unsigned bytes, bool to_tiles)
@@ -313,6 +376,15 @@ tile(uint8_t *tiles, unsigned stride, uint8_t *lines, unsigned lines_stride, con
    case 2: TILES(uint16_t) break;
    default: TILES(uint32_t) break;
    }
+}
+
+/* The bytes of the tiles that a box touches */
+static void
+sync_box(struct sug_resource *res, unsigned level, const struct pipe_box *box, bool for_chip)
+{
+   unsigned row = res->level[level].stride * 8 * util_format_get_blocksize(res->base.format), from = box->y / 8 * row, to = DIV_ROUND_UP(box->y + box->height, 8) * row;
+   if (res->bo->cached)
+      sug_bo_sync(res->bo, for_chip, res->level[level].offset + box->z * res->level[level].layer + from, to - from);
 }
 
 static bool
@@ -352,7 +424,7 @@ map(struct pipe_context *pctx, struct pipe_resource *p, unsigned level, unsigned
    if (p->target != PIPE_BUFFER) {
       if (usage & (PIPE_MAP_DIRECTLY | PIPE_MAP_PERSISTENT))
          return NULL;
-      if (!sug_resource_tiles(ctx, res))
+      if (!sug_resource_tiles(ctx, res, 0, ~0, usage & PIPE_MAP_WRITE))
          return NULL;
    }
    if (!get_ready(ctx, res, usage) || !(m = sug_bo_map(res->bo)))
@@ -369,6 +441,7 @@ map(struct pipe_context *pctx, struct pipe_resource *p, unsigned level, unsigned
 
    t->base.stride = align(box->width * bytes, 4);
    t->base.layer_stride = (uintptr_t)t->base.stride * box->height;
+   sync_box(res, level, box, false);
    t->lines = MALLOC(t->base.layer_stride * box->depth);
    if ((usage & PIPE_MAP_READ) || !(usage & (PIPE_MAP_DISCARD_RANGE | PIPE_MAP_DISCARD_WHOLE_RESOURCE)))
       for (int z = 0; z < box->depth; z++)
@@ -387,12 +460,12 @@ unmap(struct pipe_context *pctx, struct pipe_transfer *p)
 
    if (t->lines) {
       /* The tiles may have been given back since map() */
-      bool there = !(p->usage & PIPE_MAP_WRITE) || res->bo || (sug_resource_tiles(ctx, res) && get_ready(ctx, res, PIPE_MAP_WRITE));
-      uint8_t *m = there && p->usage & PIPE_MAP_WRITE ? sug_bo_map(res->bo) : NULL;
+      bool had = res->bo != NULL, there = p->usage & PIPE_MAP_WRITE && sug_resource_tiles(ctx, res, 0, ~0, true) && (had || get_ready(ctx, res, PIPE_MAP_WRITE));
+      uint8_t *m = there ? sug_bo_map(res->bo) : NULL;
       if (m) {
          for (int z = 0; z < p->box.depth; z++)
             tile(m + res->level[p->level].offset + (p->box.z + z) * res->level[p->level].layer, res->level[p->level].stride, t->lines + z * p->layer_stride, p->stride, &p->box, util_format_get_blocksize(res->base.format), true);
-         sug_resource_drawn(res);
+         sync_box(res, p->level, &p->box, true);
       }
       FREE(t->lines);
    }
@@ -410,12 +483,13 @@ texture_subdata(struct pipe_context *pctx, struct pipe_resource *p, unsigned lev
    uint8_t *m;
 
    if (box->width == p->width0 && box->height == p->height0 && !p->last_level && p->array_size <= 1)
-      usage |= PIPE_MAP_DISCARD_WHOLE_RESOURCE, res->tiles_old = false;
-   if (!sug_resource_tiles(ctx, res) || !get_ready(ctx, res, usage | PIPE_MAP_WRITE) || !(m = sug_bo_map(res->bo)))
+      usage |= PIPE_MAP_DISCARD_WHOLE_RESOURCE, res->good = (struct sug_rows){ 0, ~0 };
+   if (!sug_resource_tiles(ctx, res, box->y, box->y + box->height, true) || !get_ready(ctx, res, usage | PIPE_MAP_WRITE) || !(m = sug_bo_map(res->bo)))
       return;
+   sync_box(res, level, box, false);
    for (int z = 0; z < box->depth; z++)
       tile(m + res->level[level].offset + (box->z + z) * res->level[level].layer, res->level[level].stride, (uint8_t *)data + z * layer_stride, stride, box, util_format_get_blocksize(p->format), true);
-   sug_resource_drawn(res);
+   sync_box(res, level, box, true);
 }
 
 /* --- Copies with the 3D part --- */

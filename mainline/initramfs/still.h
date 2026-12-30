@@ -25,7 +25,7 @@
 #define MARK		10
 #define PATIENCE	300000		/* us */
 #define TABLE		0x952d3f00	/* develop.ops reads it, tools/still_replay.py gets it from the recording */
-#define CORES		QUEUE_PARTS
+#define CORES		MAKERS
 #ifdef PRETEND			/* a test on a PC: no wait fails, and there is no 2 MHz counter */
 #define ticks()		(now_us() * 2)
 #else
@@ -338,23 +338,23 @@ static void lines_read_half(unsigned int *to, const volatile unsigned int *pictu
 
 /*
  * part_lines() with the photo's look. The look comes last: it is made for a straight picture of the right brightness and size, without noise that its contrast and sharpness would make stronger.
- * The sharpness of a line needs the ones above and below it, also at the ends of a part. So this reads eight lines ahead, and picture_jpeg() gives the part eight more on both sides.
+ * The sharpness of a line needs the ones above and below it, also at the ends of a piece. So this reads eight lines ahead, and picture_jpeg() gives the part eight more on both sides.
  */
 static const unsigned int *part_styled(struct part *p, unsigned int line, unsigned int width)
 {
-	static unsigned int bands[2][8 * WIDTH / 2], above[WIDTH / 2], now, begun;
+	static unsigned int bands[2][8 * WIDTH / 2], above[WIDTH / 2], now;
 	const unsigned int row = width / 2;	/* words */
 	const int sharp = !!photo_style->sharp;
 	unsigned int *here;
 
-	if (!sharp || !begun) {
+	if (!sharp || !p->styled) {
 		if (sharp && line)
 			memcpy(above, part_lines(p, line - 8) + 7 * row, row * 4);
 		p->band = bands[now];
 		part_lines(p, line);
 		if (sharp && !line)
 			memcpy(above, bands[now], row * 4);
-		begun = 1;
+		p->styled = 1;
 	}
 	here = bands[now];
 	if (sharp) {
@@ -370,67 +370,135 @@ static const unsigned int *part_styled(struct part *p, unsigned int line, unsign
 	return here;
 }
 
-/* The developed picture as a JPEG file. half: 1 for half of its width and height, 2 for the size M (medium.h), else all of it. Each core makes a quarter of it. place: what queue.h needs, or 0 if nobody else wants the picture's memory. Returns the size, or 0. */
-static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half, volatile struct place *place)
+/* Where the file goes: into memory, or into an open file if "file" is not 0 */
+struct target { unsigned char *out; int file; unsigned int size, room; };
+
+/* Returns 0 if there is no room for it. */
+static int target_add(struct target *t, const unsigned char *from, unsigned int bytes)
 {
-	enum { PART = JPEG_ROOM / CORES };
-	const int medium = half == 2;
-	unsigned int high = medium ? lines == LINES_16_9 ? MEDIUM_16_9 : MEDIUM_HEIGHT : half ? lines / 2 : lines, row = medium ? MEDIUM_WIDTH : half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u;	/* lines for one core. The last one can have fewer */
+	if (bytes > t->room - t->size)
+		return 0;
+	if (!t->file)
+		memcpy(t->out + t->size, from, bytes);
+	for (int n; t->file && bytes; bytes -= n, from += n, t->size += n) {
+		n = write(t->file, from, bytes);
+		if (n <= 0)
+			return 0;
+	}
+	t->size += bytes;
+	return 1;
+}
+
+/* For finish_cores(): blocks of the picture's memory */
+static volatile struct making *making;
+static void making_fresh(const volatile unsigned int *p, unsigned int from, unsigned int to) { part_fresh(making, from * PIECE, to * PIECE < HEIGHT ? to * PIECE : HEIGHT); }
+
+/* One of the processes: makes pieces until there are no more. */
+static void making_pieces(struct part *p, struct jpeg *j, unsigned char *rooms, unsigned int row)
+{
+	p->copy = p->copy == MAP_FAILED ? 0 : p->copy;
+	part_begin(p);
+	for (int n; (n = part_next(p)) >= 0;) {
+		unsigned int end = (n + 1) * p->each < p->high ? (n + 1) * p->each : p->high;
+		int last[3] = { 0 };
+
+		j->out = rooms + n * PIECE_ROOM;
+		j->room = PIECE_ROOM;
+		j->size = j->bits = j->held = 0;
+		for (unsigned int y = n * p->each; y < end; y += 8)
+			jpeg_lines(j, (const unsigned char *)(photo_style ? part_styled(p, y, row) : part_lines(p, y)), row, 8, last);
+		jpeg_end(j, n < (int)p->pieces - 1 ? 0xffd0 + (n & 7) : 0xffd9);
+		__sync_synchronize();
+		p->making->size[n] = j->size;
+		wake(&p->making->size[n]);
+	}
+	part_end(p->place, p->number);
+}
+
+/*
+ * The developed picture as a JPEG file. half: 1 for half of its width and height, 2 for the size M (medium.h), else all of it. place: what queue.h needs, or 0 if nobody else wants the picture's memory. Returns the size, or 0.
+ * MAKERS processes make the pieces. This one meanwhile makes the small picture, which comes first in the file, and then puts each piece behind it as soon as it is there. So little is left to do when the last one is finished.
+ */
+static unsigned int picture_file(struct target *t, unsigned int quality, const struct exif *e, unsigned int lines, int half, volatile struct place *place)
+{
+	const int medium = half == 2, sharp = photo_style && photo_style->sharp;
+	const unsigned int high = medium ? lines == LINES_16_9 ? MEDIUM_16_9 : MEDIUM_HEIGHT : half ? lines / 2 : lines, row = medium ? MEDIUM_WIDTH : half ? HALF_ROW : WIDTH, each = sharp ? 2 * PIECE : PIECE, pieces = (high + each - 1) / each;
 	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
-	unsigned int *sizes = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0), total;
-	unsigned char *parts = mmap(0, JPEG_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	unsigned char *rooms = mmap(0, PIECES * PIECE_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	static unsigned int band[8 * WIDTH / 2];
 	static struct jpeg j;
-	static unsigned char small[60000];
+	static unsigned char head[(64 << 10) + 1000], small[60000];
 	static struct exif with;
-	int child[CORES], status;
+	int child[MAKERS], status, good = 1;
 
-	if (sizes == MAP_FAILED || parts == MAP_FAILED)
+	making = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (making == MAP_FAILED || rooms == MAP_FAILED)
 		return 0;
-	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
+	if (!p || picture_fresh(PICTURE, 32)) {
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+		for (int i = 0; i < PIECES; i++)
+			making->fresh[i] = 2;
+	}
 	p += (HEIGHT - lines) / 2 * (WIDTH / 2);
+	if (finish.grain || finish.lift || finish.around)	/* these look at all of it before anything else happens */
+		finish_cores(making_fresh, p, PIECES);
 	finish_picture(p, lines);
+	j = (struct jpeg){ .out = head, .room = sizeof(head) };
+	jpeg_tables(&j, quality);
+	struct part mine = { .place = place, .making = making, .read = medium ? lines_read_medium : half ? lines_read_half : lines_read, .picture = p, .lines = lines, .high = high, .pieces = pieces, .each = each, .more = sharp ? 8 : 0, .band = band };
+	if (place)
+		mine.copy = mmap(0, PICTURE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	for (mine.number = 0; mine.number < MAKERS; mine.number++) {
+		child[mine.number] = fork();
+		if (child[mine.number])
+			continue;
+		making_pieces(&mine, &j, rooms, row);
+		_exit(0);
+	}
 	if (e) {
+		part_fresh(making, (HEIGHT - lines) / 2, lines < HEIGHT ? (HEIGHT + lines) / 2 + 24 : HEIGHT);
 		with = *e;
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
 	}
-	j = (struct jpeg){ .out = out, .room = size };
+	part_end(place, MAKERS);
 	jpeg_head(&j, medium ? MEDIUM_WIDTH : half ? WIDTH / 2 : WIDTH, high, quality, e ? &with : 0, row / 16 * (each / 8));
-	total = j.size;
-	for (int n = 0; n < CORES; n++) {
-		child[n] = fork();
-		if (child[n])
-			continue;
-		int last[3] = { 0 };
-		struct part mine = { .place = place, .number = n, .read = medium ? lines_read_medium : half ? lines_read_half : lines_read, .picture = p, .lines = lines, .high = high, .from = n * each, .to = (n + 1) * each < high ? (n + 1) * each : high, .band = band };
+	good = j.size <= sizeof(head) && target_add(t, head, j.size);
+	for (unsigned int n = 0; n < pieces && good; n++) {
+		while (!making->size[n] && good) {
+			int works = 0;
 
-		j.out = parts + n * PART;
-		j.room = PART;
-		j.size = 0;
-		const unsigned int from = mine.from, to = mine.to;
-		if (photo_style && photo_style->sharp) {
-			mine.from -= from ? 8 : 0;
-			mine.to += to < high ? 8 : 0;
+			sleep_while(&making->size[n], 0);
+			for (int i = 0; i < MAKERS; i++)
+				if (child[i] > 0 && waitpid(child[i], &status, WNOHANG)) {
+					good &= !status;
+					child[i] = 0;
+				} else {
+					works |= child[i] > 0;
+				}
+			good &= works || making->size[n];	/* the last ones can end right after the last piece */
 		}
-		part_begin(&mine);
-		for (unsigned int y = from; y < to; y += 8)
-			jpeg_lines(&j, (const unsigned char *)(photo_style ? part_styled(&mine, y, row) : part_lines(&mine, y)), row, 8, last);
-		part_end(&mine);
-		jpeg_end(&j, n < CORES - 1 ? 0xffd0 + n : 0xffd9);
-		sizes[n] = j.size <= PART ? j.size : 0;
-		_exit(0);
+		__sync_synchronize();
+		good = good && making->size[n] <= PIECE_ROOM && target_add(t, rooms + n * PIECE_ROOM, making->size[n]);
 	}
-	for (int n = 0; n < CORES; n++)
-		if (child[n] > 0)
-			waitpid(child[n], &status, 0);
-	for (int n = 0; n < CORES; n++) {
-		if (!sizes[n] || sizes[n] > size - total)
-			return 0;
-		memcpy(out + total, parts + n * PART, sizes[n]);
-		total += sizes[n];
+	for (int i = 0; i < MAKERS; i++) {
+		if (child[i] > 0 && !good)	/* they could wait for each other for ever */
+			kill(child[i], 9);
+		if (child[i] > 0)
+			waitpid(child[i], &status, 0);
 	}
-	return total;
+	munmap(rooms, PIECES * PIECE_ROOM);
+	munmap((void *)making, 4096);
+	if (mine.copy && mine.copy != MAP_FAILED)
+		munmap(mine.copy, PICTURE_SIZE);
+	return good ? t->size : 0;
+}
+
+/* The same in memory */
+static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half, volatile struct place *place)
+{
+	struct target t = { .out = out, .room = size };
+
+	return picture_file(&t, quality, e, lines, half, place);
 }
 
 /* Run this process, and those that it starts later, on some of the cores only. A mask, bit 0 for the first core. */

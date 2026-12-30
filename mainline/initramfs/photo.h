@@ -65,6 +65,10 @@ static int shutter_call(unsigned int what)
 	return what - CALLS >= 4 || calls[what - CALLS](&shutter);
 }
 
+/* serve.c: starts the process that makes the file, before the photo and not after it, because the units need another 75 ms after the development until live view can go on. That process sleeps until "done" is not 0:
+ * 1 if the picture is there, 2 if there is none. Not with the flash: the power chip waits for the photo already, and only strobe_after() knows whether it is good. */
+static struct { void (*begin)(void); volatile int *done; } photo_file;
+
 /* Take a photo and develop it, while live view rests. capture: one of the two lists for that. A second process keeps the last picture on the screen. Then live view can begin again, also after an error. Returns 0, or which step failed: 1 capture, 2 develop, 4 back. */
 static int photo_take(struct live *l, const struct photo_lists *p, const struct list *capture)
 {
@@ -83,6 +87,11 @@ static int photo_take(struct live *l, const struct photo_lists *p, const struct 
 	}
 	request();
 	failed = play(capture) ? 1 : play(&p->develop) ? 2 : 0;
+	if (photo_file.begin && !strobe_photo.fires) {
+		__sync_synchronize();
+		*photo_file.done = failed ? 2 : 1;
+		wake(photo_file.done);
+	}
 	if (play(&p->back))
 		failed |= 4;
 	*busy = 0;
@@ -133,6 +142,8 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 	photo_white(&p->back, live_gains(l));
 	photo_bend(&p->develop);
 	unbend = live_bends(l);
+	if (photo_file.begin && !strobe_photo.fires)
+		photo_file.begin();
 	status = photo_take(l, p, capture);
 	printf("photo taken in %u ms, %d: %u us of light, ISO %u, %d thirds off, white balance %u %u\n", (now_us() - begin) / 1000, status, light.time, ISO(x.gain), thirds(off), white.red, white.blue);
 	return status;

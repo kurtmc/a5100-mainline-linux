@@ -209,6 +209,30 @@ static void many_varyings(void)
 	program("attribute vec4 p, a, b; varying vec4 v0, v1, v2, v3; varying vec2 v4; varying float v5; void main() { gl_Position = p; v0 = a; v1 = a.yzxw; v2 = b; v3 = a * .5 + b * .5; v4 = b.xy; v5 = p.x; }",
 		"varying vec4 v0, v1, v2, v3; varying vec2 v4; varying float v5; void main() { gl_FragColor = vec4((v0 * v2 + v1 * v3).rgb * .5 + vec3(v4, v5) * .4, 1.); }"); attribute(0, 2, tri); attribute(1, 4, rgb); attribute(2, 2, corners); glDrawArrays(GL_TRIANGLES, 0, 3); glDisableVertexAttribArray(2);
 }
+/* As Skia does it: the arrays move along a buffer before each drawing. On the left with buffers, on the right the same without them, where Mesa takes another way. */
+static void moved(void)
+{
+	static struct { float p[2]; unsigned char c[4]; } v[24]; static unsigned char out[2][W * H * 4 / 2]; GLuint b[2];
+	program(PLAIN, SHOW);
+	for (int i = 0; i < 24; i++) { int k = i / 3; v[i].p[0] = -.9f + k % 3 * .6f + (i % 3 == 1) * .5f; v[i].p[1] = -.9f + k / 3 * .6f + (i % 3 == 2) * .5f; for (int c = 0; c < 4; c++) v[i].c[c] = c == 3 ? 255 : i * 70 + c * 90; }
+	glGenBuffers(2, b); for (int i = 0; i < 2; i++) { glBindBuffer(GL_ARRAY_BUFFER, b[i]); glBufferData(GL_ARRAY_BUFFER, sizeof v / 2, v + 12 * i, GL_STATIC_DRAW); }
+	glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+	for (int side = 0; side < 2; side++) {
+		glViewport(side * W / 2, 0, W / 2, H);
+		for (int k = 0; k < 8; k++) {
+			const char *from = side ? (const char *)(v + 3 * k) : (const char *)(3 * (k % 4) * sizeof *v);
+			glBindBuffer(GL_ARRAY_BUFFER, side ? 0 : b[k / 4]);
+			if (k == 5) glDisableVertexAttribArray(1);	/* it moves while it is off */
+			glVertexAttribPointer(0, 2, GL_FLOAT, 0, sizeof *v, from); glVertexAttribPointer(1, k == 2 ? 3 : 4, GL_UNSIGNED_BYTE, k != 6, sizeof *v, from + 8);
+			if (k == 5) { glVertexAttrib4f(1, 0, 1, 1, 1); glDrawArrays(GL_TRIANGLES, 0, 3); glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, 1, sizeof *v, from + 8); }
+			else glDrawArrays(GL_TRIANGLES, 0, 3);
+			if (k == 5) glDrawArrays(GL_TRIANGLES, 0, 3);
+		}
+		glReadPixels(side * W / 2, 0, W / 2, H, GL_RGBA, GL_UNSIGNED_BYTE, out[side]);
+	}
+	if (memcmp(out[0], out[1], sizeof *out)) { printf("%s: the sides differ\n", scene); failed = 1; }
+	glViewport(0, 0, W, H);
+}
 static void swapped(void) { program("attribute vec4 p, a, b; varying vec4 v, w; void main() { gl_Position = a; v = p; w = b; }", "varying vec4 v, w; void main() { gl_FragColor = vec4(v.xy * .5 + .5, w.x, 1.); }"); attribute(1, 2, tri); attribute(0, 2, corners); attribute(2, 2, corners); glDrawArrays(GL_TRIANGLES, 0, 3); glDisableVertexAttribArray(2); }
 static void many_draws(void) { GLuint p = program("attribute vec4 p; uniform vec4 at; void main() { gl_Position = vec4(p.xy * .08 + at.xy, 0., 1.); }", "uniform vec4 u; void main() { gl_FragColor = u; }"); attribute(0, 2, square); for (int i = 0; i < 80; i++) { glUniform4f(glGetUniformLocation(p, "at"), (i % 10) * .2f - .9f, (i / 10) * .25f - .87f, 0, 0); glUniform4f(glGetUniformLocation(p, "u"), i % 3 * .5f, i % 5 * .25f, i % 7 / 6.f, 1); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); } }
 
@@ -217,7 +241,7 @@ static const struct { const char *name; void (*draw)(void); } scenes[] = {
 	SCENE(clear), SCENE(clear_part), SCENE(clear_mask), SCENE(triangle), SCENE(view), SCENE(view_outside), SCENE(scissor), SCENE(cull), SCENE(cull_front), SCENE(same_value), SCENE(perspective), SCENE(clipped), SCENE(vertex_types), SCENE(odd_types), SCENE(far_apart),
 	SCENE(indexed), SCENE(indexed_8), SCENE(indexed_32), SCENE(indexed_buffer), SCENE(fan), SCENE(blend), SCENE(blend_other), SCENE(masked), SCENE(depths), SCENE(stencils), SCENE(nearest), SCENE(smooth), SCENE(mirror), SCENE(odd_size), SCENE(format_rgb), SCENE(format_565), SCENE(format_4444),
 	SCENE(format_5551), SCENE(format_a), SCENE(format_l), SCENE(format_la), SCENE(smaller), SCENE(part_of_texture), SCENE(two_textures), SCENE(place_from_texture), SCENE(projected), SCENE(to_texture), SCENE(to_16_bits), SCENE(copied), SCENE(arithmetic), SCENE(divided), SCENE(powers), SCENE(stepped), SCENE(waves),
-	SCENE(signs), SCENE(chosen), SCENE(compared), SCENE(repeated), SCENE(lengths), SCENE(mixes), SCENE(thrown_away), SCENE(on_screen), SCENE(many_values), SCENE(array), SCENE(matrix), SCENE(many_varyings), SCENE(swapped), SCENE(many_draws), SCENE(symbols), SCENE(own),
+	SCENE(signs), SCENE(chosen), SCENE(compared), SCENE(repeated), SCENE(lengths), SCENE(mixes), SCENE(thrown_away), SCENE(on_screen), SCENE(many_values), SCENE(array), SCENE(matrix), SCENE(many_varyings), SCENE(moved), SCENE(swapped), SCENE(many_draws), SCENE(symbols), SCENE(own),
 };
 
 int main(int argc, char **argv)

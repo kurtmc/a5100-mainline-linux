@@ -1,0 +1,3 @@
+# For framework-res-open.apk, which boot.sh takes when no PIN is set: besides framework.txt there is no lock screen at all. Android waits for it at the start and each time the camera comes on, until SystemUI has drawn it (up to 5 s at the start), even if nothing is locked.
+# The value is a component that this image does not have. Android finds no such service and takes the way for devices without a lock screen (deviceHasKeyguard=false in "dumpsys window policy").
+string/config_keyguardComponent string/config_carrierAppInstallDialogComponent

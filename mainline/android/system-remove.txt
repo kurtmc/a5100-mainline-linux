@@ -107,3 +107,61 @@
 /system/product/overlay/IconShapeVessel
 # Loading this network rule takes 18 of the 23 seconds that all of them take on the camera, and only computers that mark their packets need it.
 /system/apex/com.android.tethering/etc/bpf/net_shared/dscp_policy.o
+# Of the instructions that are left, these take 77%: faster forwarding for phones that share their connection (offload.o, most of it), a test, times per processor clock (time_in_state.o, the camera has one clock), memory and work of graphics chips whose drivers report them, and photo folders in a kernel of Android's. Who asks for them gets "not there" and goes on without.
+# What stays: rules and counters per app (netd.o, netd ends without it), blocked ports (block.o), and Wi-Fi that has only IPv6 (clatd.o).
+/system/apex/com.android.tethering/etc/bpf/offload.o
+/system/apex/com.android.tethering/etc/bpf/test.o
+/system/etc/bpf/fuse_media.o
+/system/etc/bpf/gpu_mem.o
+/system/etc/bpf/gpu_work.o
+/system/etc/bpf/time_in_state.o
+# What Android's init starts, or tries to, and a camera has no use for. storaged stays: Android would ask for it each second.
+# Numbers and traces for the makers of Android:
+/system/apex/com.android.os.statsd/etc/init.rc
+/system/etc/init/atrace.rc
+/system/etc/init/atrace_userdebug.rc
+/system/etc/init/bootstat-debug.rc
+/system/etc/init/bootstat.rc
+/system/etc/init/gpuservice.rc
+/system/etc/init/heapprofd.rc
+/system/etc/init/incidentd.rc
+/system/etc/init/mediametrics.rc
+/system/etc/init/perfetto.rc
+/system/etc/init/profcollectd.rc
+/system/etc/init/rss_hwm_reset.rc
+/system/etc/init/simpleperf.rc
+/system/etc/init/traced_perf.rc
+/system/etc/init/wifi.rc
+# Updates and repairs, and what belongs to a phone's own partitions, kernel or USB driver:
+/system/etc/init/blank_screen.rc
+/system/etc/init/clean_scratch_files.rc
+/system/etc/init/dmesgd.rc
+/system/etc/init/flags_health_check.rc
+/system/etc/init/gsid.rc
+/system/etc/init/init-debug.rc
+/system/etc/init/llkd.rc
+/system/etc/init/lpdumpd.rc
+/system/etc/init/odsign.rc
+/system/etc/init/recovery-persist.rc
+/system/etc/init/recovery-refresh.rc
+/system/etc/init/snapuserd.rc
+/system/etc/init/uncrypt.rc
+/system/etc/init/usbd.rc
+/system/system_ext/etc/init/adb_root.rc
+/system/system_ext/etc/init/init.lineage-updater.rc
+# Starts of a picture that is switched off (debug.sf.nobootanimation), identity cards, old kinds of VPN, and Waydroid's list of windows for a desktop:
+/system/etc/init/bootanim.rc
+/system/etc/init/credstore.rc
+/system/etc/init/mtpd.rc
+/system/etc/init/racoon.rc
+/system/etc/init/vendor.waydroid.task@1.0-service.rc
+# init.rc has its result.
+/system/apex/com.android.sdkext/etc/derive_sdk.rc
+# Telephone calls and mobile data. The camera has neither and says so (handheld_core_hardware.xml), but the phone's process started right before the home screen and stayed for good. And the partner app for watches:
+/system/priv-app/BlockedNumberProvider
+/system/priv-app/TeleService
+/system/priv-app/Telecom
+/system/priv-app/TelephonyProvider
+/system/app/CompanionDeviceManager
+# A second copy of NetworkStack for the makers of Android. It was read and refused at each start, because the first one is there already.
+/system/priv-app/NetworkStackNext

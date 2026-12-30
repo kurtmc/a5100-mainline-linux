@@ -22,6 +22,7 @@ enum { ONE = 17 };	/* glass.places: only one thing counts, a face or something t
 /* What serve.c's processes tell each other about the lens */
 struct glass {
 	volatile int open;		/* serve: the aperture that live view or the next photo wants, in stops (light.h) */
+	volatile int leaving, left;	/* serve: the program ends. The answer: what lens_leaves() said */
 	volatile int resting;		/* serve: nobody looks, or a photo is being taken. Then the focus stays */
 	volatile int aperture;		/* the real one. 0: not known */
 	volatile int widest;		/* the same for the lens at this focal length */
@@ -255,8 +256,11 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 	syscall(__NR_sched_setscheduler, 0, 1 /* SCHED_FIFO */, &priority);
 	f.distance = ~0u;
 	lens_begin(&l);
-	for (;; usleep(lens_free(&l, l.sync) < 400 ? lens_free(&l, l.sync) : 400)) {
-		unsigned int sync_at = rd(SYNC_AT);
+	for (;;) {
+		unsigned int free = lens_free(&l, l.sync), most = !l.sync ? 5000 : g->searching ? 400 : 1000, sync_at;	/* a search wants to know each picture before the next order goes out */
+
+		usleep(free < most ? free : most);
+		sync_at = rd(SYNC_AT);
 
 		lens_step(&l, (ticks() - sync_at) / 2 < 100000 ? sync_at | 1 : 0);
 		now = now_us();
@@ -265,6 +269,11 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 				printf("lens: state %d after %u ms, id %04x, try %u, %u reports of a fault\n", l.state, (now - since) / 1000, l.id, l.tries, l.faults);
 			state = l.state;
 			since = now;
+		}
+		if (g->leaving) {
+			while ((g->left = lens_leaves(&l)))
+				usleep(100000);
+			continue;
 		}
 		if (l.state != LENS_RUNS) {
 			s->able &= ~(ABLE_APERTURE | ABLE_FOCUS | ABLE_ZOOM);

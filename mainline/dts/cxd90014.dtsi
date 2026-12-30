@@ -44,6 +44,11 @@
 		};
 	};
 
+	/* Counts misses of the caches and the like, for perf_event_open(). The numbers of its interrupts are not known: it counts, but takes no samples. */
+	pmu {
+		compatible = "arm,cortex-a5-pmu";
+	};
+
 	periph_clk: clock-periph {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;

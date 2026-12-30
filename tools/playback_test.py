@@ -14,6 +14,7 @@ COLOURS = {"red": (255, 0, 0), "green": (0, 160, 0), "blue": (0, 0, 255), "yello
 TAKEN = {"red": "2026:12:27 10:00", "green": "2026:12:27 10:01", "blue": "2026:12:27 10:02", "yellow": "2026:12:28 10:00", "pink": "2026:12:28 10:01", "cyan": "2026:12:28 10:02"}
 SIX = [c + ".jpg" for c in COLOURS]
 ORANGE, GREY, WHITE, BLACK = (255, 140, 26), (110, 110, 110), (255, 255, 255), (0, 0, 0)
+PATIENCE = max(1, int(os.environ.get("PATIENCE", 2)) / 2)  # as for camera_app_test.py: on a busy computer one Java program needs 50 s, and Android's first look at its 250 sounds more than 5 minutes
 BAR, CELL = 52, 147  # the index with 12 images, see PhotosActivity.java
 OUTSIDE, MOVIE = "/data/media/0/Pictures/outside.jpg", "/data/media/0/Movies/movie.mp4"  # the camera app saves movies there
 
@@ -58,7 +59,7 @@ class Machine:
 
     def host(self, command, seconds=120):
         """Beside Android, as root."""
-        code, text = a.shell(self.name, command, seconds)
+        code, text = a.shell(self.name, command, seconds * PATIENCE)
         if code is None:
             sys.exit(f"no answer: {command}")
         return text
@@ -97,7 +98,7 @@ class Machine:
 
     def wait_for(self, true, seconds=20):
         """The screen, as soon as it is as wanted, or None."""
-        stop = time.time() + seconds
+        stop = time.time() + seconds * PATIENCE
         while time.time() < stop:
             s = self.look()
             if true(s):

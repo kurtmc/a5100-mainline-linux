@@ -77,7 +77,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private static final long LATE = 200, SAVE_AFTER = 3000, PICTURE = 40; // ms. PICTURE: from one of live view to the next
     private static final int HELD_LONG = 10; // repeats, 20 of them come in a second
     private static final int HEAD = 1 << 17; // bytes. What a photo says about itself is at its beginning, with the small picture
-    private static final int PLAYBACK = 2; // for Android's answers about it
+    private static final int PLAYBACK = 2, SOUND = 3; // for Android's answers about them
     private static final int CORRECTION = 20; // thousandths of a dioptre for each click of the wheel in DMF. At 50 mm and f/5.6 the depth of field is 45 to each side
 
     private final HandlerThread thread = new HandlerThread("camera");
@@ -329,6 +329,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         if (code == PLAYBACK) {
             if (playing()) playback.load();
+            return;
+        }
+        if (code == SOUND) {
+            if (results.length > 0) settings.asked(); // it is empty when the question went away without an answer
             return;
         }
         if (!allowed()) finish();
@@ -888,6 +892,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private void film(boolean yes) {
         if (movie == null || movie.running() == yes) return;
         if (yes && (countdown > 0 || !waiting.isEmpty() || taken < sent)) column.say("photo first"); // while the file of a photo is being made, a movie only has fewer pictures
+        else if (yes && session != null && settings.audio.value() != 0 && !settings.wasAsked() && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, SOUND); // once. Without the permission the next press makes a movie without sound
         else if (yes && session != null) {
             close();
             sounds.play(Sounds.Tone.MOVIE_STARTS);

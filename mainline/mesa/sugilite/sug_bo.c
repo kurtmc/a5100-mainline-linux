@@ -67,6 +67,15 @@ really_free(struct sug_bo *bo)
    FREE(bo);
 }
 
+/* Before the processor reads or writes a part of a cached buffer, and after it has written it. Tiles stay tiles. */
+void
+sug_bo_sync(struct sug_bo *bo, bool for_chip, uint32_t offset, uint32_t size)
+{
+   struct drm_sugilite_gem_sync a = { .handle = bo->handle, .to = (for_chip ? SUGILITE_SYNC_FOR_CHIP : SUGILITE_SYNC_FOR_CPU) | SUGILITE_SYNC_AS_IT_IS, .offset = offset, .size = size };
+   if (bo->cached)
+      drmIoctl(bo->screen->fd, DRM_IOCTL_SUGILITE_GEM_SYNC, &a);
+}
+
 /* The kernel clears new memory, so what was used last is kept for a while */
 static void
 keep(struct sug_screen *screen, struct sug_bo *bo)

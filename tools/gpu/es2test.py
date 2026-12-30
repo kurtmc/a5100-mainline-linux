@@ -20,6 +20,7 @@ def picture(data,name):
     Image.frombytes('RGBA',(W,H),data).transpose(Image.FLIP_TOP_BOTTOM).convert('RGB').resize((W*4,H*4),0).save(name)
 def one(scene):
     a,b=run(True,scene),run(False,scene); note=[l for l in a[1].splitlines() if 'sugilite' in l.lower() or 'chip' in l or 'shim' in l or 'rror' in l]
+    if a[0]: note.append('error: the program says: '+' | '.join(a[1].splitlines()[-2:]))
     if len(a[2])!=W*H*4 or len(b[2])!=W*H*4: return scene,None,'no picture: ended with %s and %s; %s'%(a[0],b[0],' | '.join((a[1]+b[1]).splitlines()[-4:])),note
     far=[max(abs(p-q) for p,q in zip(a[2][i:i+4],b[2][i:i+4])) for i in range(0,len(a[2]),4)]; wrong=sum(f>2 for f in far)
     if wrong: picture(a[2],OUT+'/%s-chip.png'%scene); picture(b[2],OUT+'/%s-soft.png'%scene)

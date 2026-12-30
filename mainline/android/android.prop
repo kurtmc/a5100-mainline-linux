@@ -30,7 +30,20 @@ service.sf.prime_shader_cache=0
 debug.sf.enable_layer_caching=0
 debug.sf.disable_client_composition_cache=1
 debug.sf.predict_hwc_composition_strategy=0
+# SurfaceFlinger keeps a record of what all windows did for the makers of Android.
+debug.sf.enable_transaction_tracing=0
 ro.surface_flinger.supports_background_blur=0
 ro.sf.blurs_are_expensive=1
 log.tag.CompositionEngine=S
 wifi.interface=wlan0
+media.metrics.enabled=0
+# Without these two, each app that starts reads all its compiled code from the card, also what it never runs.
+dalvik.vm.madvise.vdexfile.size=0
+dalvik.vm.madvise.odexfile.size=0
+# Android's part of "cgroup_disable=memory" (tools/build_reload.sh)
+ro.config.per_app_memcg=false
+# The windows and SurfaceFlinger begin 1 ms after the screen's beat. As it was, the chip had no picture ready before the next beat, now 4 of 10 are, and those are on the screen 20 ms earlier. Always both: with only the second one Android adds a whole beat.
+ro.surface_flinger.vsync_event_phase_offset_ns=1000000
+ro.surface_flinger.vsync_sf_event_phase_offset_ns=1000000
+# zygote has the start for itself until it loads its classes, then the other services follow (init.rc). 0: all at once
+ro.a5100.zygote_first=1

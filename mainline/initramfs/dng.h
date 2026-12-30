@@ -166,14 +166,13 @@ static const unsigned char raw_codes[16 + 11] = { 0, 2, 3, 1, 1, 1, 1, 1, 1, 0, 
 /* For each difference from -1023 to 1023: its bits, and below them how many. */
 static void raw_table(unsigned int *t)
 {
-	unsigned short code[256];
-	unsigned char length[256];
+	unsigned int code[16];
 
-	jpeg_codes(raw_codes, code, length);
+	jpeg_codes(raw_codes, code);
 	for (int d = -1023; d < 1024; d++) {
 		unsigned int n = d ? 32 - __builtin_clz(d < 0 ? -d : d) : 0;
 
-		t[1023 + d] = ((unsigned int)code[n] << n | (((d >> 31) + d) & ((1u << n) - 1))) << 5 | (length[n] + n);
+		t[1023 + d] = code[15 - n] | (((d >> 31) + d) & ((1u << n) - 1)) << 5;
 	}
 }
 
@@ -197,6 +196,7 @@ static void raw_pack(struct jpeg *j, const unsigned int *table, const short (*li
 {
 	int p0 = first[0], p1 = first[1];
 	const unsigned int *t = table + 1023;
+	unsigned int bits = j->bits, space = 32 - j->held;
 
 	first[0] = line[0][4];
 	first[1] = line[0][5];
@@ -206,9 +206,11 @@ static void raw_pack(struct jpeg *j, const unsigned int *table, const short (*li
 
 			p0 = x[0];
 			p1 = x[1];
-			jpeg_bits(j, v0 >> 5, v0 & 31);
-			jpeg_bits(j, v1 >> 5, v1 & 31);
+			jpeg_put(j, &bits, &space, v0 >> 5, v0 & 31);
+			jpeg_put(j, &bits, &space, v1 >> 5, v1 & 31);
 		}
+	j->bits = bits;
+	j->held = 32 - space;
 }
 
 struct dng_picture { const unsigned char *jpeg; unsigned int size, width, height; };
@@ -259,8 +261,10 @@ static int dng_columns(const char *path, const volatile unsigned int *raw, struc
 					raw_line(&c, from, y);
 					raw_pack(&j, table, c.line[y - y / 3 * 3], first);
 				} else {		/* below the picture: all as the first pixels of the line above */
-					for (int x = 0; x < RAW_TILE; x++)
-						jpeg_bits(&j, table[1023] >> 5, table[1023] & 31);
+					static const short same[RAW_UNITS][24];
+
+					first[0] = first[1] = 0;
+					raw_pack(&j, table, same, first);
 				}
 			}
 			jpeg_end(&j, 0xffd9);

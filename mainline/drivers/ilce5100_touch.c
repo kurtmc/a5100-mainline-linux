@@ -17,34 +17,48 @@
 #define CONTROL_CONFIGURED	BIT(7)
 #define TOUCH_REPORTING	0x6c	/* Sony sets bit 0. What it means is not known. */
 
+#define HEAD		5
 #define FINGERS		5
 #define FINGER_SIZE	5
 #define POLL_MS		20
 #define STATE_MASK	3
 #define STATE_PRESSED	1
 
+static bool whole;
+module_param(whole, bool, 0644);
+MODULE_PARM_DESC(whole, "read all fingers every time, also when nobody touches the panel");
+
 struct ilce5100_touch {
 	struct i2c_client *client;
 	struct input_dev *input;
 	struct touchscreen_properties prop;
 	int errors;
+	bool touched;	/* the last look saw a finger, or one that goes away */
 };
 
 static void ilce5100_touch_poll(struct input_dev *input)
 {
 	struct ilce5100_touch *touch = input_get_drvdata(input);
-	u8 data[5 + FINGERS * FINGER_SIZE];
+	u8 data[HEAD + FINGERS * FINGER_SIZE];
 	int i, ret;
 
-	ret = i2c_smbus_read_i2c_block_data(touch->client, TOUCH_DATA, sizeof(data), data);
+	/* Most of the time nobody touches the panel, and the first bytes say so. All of it takes 3 ms on the bus. */
+	ret = touch->touched || whole ? HEAD : i2c_smbus_read_i2c_block_data(touch->client, TOUCH_DATA, HEAD, data);
+	if (ret == HEAD && !touch->touched && !whole && !data[3] && !data[4]) {
+		touch->errors = 0;
+		return;
+	}
+	if (ret == HEAD)
+		ret = i2c_smbus_read_i2c_block_data(touch->client, TOUCH_DATA, sizeof(data), data);
 	if (ret != sizeof(data)) {
 		if (!touch->errors++)
 			dev_warn(&touch->client->dev, "cannot read: %d\n", ret);
 		return;
 	}
 	touch->errors = 0;
+	touch->touched = data[3] || data[4];
 	for (i = 0; i < FINGERS; i++) {
-		const u8 *finger = data + 5 + i * FINGER_SIZE;
+		const u8 *finger = data + HEAD + i * FINGER_SIZE;
 
 		input_mt_slot(input, i);
 		if (!input_mt_report_slot_state(input, MT_TOOL_FINGER, ((data[3 + i / 4] >> (i % 4 * 2)) & STATE_MASK) == STATE_PRESSED))

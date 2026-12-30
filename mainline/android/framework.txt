@@ -1,0 +1,13 @@
+# Settings that Android has fixed at build time, changed for the camera (tools/android_framework.py)
+# The start waits for a wallpaper on the screen. The home screen is black by itself. (Without the wallpaper service, config_enableWallpaperService, SystemUI crashes.)
+bool/config_checkWallpaperAtBoot false
+# The keyboard starts when somebody wants to write, not with the first window. It takes 30 MB.
+bool/config_preventImeStartupUnlessTextEditor true
+# No swipe before the camera can be used. A PIN still locks it.
+bool/config_disableLockscreenByDefault true
+# So many apps stay in memory after their use. 32 is for 4 GB.
+integer/config_customizedMaxCachedProcesses 8
+# This one would sort the notifications and always run.
+string/config_defaultAssistantAccessComponent string/config_defaultAttentionService
+bool/config_dreamsSupported false
+bool/config_enableSafetyCenter false
