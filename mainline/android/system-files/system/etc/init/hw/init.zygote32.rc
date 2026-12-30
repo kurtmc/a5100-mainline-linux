@@ -1,0 +1,32 @@
+# Zygote, the process that all apps come from. Made from Android's file: Copyright (C) 2012 The Android Open Source Project, Apache License 2.0
+# Android loads 16000 classes here first (14 s on the camera), then starts system_server. Here system_server comes first (--enable-lazy-preload) and the classes are loaded beside it: no app starts for the first 20 s.
+# With ro.a5100.preload=--start-system-server (a.preload=first) it is as before.
+service zygote /system/bin/app_process -Xzygote /system/bin --zygote --start-system-server ${ro.a5100.preload:---enable-lazy-preload}
+    class main
+    priority -20
+    user root
+    group root readproc reserved_disk
+    socket zygote stream 660 root system
+    socket usap_pool_primary stream 660 root system
+    onrestart exec_background - system system -- /system/bin/vdc volume abort_fuse
+    onrestart write /sys/power/state on
+    # NOTE: If the wakelock name here is changed, then also
+    # update it in SystemSuspend.cpp
+    onrestart write /sys/power/wake_lock zygote_kwl
+    onrestart restart audioserver
+    onrestart restart cameraserver
+    onrestart restart media
+    onrestart restart media.tuner
+    onrestart restart netd
+    onrestart restart wificond
+    task_profiles ProcessCapacityHigh
+    critical window=${zygote.critical_window.minute:-off} target=zygote-fatal
+
+service zygote-preload /system/bin/sh -c "printf '1\n--preload-default\n' | nc -U /dev/socket/zygote > /dev/null"
+    user system
+    group system
+    oneshot
+    disabled
+
+on property:sys.system_server.start_count=*
+    start zygote-preload
