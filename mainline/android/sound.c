@@ -1,7 +1,7 @@
 /*
  * Android's sound module (audio HAL): one stream to the speaker and one from the microphones, by way of a plain ALSA card, /dev/snd/pcmC0D0p and pcmC0D0c.
  * It knows one rate, 48000 Hz. This processor is too slow to compute others all the time, and Android does it for a program that asks for one.
- * The card is open only while something plays or records. Without a card the sounds go nowhere, at the right speed, and the next one looks for a card again: its driver may be loaded later.
+ * The card is open only while something plays or records. Without a card the sounds go nowhere, at the right speed, a recording gets nothing, and the next one looks for a card again: its driver may be loaded later.
  */
 #include <pthread.h>
 #include <stdio.h>
@@ -120,6 +120,7 @@ static int block(struct stream *s, short *data, unsigned frames)
 static ssize_t move(struct stream *s, short *data, size_t bytes)
 {
 	unsigned left = bytes / 2 / s->channels, n;
+	ssize_t done = bytes;
 
 	pthread_mutex_lock(&s->lock);
 	if (!s->awake) wake(s);
@@ -127,13 +128,13 @@ static ssize_t move(struct stream *s, short *data, size_t bytes)
 		n = left < BLOCK ? left : BLOCK;
 		s->all += n;
 		if (!block(s, data, n)) continue;
-		if (!s->play) memset(data, 0, n * s->channels * 2);
+		if (!s->play) done = -ENODEV;	/* no silence: a movie without a microphone gets no sound track */
 		s->due += n * 1000000LL / (RATE / 1000);
 		struct timespec t = { s->due / 1000000000, s->due % 1000000000 };
 		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, 0);
 	}
 	pthread_mutex_unlock(&s->lock);
-	return bytes;
+	return done;
 }
 
 static ssize_t out_write(struct audio_stream_out *s, const void *data, size_t bytes) { return move(of(s), (short *)data, bytes); }
