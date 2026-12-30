@@ -52,7 +52,7 @@ def end(m, seconds=90):
             raise Wrong("no movie was saved: " + log[-300:])
         time.sleep(1)
         log = m.android("logcat -d -s a5100 a5100-camera")
-    row = re.search(r"_display_name=(A5100_\w+\.mp4), duration=(\d+), mime_type=video/mp4, is_pending=0", user(m, f"content query --uri {re.findall(r'content:[^ ]+', log)[-1]} --projection _display_name:duration:mime_type:is_pending"))
+    row = re.search(r"_display_name=(A5100_\w+\.mp4), duration=(\d+), mime_type=video/mp4, is_pending=0", user(m, f"content query --uri {re.findall(r'content:\S+', log)[-1]} --projection _display_name:duration:mime_type:is_pending"))
     if not row:
         raise Wrong("it is not in Android's collection")
     data = pull(m, f"{FOLDER}/{row[1]}")

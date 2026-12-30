@@ -161,7 +161,7 @@ final class Movie extends View {
                 service.shutdownInput();
                 service.shutdownOutput();
             } catch (IOException e) {
-                Log.i(CameraActivity.TAG, "the movie had not begun yet");
+                Log.i(CameraActivity.TAG, "the connection is closed already");
             }
         }
 

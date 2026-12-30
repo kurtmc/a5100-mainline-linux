@@ -26,7 +26,7 @@ final class MovieSound {
     private final Consumer<Movie.Part> to;
     private final long begin = System.nanoTime() / 1000;
     private volatile boolean ended;
-    private volatile AudioRecord from;
+    private AudioRecord from;
     private MediaCodec encoder;
 
     /** Everything takes place in a thread of its own, also what "to" does. */
@@ -35,15 +35,8 @@ final class MovieSound {
         new Thread(this::record, "film-sound").start();
     }
 
-    /** Also ends a read that waits for a microphone that is not there. */
     void stop() {
         ended = true;
-        AudioRecord f = from;
-        try {
-            if (f != null) f.stop();
-        } catch (IllegalStateException e) {
-            Log.i(CameraActivity.TAG, "there was no sound to stop");
-        }
     }
 
     static MediaFormat format() {
@@ -81,12 +74,13 @@ final class MovieSound {
         if (encoder != null) encoder.release();
     }
 
-    /** Returns whether there was a whole block before the end. */
-    private boolean read(byte[] block) {
+    /** Returns whether there was a whole block before the end. It never waits inside of Android, where a microphone that does not answer would hold it for good. */
+    private boolean read(byte[] block) throws InterruptedException {
         for (int n = 0, more; n < block.length; n += more) {
             if (ended) return false;
-            more = from.read(block, n, block.length - n);
-            if (more < 0 || more == 0 && !ended) throw new IllegalStateException("the microphone says " + more);
+            more = from.read(block, n, block.length - n, AudioRecord.READ_NON_BLOCKING);
+            if (more < 0) throw new IllegalStateException("the microphone says " + more);
+            if (more < block.length - n) Thread.sleep(10);
         }
         return true;
     }
