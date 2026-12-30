@@ -365,7 +365,7 @@ def run(m, name, w, times, label="", rows=25, only=None):
     os.makedirs(FILES, exist_ok=True)
     runs, tables = [], {}
     m.pause()
-    if "here" not in m.root("echo here", 1):
+    if "here" not in m.root("echo here", 4):
         sys.exit(f"the machine {m.name} does not answer")
     w.once(m)
     for i in range(times):

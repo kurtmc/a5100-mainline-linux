@@ -121,21 +121,29 @@ QEMU_PLUGIN_EXPORT int ppoll(struct pollfd *f, nfds_t n, const struct timespec *
 	return real(f, n, &longer, m);
 }
 
-/* As many ns on the machine's clock as the camera's processors need for what these did meanwhile */
+/* As many ns on the machine's clock as the camera's processors need for what these did meanwhile. On a busy computer this thread comes late and the processors stand still for a while, so what the clock got wrong is made up for in the next 5 ms. */
 static void *keep_pace(void *none)
 {
-	u64 ns[CPUS] = { 0 }, worked[CPUS] = { 0 };
+	u64 ns[CPUS] = { 0 }, worked[CPUS] = { 0 }, last = host_ns();
+	double should = 0;	/* what the clock should say */
 
-	for (;; usleep(1000)) {
+	for (;; usleep(500)) {
 		u64 now = host_ns(), did = 0, took = 0;
-		if (!counting || !price.clock) { if (pace.speed != 1) set_pace(1); if (!counting) memset(ns, 0, sizeof ns); continue; }
+		double wall = now - last, share, rate, is = machine_ns(now), speed;
+
+		last = now;
+		if (!counting || !price.clock) { if (pace.speed != 1) set_pace(1); should = 0; continue; }
 		for (int v = 0; v < CPUS; v++) {
-			u64 n = cpus[v].ns, w = cpus[v].worked + (cpus[v].busy && now > cpus[v].since ? now - cpus[v].since : 0);
-			if (n > ns[v] && w > worked[v]) { did += n - ns[v]; took += w - worked[v]; }
+			u64 n = cpus[v].ns, since = cpus[v].since, w = cpus[v].worked + (cpus[v].busy && now > since ? now - since : 0);
+			if (n >= ns[v] && w > worked[v] && should) { did += n - ns[v]; took += w - worked[v]; }
 			ns[v] = n; worked[v] = w;
 		}
-		double speed = took > 100000 ? (double)did / took : 1;
-		set_pace(speed > 1 ? 1 : speed < 0.005 ? 0.005 : speed);
+		if (!should) should = is;	/* the first round only looks */
+		share = took / wall; if (share > 1) share = 1;	/* so much of the time at least one of them worked. The rest of it goes by as usual */
+		rate = took ? (double)did / took * share + 1 - share : 1;
+		should += rate * wall;
+		speed = rate + (should - is) / 5e6;
+		set_pace(speed > 1 ? 1 : speed < 0.001 ? 0.001 : speed);
 	}
 	return none;
 }

@@ -2,8 +2,9 @@
 """Keeps the state of a running emulated machine and goes on from it later, which takes seconds instead of the minutes (on a busy computer half an hour) that Android needs to start.
 
 state.py save NAME FILE     stops the machine NAME (android_card.sh try) for a moment and writes FILE.memory, FILE.disk and FILE.words. The machine then goes on
-state.py load NAME FILE     a machine from it, in the background. --plugin=cost.so: another plugin than then. LIFE=SECONDS as in emu.sh (2700)
-FILE.disk is a copy of the card, the machine works on a copy of that. Same kernel, same files, same memory: whoever changes any of these needs a real start."""
+    --end                   ends the machine instead, and its disk becomes FILE.disk
+state.py load NAME FILE     a machine from it, in the background, for LIFE=SECONDS (2400). --plugin=cost.so: with this plugin. --keep: with a disk of its own, for another "save". Else its changes are lost at the end
+Only for the same kernel, the same card and the same amount of memory: whoever changes one of these needs a real start."""
 import json, os, re, shutil, signal, socket, subprocess, sys, time
 ROOT = os.getcwd() if os.path.exists("tools/android_card.sh") else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AT = f"{ROOT}/build/android"
@@ -39,7 +40,7 @@ def copy(a, b):
     subprocess.run(["cp", "--sparse=always", "--reflink=auto", a, b], check=True)
 
 
-def save(name, to):
+def save(name, to, end):
     words = None
     for p in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -55,13 +56,21 @@ def save(name, to):
     try:
         ask("migrate", uri=f"file:{to}.memory")
         migrated(ask)
-        copy(f"{AT}/{name}.img", f"{to}.disk")
-    finally:
+        if not end:
+            copy(f"{AT}/{name}.img", f"{to}.disk")
+    except BaseException:
+        ask("cont")
+        raise
+    if end:
+        ask("quit")
+        time.sleep(2)
+        os.rename(f"{AT}/{name}.img", f"{to}.disk")
+    else:
         ask("cont")
     json.dump(words, open(f"{to}.words", "w"))
 
 
-def load(name, of, plugin):
+def load(name, of, plugin, keep):
     words = json.load(open(f"{of}.words"))
     old = os.path.dirname(re.search(r"file:(.*)\.log", " ".join(words))[1])
     before = re.search(r"file:.*/(\w+)\.log", " ".join(words))[1]
@@ -78,20 +87,24 @@ def load(name, of, plugin):
     size, registers = re.search(r"size=(\d+)M", " ".join(words))[1], open(f"{of}.registers").read().strip()
     with open(ram, "wb") as f:
         f.truncate(int(size) << 20)
-    copy(f"{of}.disk", f"{AT}/{name}.img")
+    if os.statvfs(ROOT).f_bavail * os.statvfs(ROOT).f_frsize < 7.5 * (1 << 30):
+        sys.exit("less than 7.5 GB of disk are free")
+    if keep:
+        copy(f"{of}.disk", f"{AT}/{name}.img")
+    else:
+        words = [w.replace(f"file={AT}/{name}.img", f"file={of}.disk") + (",snapshot=on" if w.startswith("if=none,id=d,") else "") for w in words]
     at = words.index("-plugin") if "-plugin" in words else None
     if at:
         del words[at:at + 2]
-    env = dict(os.environ, LD_LIBRARY_PATH=re.search(r"^(.*)/bin/", words[0])[1] + "/lib")
+    env = dict(os.environ, TMPDIR=AT, LD_LIBRARY_PATH=re.search(r"^(.*)/bin/", words[0])[1] + "/lib")
     if plugin:
         words += ["-plugin", f"{plugin},out={shared}/instructions"]
         env["LD_PRELOAD"] = plugin
     open(f"{AT}/{name}.log", "w").close()
-    life = int(os.environ.get("LIFE", 2700))
-    slots = "/home/kurt/workspace/sony-a5100/build/swarm/slots"
+    life = int(os.environ.get("LIFE", 2400))
+    slots = f"{os.path.dirname(ROOT)}/slots"  # the places that all machines on this computer share
     chip = f"{ROOT}/build/gpu/fake_gpu_host '{ram}' 0x40000000 {registers} > '{AT}/{name}-chip.log' 2>&1 & h=$!; trap 'kill $h; rm -f \"{ram}\"' EXIT"
-    script = f"""for t in $(seq 900); do for s in 4 5 1 2 3; do exec 8> {slots}/$s; flock -n 8 && break 2; done; sleep 2; done; {chip}; echo running; timeout {life} "$@" """
-    import tempfile
+    script = f"""for t in $(seq 900); do for s in 4 5 1 2 3 7; do exec 8> {slots}/$s; flock -n 8 && break 2; done; sleep 2; done; {chip}; echo running; timeout {life} "$@" """
     p = subprocess.Popen(["bash", "-c", script, "state"] + words + ["-incoming", f"file:{of}.memory"], env=env, start_new_session=True, stdout=open(f"{AT}/{name}-try.out", "w"), stderr=subprocess.STDOUT)
     for _ in range(3600):
         if p.poll() is not None:
@@ -114,9 +127,9 @@ if __name__ == "__main__":
     if len(words) != 3 or words[0] not in ("save", "load"):
         sys.exit(__doc__)
     if words[0] == "save":
-        save(words[1], os.path.abspath(words[2]))
         g = f"{AT}/{words[1]}-gpu"
         shutil.copy(f"{g}/machine.dtb", f"{words[2]}.dtb")
         shutil.copy(f"{g}/REGISTERS", f"{words[2]}.registers")
+        save(words[1], os.path.abspath(words[2]), "end" in options)
     else:
-        load(words[1], os.path.abspath(words[2]), os.path.abspath(options["plugin"]) if options.get("plugin") else None)
+        load(words[1], os.path.abspath(words[2]), os.path.abspath(options["plugin"]) if options.get("plugin") else None, "keep" in options)
