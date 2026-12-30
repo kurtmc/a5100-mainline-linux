@@ -87,6 +87,7 @@ struct sugilite {
 	spinlock_t fence_lock;
 	u64 fence_context;
 	u32 fence_seqno;
+	wait_queue_head_t handed_in;	/* a job, see sugilite_file.looked */
 	spinlock_t job_lock;		/* the next two */
 	struct sugilite_job *running, *next;	/* the interrupt starts the next one, so that the chip does not wait for a thread */
 	struct mutex pool_lock;
@@ -102,6 +103,7 @@ struct sugilite_bo {
 };
 
 struct sugilite_file {
+	bool looked;			/* this program knows of tiles in a shared picture, and its next job may read them */
 	struct drm_sched_entity entity;
 	struct mutex lock;		/* order of jobs, last */
 	struct dma_fence *last;		/* of the newest job */
@@ -502,6 +504,8 @@ static int submit(struct drm_file *file, struct sugilite_job *job, u32 flags, s3
 	f->last = dma_fence_get(&job->base.s_fence->finished);
 	drm_sched_entity_push_job(&job->base);
 	mutex_unlock(&f->lock);
+	WRITE_ONCE(f->looked, false);
+	wake_up_all(&to_sugilite(file->minor->dev)->handed_in);
 
 	if (fd < 0)
 		return 0;
@@ -609,8 +613,13 @@ static int bo_untile(struct sugilite_bo *bo)
 	if (!row)
 		return -ENOMEM;
 	mutex_lock(&drm->filelist_mutex);
-	list_for_each_entry(file, &drm->filelist, lhead)
-		file_wait(file->driver_priv);
+	list_for_each_entry(file, &drm->filelist, lhead) {
+		struct sugilite_file *f = file->driver_priv;
+
+		/* It looks and draws within milliseconds. But perhaps it does not draw at all. */
+		wait_event_timeout(to_sugilite(drm)->handed_in, !READ_ONCE(f->looked), HZ / 10);
+		file_wait(f);
+	}
 	mutex_unlock(&drm->filelist_mutex);
 	bo_sync(&bo->base, SUGILITE_SYNC_FOR_CPU, 0, height / 8 * size);
 	for (u32 y = 0; y < height; y += 8, at += size) {
@@ -887,7 +896,18 @@ static int gem_info_ioctl(struct drm_device *drm, void *data, struct drm_file *f
 		return -ENOENT;
 	a->address = to_drm_gem_dma_obj(obj)->dma_addr;
 	a->size = obj->size;
-	a->tiles = to_drm_gem_dma_obj(obj)->map_noncoherent && !version_1_0 ? READ_ONCE(to_bo(obj)->tiles) : 0;
+	if (to_drm_gem_dma_obj(obj)->map_noncoherent && !version_1_0) {
+		struct sugilite_file *f = file->driver_priv;
+		struct sugilite_bo *bo = to_bo(obj);
+
+		mutex_lock(&bo->lock);
+		a->tiles = bo->tiles;
+		if (bo->tiles && bo->tiles != SUGILITE_BLANK)
+			WRITE_ONCE(f->looked, true);
+		mutex_unlock(&bo->lock);
+	} else {
+		a->tiles = 0;
+	}
 	a->offset = drm_vma_node_offset_addr(&obj->vma_node);
 	drm_gem_object_put(obj);
 	return 0;
@@ -922,15 +942,18 @@ static int gem_sync_ioctl(struct drm_device *drm, void *data, struct drm_file *f
 {
 	struct drm_sugilite_gem_sync *a = data;
 	struct drm_gem_object *obj = drm_gem_object_lookup(file, a->handle);
+	struct sugilite_file *f = file->driver_priv;
 	u32 to = a->to & ~SUGILITE_SYNC_AS_IT_IS;
 	int ret = 0;
 
 	if (!obj)
 		return -ENOENT;
-	if (to > SUGILITE_SYNC_FOR_CHIP || a->offset > obj->size || a->size > obj->size - a->offset)
+	if (to > SUGILITE_SYNC_FOR_CHIP || a->offset > obj->size || a->size > obj->size - a->offset) {
 		ret = -EINVAL;
-	else if (to == a->to)
+	} else if (to == a->to) {
+		WRITE_ONCE(f->looked, false);	/* who asks for lines does not wait for itself */
 		ret = bo_lines(to_bo(obj), to == SUGILITE_SYNC_FOR_CPU, to == SUGILITE_SYNC_FOR_CHIP);
+	}
 	if (!ret)
 		bo_sync(to_drm_gem_dma_obj(obj), to, a->offset, a->size);
 	drm_gem_object_put(obj);
@@ -1034,6 +1057,7 @@ static int sugilite_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, s);
 	spin_lock_init(&s->fence_lock);
 	spin_lock_init(&s->job_lock);
+	init_waitqueue_head(&s->handed_in);
 	s->fence_context = dma_fence_context_alloc(1);
 
 	s->core = devm_platform_ioremap_resource_byname(pdev, "core");

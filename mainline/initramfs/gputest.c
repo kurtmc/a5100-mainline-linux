@@ -317,13 +317,17 @@ static unsigned int untiled(unsigned int bytes, int share)
 	return wrong;
 }
 /* The processor asks for the lines while a job of another program still has to read the tiles. The job has to get what it began with. */
-static unsigned int asked_early(void)
+static unsigned int asked_early(int before_the_job, unsigned int *late)
 {
 	enum { FILLS = 30 };
 	unsigned int size = 368 << 16 | 640, wrong = 0;
 	struct drm_sugilite_gem_new a = { .size = 640 * 368 * 4, .flags = SUGILITE_BO_CACHED };
 	struct drm_sugilite_step s[FILLS + 1];
-	int mine = fd, other = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC), job;
+	int mine = fd, other = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC), job, child = 0, status;
+	struct drm_prime_handle p = { .flags = O_CLOEXEC | O_RDWR };
+	struct drm_sugilite_gem_info look = { 0 };
+	struct timespec moment = { .tv_nsec = 40000000 };
+	int asks[2]; char byte; unsigned int t = us();
 
 	width = 640; height = 368;
 	if (other < 0 || ioctl(fd, DRM_IOCTL_SUGILITE_GEM_NEW, &a))
@@ -339,12 +343,32 @@ static unsigned int asked_early(void)
 	for (int i = 0; i < FILLS; i++)
 		s[i] = (struct drm_sugilite_step){ .kind = SUGILITE_FILL, .fill = { memory.address + TILES, memory.address + BACK, i, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } };
 	s[FILLS] = (struct drm_sugilite_step){ .kind = SUGILITE_COPY, .copy = { a.address, memory.address + BACK, size, size, 0 } };
+	if (before_the_job) {
+		p.handle = a.handle;
+		wrong += !!ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &p) + !!ioctl(other, DRM_IOCTL_PRIME_FD_TO_HANDLE, &p);
+		look.handle = p.handle;
+		wrong += !!ioctl(other, DRM_IOCTL_SUGILITE_GEM_INFO, &look) + (look.tiles != size);
+		if (pipe(asks))
+			exit(1);
+		if (!(child = fork())) {
+			write(asks[1], "", 1);
+			_exit(!!ioctl(fd, DRM_IOCTL_SUGILITE_GEM_SYNC, &sync));
+		}
+		read(asks[0], &byte, 1); t = us();
+		nanosleep(&moment, NULL);	/* long enough to make the lines, if nothing holds it up */
+		close(asks[0]); close(asks[1]);
+	}
 	fd = other; job = submit_steps(s, FILLS + 1, "fills, then the shared picture"); fd = mine;
-	wrong += !!ioctl(fd, DRM_IOCTL_SUGILITE_GEM_SYNC, &sync);
+	*late = us() - t;
+	if (!before_the_job)
+		wrong += !!ioctl(fd, DRM_IOCTL_SUGILITE_GEM_SYNC, &sync);
+	else
+		wrong += waitpid(child, &status, 0) != child || status;
 	ended(job, "fills, then the shared picture");
 	for (unsigned int i = 0; i < 640 * 368; i++)
 		wrong += at[BACK / 4 + i] != lined(i);
 	close(other);
+	if (before_the_job) close(p.fd);
 	struct drm_gem_close c = { .handle = a.handle };
 	ioctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
 	return wrong;
@@ -362,7 +386,14 @@ static void newer(void)
 	result("tiles of 4 bytes become lines", untiled(4, 0), 0, 0, 0);
 	result("tiles of 2 bytes become lines", untiled(2, 0), 0, 0, 0);
 	result("tiles become lines for who has only the file", untiled(4, 1), 0, 0, 0);
-	result("tiles become lines after the jobs that read them", asked_early(), 0, 0, 0);
+	unsigned int late, wrong;
+	result("tiles become lines after the jobs that read them", asked_early(0, &late), 0, 0, 0);
+	for (int i = 0; i < 20; i++) {	/* the driver waits 100 ms for the job. A busy computer can take longer to hand it in */
+		wrong = asked_early(1, &late);
+		if (late < 90000) break;
+	}
+	printf("     the job came %u us after the question\n", late);
+	result("tiles become lines after a job that is still to come", wrong, 0, 0, 0);
 }
 
 /*
