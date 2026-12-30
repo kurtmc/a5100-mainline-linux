@@ -4,6 +4,7 @@
 camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, started with a.camera=test. The app starts from its first settings for each case, so the cases do not depend on each other.
 "cont", "quick" and "away" are about photos that follow each other faster than their files are made. They hold the shutter button by way of the machine's keyboard.
 The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong.
+"looks" chooses Creative Styles and Picture Effects, and wants to see live view lose its colour.
 The case "dmf" holds the shutter button half way with mainline/initramfs/press.c, which "input keyevent" cannot do, and turns the wheel meanwhile.
 "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "sleep" and "review" ask the app what is open and set after each press (CameraActivity.dump). "buttons" presses the buttons and turns the wheel as the camera's drivers do it, with build/press.
 The cases "movie.." are in movie_test.py.
@@ -49,9 +50,15 @@ ORDER = [
     ("noise", "P A S M"),
     ("range", "P A S M"),
     ("white", "P A S M"),
+    ("effect", "P A S M"),
+    ("style", "P A S M"),  # these four without an effect
+    ("contrast", "P A S M"),
+    ("saturation", "P A S M"),  # not in black and white
+    ("sharpness", "P A S M"),
     ("amber", "P A S M"),
     ("green", "P A S M"),
     ("flash", "Auto P A S M"),
+    ("flashMore", "P A S M"),  # only with a flash mode that uses it
     ("info", "Auto P A S M"),
     ("grid", "Auto P A S M"),
     ("shape", "Auto P A S M"),
@@ -81,8 +88,8 @@ JAVA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mainline/
 
 def places():
     """Where the menu has each setting, {key: (number of the page, row)}, made as Menu.java does it from what the app's source says: NAME = add("KEY", ..) and NAME.on(GROUP, page, row). A setting without a place is on the pages after Camera Settings."""
-    text = open(JAVA + "Settings.java").read()
-    keys = dict(re.findall(r'(\w+) = add\("(\w+)"', text))
+    text = open(JAVA + "Settings.java").read() + open(JAVA + "Looks.java").read()
+    keys = dict(re.findall(r'(\w+) = (?:settings\.)?add\("(\w+)"', text))
     where = {keys[name]: at for name, *at in re.findall(r"\b(\w+)\.on\((\w+), (\d+), (\d+)\)", text) if name in keys}
     lines = [(key, *where.get(key, ("CAMERA", 99, 0))) for key in keys.values()]
     lines += [(f"key{button}", "CUSTOM", 4, 0 if button == 4 else button) for button in range(1, 6)]  # declared in a loop
@@ -161,7 +168,7 @@ CASES = {
     "landscape": (pick("SCN", scene=3), [photo(20005, 510, 350, 0, iso_most=800)]),
     "sunset": (pick("SCN", scene=4), [photo(20005, 400, 350, -1, white=6000)]),
     "night": (pick("SCN", scene=5), [photo(158700, 400, 350, -3, most=2000000, iso_most=400)], 1, "50000 0 0 1000"),
-    "night_portrait": (pick("SCN", scene=6), [photo(20005, 510, 350, 0, flash=2, most=250000)]),
+    "night_portrait": (pick("SCN", scene=6), [photo(20005, 510, 350, 0, flash=3, most=250000)]),
     "wheel_scene": (pick("SCN") + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [photo(20005, 510, 350, 0, iso_most=800)]),
     "back_from_scene": (pick("SCN", scene=1) + ["MENU", "DPAD_UP", "DPAD_CENTER"] + ["DPAD_UP"] * 4 + ["DPAD_CENTER", "MENU"], [photo(20005, 510, 350, 0)]),  # what the scene has preset is gone in P
     # What the mode Auto recognises
@@ -174,7 +181,12 @@ CASES = {
     "white field": (WHITE + ["DPAD_RIGHT"] * 5 + ["DPAD_CENTER"] + ["DPAD_RIGHT"] * 3 + ["DPAD_UP"] * 2 + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_LEFT"], [photo(red=TUNED[0], blue=TUNED[1], amber=3, green=2)]),  # each white balance keeps its own
     "white next": (WHITE + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_CENTER", "DPAD_RIGHT"], [photo(white=5200, amber=0, green=0)]),  # the fine tuning of AWB does not count for daylight
     "tuned": (pick("P", white=3, amber=2, green=-1), [photo(white=6000, red=798, blue=379, amber=2, green=-1)]),
-    "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2)]),
+    "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2, more=0)]),
+    "flash_auto": (pick("P", flash=1), [photo(20005, None, 350, flash=1, more=0)]),
+    "flash_slow": (pick("P", flash=3), [photo(20005, None, 350, flash=3, more=0)]),
+    "flash_more": (pick("P", flash=2, flashMore=9), [photo(20005, None, 350, flash=2, more=6)]),  # it ends at +2 EV
+    "flash_less": (pick("P", flash=1, flashMore=-4), [photo(20005, None, 350, flash=1, more=-4)]),
+    "flash_scene": (pick("P", flash=2, flashMore=3) + ["MENU"] + ["DPAD_LEFT"] * PLACES["flashMore"][0] + ["DPAD_CENTER"] + ["DPAD_DOWN"] * 4 + ["DPAD_CENTER", "MENU"], [photo(10000, 1010, 350, 0, flash=2, more=0, first=10000, most=33333)]),  # Portrait: the flash stays, its light is the camera's business
     "end": (["NAVIGATE_PREVIOUS"] * 3 + ["NAVIGATE_NEXT"], [photo(20005, None, 400, 0)]),  # f/3.5 is the widest: clicks beyond it must not count
     "wide": (pick("P", shape=1), [photo(20005, 510, 350, 0, lines=3376)]),
     "medium": (pick("P", size=1), [photo(20005, 510, 350, 0, half=2)]),
@@ -192,6 +204,20 @@ FOCUS = {
     "zone": (pick("P", area=1) + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_DOWN", "DPAD_LEFT", "DPAD_LEFT"], dict(x=167, y=833, size=333, high=333)),  # from the middle to the lower left
     "spot": (pick("P", area=4) + ["DPAD_CENTER"] + ["DPAD_RIGHT"] * 4 + ["DPAD_DOWN"] * 2 + ["NAVIGATE_NEXT"], dict(x=600, y=576, size=150, high=266)),
     "corner": (pick("P", area=3) + ["DPAD_CENTER"] + ["DPAD_RIGHT"] * 25 + ["DPAD_DOWN"] * 15, dict(x=970, y=947, size=60, high=106)),  # as far as it goes
+}
+
+
+# Case: keys, or the settings that are saved, and what the camera must be asked for: style, contrast, saturation, sharpness, effect
+ANOTHER = ["MENU", "DPAD_UP", "DPAD_CENTER", "DPAD_DOWN", "DPAD_CENTER", "MENU"]  # the menu opens at the contrast, where it was, and the style is above it
+LOOKS = {
+    "style": (pick("P", style=1, contrast=2, saturation=-3, sharpness=1), [1, 2, -3, 1, 0]),
+    "another style": (pick("P", style=1, contrast=2) + ANOTHER, [2, 0, 0, 0, 0]),
+    "and back": (pick("P", style=1, contrast=2) + ANOTHER + ["MENU", "DPAD_CENTER", "DPAD_UP", "DPAD_CENTER", "MENU"], [1, 2, 0, 0, 0]),
+    "saved": (dict(style=3, contrast=-1, contrast3=-1, contrast4=2), [3, -1, 0, 0, 0]),
+    "black and white": (dict(style=5, contrast=1, saturation=2, sharpness=3), [5, 1, 0, 3, 0]),
+    "effect": (pick("P", style=1, effect=9), [0, 0, 0, 0, 9]),
+    "look in Auto": (dict(mode=0, style=1, contrast=2, effect=9), [0, 0, 0, 0, 0]),
+    "look above the picture": (["BACK", "DPAD_LEFT", "DPAD_LEFT"] + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [3, 0, 0, 0, 0]),  # beside the white balance, which is the last one in the row of settings
 }
 
 
@@ -235,7 +261,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "shutter", "sleep", "review"]  # functions of Machine
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "review"]  # functions of Machine
 
 
 def near(got, want):
@@ -263,7 +289,8 @@ class Machine:
         drive = [dict(zip("warmer wait first most iso_most".split(), map(int, d))) for d in re.findall(r"photo \d+ drive: warmer (-?\d+), (\d+) photos wait, first (\d+), most (\d+), ISO most (\d+)", text)]
         light = [dict(noise=int(n), range=int(r)) for n, r in re.findall(r"photo \d+ light: noise (\d+), range (\d+)", text)]  # printed after each photo
         measure = [dict(zip("red blue amber green".split(), map(int, m))) for m in re.findall(r"photo \d+ measure: red (\d+), blue (\d+), amber (-?\d+), green (-?\d+)", text)]
-        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m)), **more, **driven, **white) for more, driven, white, m in zip(light, drive, measure,
+        flash = [dict(more=int(m), ready=int(r)) for m, r in re.findall(r"photo \d+ flash: more (-?\d+), ready (\d+)", text)]
+        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m)), **more, **driven, **white, **lit) for more, driven, white, lit, m in zip(light, drive, measure, flash,
                 re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text))]
 
     def start(self, keys):
@@ -345,12 +372,23 @@ class Machine:
         """Playback comes before the files are ready."""
         return self.several("away", [], lambda: self.quickly(2, "MEDIA_PLAY_PAUSE"), 2)
 
+    def service(self):
+        """Android's camera service ends while live view runs, and needs longer to come back than the app waits at first. Live view and photos come back by themselves."""
+        self.first()
+        before = len(self.printed())
+        self.android("i=0; while [ $i -lt 25 ]; do kill -9 $(pidof cameraserver) 2>/dev/null; i=$((i+1)); sleep 0.2; done")
+        wrong = self.after([], dict(ready="true"), 20)
+        self.shell("input keyevent KEYCODE_CAMERA")
+        self.come(before + 1)
+        photos = len(self.printed()) - before
+        return self.say("service", ([f"no live view: {wrong}"] if wrong else []) + ([f"{photos} photos instead of 1"] if photos != 1 else []))
+
     def presets(self):
         """What a scene or HDR has chosen is shown, and no button changes it. The photographer's own choice comes back."""
         faults = []
         for settings, keys, want in [
                 (dict(drive=100, range=12), "", dict(drive="Single Shooting")), (None, "DPAD_LEFT", dict(open="PICTURE")), (None, "BACK", dict(open="FN focus")), (dict(drive=100), "", dict(drive="Cont. Bracket")),
-                (dict(mode=5, scene=1), "", dict(drive="Cont. Shooting", focus="AF-C", flash="Off")), (None, "BACK", dict(open="FN scene")), (None, "DPAD_RIGHT", dict(open="FN area")), (None, "BACK DPAD_LEFT", dict(open="PICTURE"))]:
+                (dict(mode=5, scene=1), "", dict(drive="Cont. Shooting", focus="AF-C", flash="Flash Off")), (None, "BACK", dict(open="FN scene")), (None, "DPAD_RIGHT", dict(open="FN area")), (None, "BACK DPAD_LEFT", dict(open="PICTURE"))]:
             if settings:
                 self.first(**settings)
             if wrong := self.after(keys.split(), want):
@@ -365,7 +403,7 @@ class Machine:
             before = len(self.printed())
             if wrong := self.after(["DPAD_CENTER"], dict(held="true")):
                 faults.append(f"not held: {wrong}")
-            time.sleep(2)
+            time.sleep(2 * PATIENCE)  # it finds the focus
             self.scene("8000 0 0 2000")
             self.shell("sleep 1; input keyevent KEYCODE_CAMERA")
             stop = until(15)
@@ -474,6 +512,19 @@ class Machine:
             time.sleep(0.3)
         got = self.printed()[before:]
         return self.say("touch_shutter", [] if len(got) == 1 and near(got[0]["x"], 625) else [f"got {got}"])
+
+    def flash_sign(self):
+        """The lightning next to the battery: nothing without the flash, and else whether it is up and charged."""
+        faults = []
+        for settings, scene, keys, want in [(dict(flash=0), None, [], "none"), (dict(flash=2), None, [], "ready"), (None, None, ["CAMERA"], "empty"), (None, None, [], "ready"), (None, "8000 0 0 1000 2 0", [], "down"), (None, "8000 0 0 1000", [], "ready")]:
+            if settings:
+                self.first(**settings)
+            if scene:
+                self.scene(scene)
+            if wrong := self.after(keys, dict(flashSign=want), 12):
+                faults.append(f"{settings or scene or keys or 'later'}: {wrong}, not {want}")
+        self.scene("8000 0 0 1000")
+        return self.say("flash_sign", faults)
 
     def review(self):
         """The photo is shown after it was saved, and goes by itself, or with a button, which does its own work, too."""
@@ -593,7 +644,7 @@ class Machine:
         """How many points of live view have the colour of peaking, in the grey half of the picture. The other half has a red bar."""
         time.sleep(1.5)
         with tempfile.TemporaryDirectory() as t:
-            subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30 * PATIENCE, check=True, stdout=subprocess.DEVNULL)
             return sum(good(p) for p in Image.open(f"{t}/s.png").convert("RGB").crop((left, 60, 540, 175)).get_flattened_data())
 
     def peaking(self):
@@ -707,7 +758,7 @@ class Machine:
         stop, box = until(15), (max(x - half, 0), max(y - half, 0), x + half, y + half)
         with tempfile.TemporaryDirectory() as t:
             while time.time() < stop:
-                subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
+                subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30 * PATIENCE, check=True, stdout=subprocess.DEVNULL)
                 if sum(g > 200 and r < 120 and b < 120 for r, g, b in Image.open(f"{t}/s.png").convert("RGB").crop(box).get_flattened_data()) > 60:
                     return True
         return False
@@ -759,6 +810,28 @@ class Machine:
     def dmf(self):
         return self.held("dmf", pick("P", focus=DMF), 6, ["NAVIGATE_NEXT"] * 8 + ["NAVIGATE_PREVIOUS"] * 2, photo(20005, 510, 350, distance=1120), ["2 at 500 500", "0 at 0 0"])
 
+    def looks(self):
+        """What the photo is asked for, for each of LOOKS. Then live view: the bars in its lower half must lose their colour with black and white."""
+        printed = lambda: [list(map(int, re.findall(r"-?\d+", l))) for l in re.findall(r"photo \d+ looks: (.*)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())]
+        good = True
+        for case, (keys, want) in LOOKS.items():
+            before = len(printed())
+            self.first(**keys) if isinstance(keys, dict) else self.start(keys)
+            self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA")
+            stop = until(20)  # a photo that comes later would count for the next case
+            while time.time() < stop and len(printed()) == before:
+                time.sleep(0.3)
+            good &= self.say(case, [] if printed()[before:] == [want] else [f"got {printed()[before:]}, not {want}"])
+        for case, style, want in ("live view in colour", 0, True), ("live view in black and white", 5, False):
+            self.first(style=style)
+            stop, coloured = until(12), -1
+            while time.time() < stop and (coloured > 20000) != want or coloured < 0:
+                with tempfile.TemporaryDirectory() as t:
+                    subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30 * PATIENCE, check=True, stdout=subprocess.DEVNULL)
+                    coloured = sum(max(p) - min(p) > 60 for p in Image.open(f"{t}/s.png").convert("RGB").crop((0, 190, 540, 350)).get_flattened_data())
+            good &= self.say(case, [] if (coloured > 20000) == want else [f"{coloured} coloured points"])
+        return good
+
     def run(self, case):
         keys, want, *more = CASES[case]
         presses, scene = more + [1, None][len(more):]
@@ -775,7 +848,7 @@ class Machine:
         if scene:
             self.scene("8000 0 0 1000")
         good = len(got) == len(want) and all(near(g[k], v) if k != "off" else v is None or g[k] == v for g, w in zip(got, want) for k, v in w.items())
-        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got}\n   want {want}", flush=True)
+        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got}\n   want {want}\n   the app: {self.look()}", flush=True)
         return good
 
 

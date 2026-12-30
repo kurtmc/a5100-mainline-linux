@@ -20,7 +20,8 @@ enum { FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND };
 enum { FOCUS_RESTS, FOCUS_SEARCHES, FOCUS_SHARP, FOCUS_NOT_FOUND };
 enum { NOISE_OFF, NOISE_LOW, NOISE_NORMAL };
 enum { RANGE_OFF, RANGE_AUTO = 6, RANGE_HDR = 10 };	/* D-Range Optimizer, and between them its levels 1 to 5. Three photos put together: HDR, or HDR + 1 to 6 stops between the first and the last */
-enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS };
+enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS, FLASH_SLOW };	/* SLOW: always, and in the dark the time gets as long as without the flash, so that the background is seen, too */
+enum { FLASH_IS_DOWN, FLASH_IS_EMPTY, FLASH_IS_READY };	/* flash_ready. EMPTY: it is up, but it was not charged since then or since the last photo. The camera charges it when the focus is asked for or a photo */
 enum { ABLE_APERTURE = 1, ABLE_FOCUS = 2, ABLE_ZOOM = 4, ABLE_FLASH = 8, ABLE_SHUTTER = 16 };	/* what this camera program can do. SHUTTER: times below 1/70 s */
 
 /* What the photographer set. */
@@ -28,6 +29,9 @@ struct live_wish {
 	unsigned int time_us, iso, aperture;	/* 0: the camera decides. The aperture is 100 times the f-number */
 	int brighter;				/* thirds of a stop, for what the camera decides */
 	unsigned int kelvin;			/* white balance, 0: the camera decides */
+	unsigned int style;			/* Creative Style, a row of "looks" in initramfs/style.h. 0: Standard */
+	int contrast, saturation, sharpness;	/* of the style, -3 to 3 */
+	unsigned int effect;			/* Picture Effect, the rows after the styles. 0: none. With one, the style does not count */
 	unsigned int hold;			/* HOLD_: stays as it is now */
 	unsigned int metering, spot_x, spot_y;	/* METER_SPOT: where, in thousandths of the picture */
 	/* White balance, finer than kelvin */
@@ -47,7 +51,8 @@ struct live_wish {
 	unsigned int faces;			/* 1: look for faces. The focus is on one if focus_size is 0 or a large place, and the exposure is for it with METER_ALL */
 	unsigned int lock, lock_x, lock_y;	/* another number each time: follow what is at this place, in thousandths, and focus on it. 0: nothing */
 	int focus_by;				/* FOCUS_ONCE, after a search: the photographer corrects what was found, thousandths of a dioptre. 0 when a search begins */
-	unsigned int flash;
+	unsigned int flash;			/* FLASH_NEVER .. */
+	int flash_more;				/* thirds of a stop, for the light of the flash only */
 	int zoom;				/* 1: closer, 2: closer and fast, -1 and -2: wider, 0: rests */
 	unsigned int quality;			/* of the photo's JPEG file */
 	unsigned int lines;			/* of the photo, from its middle: LINES_16_9. Anything else: all */

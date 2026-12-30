@@ -3,8 +3,8 @@
  * Sound of the Sony ILCE-5100: speaker and two microphones as an ALSA card, 48 kHz, 16 bit, stereo.
  *
  * The steps of the hardware and where they come from are in sound.h. The block has no interrupt that Sony's software uses, it only says where it is in a ring. So a timer reports the periods.
- * The clock, the amplifiers and the microphones are off while nobody uses them: when a stream is closed, which the kernel does for a program that dies, and SOUND_REST after a stream has stopped
- * even if its program keeps it open.
+ * The amplifiers and the microphones are off while nobody uses them: when a stream is closed, which the kernel does for a program that dies, and SOUND_REST after a stream has stopped
+ * even if its program keeps it open. So is the clock, but only if the driver found it off. If Sony's software left it on, it stays on, see sound_clock_found().
  *
  * A stream only says what it wants, sound_follow() then brings the hardware there, one step after another. Recording needs another way through the block than playing alone. If it begins while
  * something plays, that stops for about 0.1 s and goes on where it was.
@@ -16,7 +16,8 @@
  *
  * insmod sound-cxd90014.ko trial=N makes no sound card. It is for the first time on a camera, each step may only follow a good one:
  *   1	reads the three clock registers at 0xf3400140, 0xf3400148 and 0xf3400340 and touches nothing else
- *   2	reads the other shared registers, then clock on, the block as after Sony's start, off again, clock off
+ *   4	reads the PLL's lock and, if the clock is on, the position of the ring that records and which rings are busy. Writes nothing. Its last line is "at rest" or "busy"
+ *   2	reads the other shared registers. If the clock is on, it stays on and all rings get Sony's order to stop. If it is off: clock on, the block as after Sony's start, off again, clock off
  *   3	sends the codec chip the values that it has while nothing sounds, with everything switched off
  * It says what it is about to do 0.1 s before it does it, so that the last line on the console tells what stopped the camera.
  */
@@ -48,7 +49,7 @@ static struct sound {
 	struct mutex lock;		/* the steps of the hardware, one after another */
 	struct work_struct follow;
 	struct delayed_work rest;
-	bool clocked;
+	bool clocked, found;		/* found: the clock was on before this driver came, so it is not switched off */
 	enum { NO_WAY, PLAYS, RECORDS } way;
 	bool silent;
 	unsigned int volume;
@@ -133,8 +134,10 @@ static int codec_step(void)
 	return bad;
 }
 
-/* Where a ring is, in bytes from its start. The caller has ring_lock. */
-/* After more than a whole ring without a look at it, the position doesn't tell that the hardware went past the program. ALSA would count no gap. */
+/*
+ * Where a ring is, in bytes from its start. The caller has ring_lock.
+ * After more than a whole ring without a look at it, the position doesn't tell that the hardware went past the program. ALSA would count no gap.
+ */
 static unsigned int ring_at(struct stream *t)
 {
 	unsigned int play = t == &sound.stream[SNDRV_PCM_STREAM_PLAYBACK], at;
@@ -179,11 +182,17 @@ static int stream_on(struct stream *t)
 	if (t->open)
 		return 0;
 	if (!sound.clocked) {
-		if (sound_clock_on()) {
+		int found = sound_clock_found();
+
+		if (found < 0) {
 			pr_err("sound: its PLL does not run\n");
 			return -EIO;
 		}
-		sound_start();
+		if (!found) {
+			sound_clock_on();
+			sound_start();
+		}
+		sound.found = found;
 		sound.clocked = true;
 	}
 	t->open = true;		/* also after an error, so that stream_off() takes back what was done */
@@ -204,7 +213,7 @@ static void stream_off(struct stream *t)
 	if (t->open)
 		t == play ? codec_speaker_off() : codec_mic_off();
 	t->open = false;
-	if (sound.clocked && !play->open && !record->open && !way_off()) {
+	if (sound.clocked && !play->open && !record->open && !way_off() && !sound.found) {
 		sound_clock_off();
 		sound.clocked = false;
 	}
@@ -439,17 +448,22 @@ static void trial_says(const char *what)
 	msleep(100);
 }
 
-static void trial_reads(u32 addr)
+static u32 trial_reads(u32 addr)
 {
+	u32 v;
+
 	pr_emerg("sound: reading %08x\n", addr);
 	msleep(100);
-	pr_emerg("sound: %08x = %08x\n", addr, rd(addr));
+	v = rd(addr);
+	pr_emerg("sound: %08x = %08x\n", addr, v);
+	return v;
 }
 
 static int sound_trial(void)
 {
 	static const u32 clocks[] = { 0xf3400140, 0xf3400148, 0xf3400340 }, others[] = { 0xf28040c8, 0xf28041ac, 0xf340214c, 0xf2a21004 };
-	int i;
+	u32 busy = 0;
+	int i, found;
 
 	switch (trial) {
 	case 1:
@@ -459,15 +473,20 @@ static int sound_trial(void)
 	case 2:
 		for (i = 0; i < ARRAY_SIZE(others); i++)
 			trial_reads(others[i]);
-		trial_says("clock on");
-		if (sound_clock_on()) {
-			trial_says("no, its PLL does not run");
+		found = sound_clock_found();
+		if (found < 0) {
+			trial_says("its PLL does not run");
 			return -EIO;
 		}
+		trial_says(found ? "the clock is on and stays on" : "the clock is off, now on");
+		if (!found)
+			sound_clock_on();
 		for (i = 0; i < ARRAY_SIZE(clocks); i++)
 			trial_reads(clocks[i]);
-		trial_says("the block's first settings");
-		sound_start();
+		if (!found) {
+			trial_says("the block's first settings");
+			sound_start();
+		}
 		for (i = 0; i < 3; i++) {
 			trial_reads(SOUND_RING(i) + 0x14);
 			trial_reads(SOUND_RING(i) + 0x1c);
@@ -477,13 +496,25 @@ static int sound_trial(void)
 			trial_says("it does not stop, so its clock stays on");
 			return -EIO;
 		}
-		trial_says("clock off");
-		sound_clock_off();
+		if (!found) {
+			trial_says("clock off");
+			sound_clock_off();
+		}
 		trial_says("good");
 		break;
 	case 3:
 		trial_says("the codec chip gets its values");
 		trial_says(codec_step() ? "no, its port does not answer" : "good");
+		break;
+	case 4:
+		if (!(trial_reads(SOUND_PLL + 0x1004) & 1) || trial_reads(SOUND_GATES + 0x40) != SOUND_GATES_ON || trial_reads(SOUND_GATES + 0x240) != SOUND_GATES_ON) {
+			trial_says("the clock is not on, so the block was not looked at");
+			break;
+		}
+		trial_reads(SOUND_RING(SOUND_RECORD) + 0x14);
+		for (i = 0; i < 3; i++)
+			busy |= trial_reads(SOUND_RING(i) + 0x1c) & 3;
+		trial_says(busy ? "busy" : "at rest");
 		break;
 	default:
 		return -EINVAL;

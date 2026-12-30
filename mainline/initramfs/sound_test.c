@@ -77,7 +77,7 @@ static void faults(void)
 	check((sim.plain[1] & 0xc) == 8, "the screen's select pin is as it was");
 
 	sim.fault = SIM_NO_PLL;
-	check(sound_clock_on() == -1 && !sim_clocked(), "without its PLL the block stays off");
+	check(sound_clock_found() == -1, "a PLL that doesn't run is seen");
 	sim.fault = SIM_PORT_BUSY;
 	bursts = sim.bursts;
 	check(codec_send() == -1 && sim.bursts == bursts, "nothing is sent while the port is busy");
@@ -95,6 +95,12 @@ static void faults(void)
 	check(!sound_off(), "it can be stopped later");
 	sound_clock_off();
 	check(!sim.wrong, "still nothing without its clock");
+
+	check(sound_clock_found() == 0, "the clock is seen to be off");
+	sim.divider = 0x100;
+	sound_clock_on();
+	check(rd(0xf3400148) == 0x114, "the divider reads back what the real one does");
+	check(sound_clock_found() == 1, "the clock is seen to be on");
 }
 
 int main(int argc, char **argv)
