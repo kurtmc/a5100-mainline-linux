@@ -656,6 +656,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         out.println("a5100 reviews: " + reviews);
         out.println("a5100 flashSign: " + status.flash());
         for (Setting s : settings.all) out.println("a5100 " + s.key + ": " + s.name());
+        if (words.length == 0) return;
+        for (Setting s : settings.all) out.println("settings " + s.key + " " + Arrays.toString(s.values())); // what they can be. Each file has its own
+        for (Setting s : new Viewing(this).all) out.println("playback " + s.key + " " + Arrays.toString(s.values()));
     }
 
     // Taking photos

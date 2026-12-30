@@ -269,7 +269,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -453,14 +453,44 @@ class Machine:
         print("BAD " if faults else "good", case, *(f"\n   {f}" for f in faults), flush=True)
         return not faults
 
-    def first(self, **settings):
+    def first(self, playback=None, **settings):
         """The app starts with these numbers as its settings, as if they had been chosen before. Without Power Save: a slow machine needs more than the minute, and the first key would only wake the app."""
-        settings = dict(powerSave=0) | settings
         self.shell(f"am force-stop {APP}")
+        if playback is not None:
+            self.save("playback", playback)
+        self.save("settings", dict(powerSave=0) | settings)
+        self.begin()
+
+    def save(self, file, settings):
         lines = "".join(f'<int name="{k}" value="{v}" />' for k, v in settings.items())
         d = f"/data/data/{APP}"
-        self.android(f"mkdir -p {d}/shared_prefs; echo '<?xml version=\"1.0\" encoding=\"utf-8\"?><map>{lines}</map>' > {d}/shared_prefs/settings.xml; chown -R $(stat -c %u:%g {d}) {d}/shared_prefs; chmod 771 {d}/shared_prefs; chmod 660 {d}/shared_prefs/settings.xml")
-        self.begin()
+        self.android(f"mkdir -p {d}/shared_prefs; echo '<?xml version=\"1.0\" encoding=\"utf-8\"?><map>{lines}</map>' > {d}/shared_prefs/{file}.xml; chown -R $(stat -c %u:%g {d}) {d}/shared_prefs; chmod 771 {d}/shared_prefs; chmod 660 {d}/shared_prefs/{file}.xml")
+
+    def saved_settings(self):
+        """The app starts with every value of every setting saved: in start number n each one has its value number n, and begins again after its last. Playback opens and closes each time. The app itself says what there is to set.
+        A slow machine starts 16 times, with 16 values out of each longer list, the first and the last among them."""
+        self.first({})
+        lists = [(file, key, [int(v) for v in values.split(", ")]) for file, key, values in re.findall(r"(settings|playback) (\w+) \[(.*?)\]", self.shell(f"dumpsys activity {APP}/.CameraActivity values"))]
+        faults, most = [] if len(lists) > 60 else [f"only {len(lists)} settings"], max(len(v) for _, _, v in lists)
+        starts = min(16, most) if PATIENCE > 2 else most
+        for n in range(starts):
+            files = dict(settings=dict(spotX=n % 3 * 500, spotY=n // 3 % 3 * 500, zone=n % 9), playback={})
+            for file, key, v in lists:
+                value = files[file][key] = v[n % len(v) if len(v) <= starts else n * (len(v) - 1) // (starts - 1)]
+                if key in ("contrast", "saturation", "sharpness", "amber", "green"):  # each style and each white balance has its own
+                    files[file] |= {f"{key}{i}": value for i in range(-1, 30)}
+            if PATIENCE > 2 and files["settings"]["powerSave"] == 10:
+                files["settings"]["powerSave"] = 60  # it would sleep before it is asked
+            self.android("logcat -b events -c")
+            self.first(files["playback"], **files["settings"])
+            wrong = self.after([], dict(ready="true"), 1) or self.after(["MEDIA_PLAY_PAUSE"], dict(open="PLAYBACK")) or self.after(["MEDIA_PLAY_PAUSE"], dict(open="PICTURE", ready="true"), 20)
+            ended = [l for l in self.android("logcat -b events -d").splitlines() if APP in l and ("am_crash" in l or "am_anr" in l)]
+            if wrong or ended:
+                faults.append(f"start {n}: {wrong} {ended[:1]}")
+            if len(faults) == 5:
+                break
+        self.first({})
+        return self.say("saved-settings", faults)
 
     def menu(self):
         self.start([])
@@ -853,7 +883,9 @@ class Machine:
         return good
 
     def lock(self):
-        """Center Lock-on AF: the centre button begins it, and it stays with what moves away."""
+        """Center Lock-on AF: the centre button begins it, and it stays with what moves away. The app also starts with it."""
+        self.first(lockOn=1)
+        starts = self.look().get("ready") == "true"
         self.drawn_face(320, 180, 40)
         self.start(pick("P", faces=-1, lockOn=1))
         time.sleep(3)
@@ -867,8 +899,8 @@ class Machine:
         photo = self.wait(r"locked (\d+) at (\d+) (\d+)", 20, begin)
         self.drawn_face()
         gone = self.wait(r"lock 1 is lost", 20, begin)
-        good = bool(began and photo and gone) and photo[1] == "1" and abs(int(photo[2]) - 687) < 30 and abs(int(photo[3]) - 600) < 45
-        print("good" if good else "BAD ", "lock", "" if good else f"began {bool(began)}, in the photo {photo and photo.groups()}, lost {bool(gone)}", flush=True)
+        good = bool(starts and began and photo and gone) and photo[1] == "1" and abs(int(photo[2]) - 687) < 30 and abs(int(photo[3]) - 600) < 45
+        print("good" if good else "BAD ", "lock", "" if good else f"starts with it {starts}, began {bool(began)}, in the photo {photo and photo.groups()}, lost {bool(gone)}", flush=True)
         return good
 
     def dmf(self):
