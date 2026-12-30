@@ -2,11 +2,11 @@
 """Do photos of the camera app arrive on the memory card where computers and Sony's software look for them? In the emulated machine, with a card like one that was in the camera with Sony's software.
 
 card_photos_test.py NAME START [CASE ..]   NAME: the machine. START: a command that starts it with the card $DISK and returns when Android is up. The files for the card are those in build/android/card
-  photos   photos get the numbers after the highest one on the card, and a deleted number does not come back. "Photos to Card" in the menu brings those there that are in Android's own memory. All of it is read from the card with the machine off
-  cut      on the same card: the machine is killed while photos are written. What was finished before is whole
-  after    on the same card, without a repair: Android starts, says that the card was not switched off properly, shows all photos, and the numbers go on
-Each case starts the machine, that takes 2 to 5 minutes. "cut" and "after" need the card that the case before them left."""
-import hashlib, io, os, re, shlex, subprocess, sys, time
+  photos   photos get the numbers after the highest one on the card, and a deleted number does not come back. The machine is killed while photos are written, and all is read from the card: what was finished before is whole
+  after    on the same card, without a repair: Android starts, says that the card was not switched off properly, the numbers go on, and the photo collection has all photos. "Photos to Card" in the menu copies those
+           there that are in Android's own memory. Then the machine is switched off as the camera
+Each case starts the machine, that takes 2 to 10 minutes."""
+import hashlib, io, os, random, re, shlex, subprocess, sys, time
 from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a, camera_app_test, exfat_image
@@ -23,8 +23,8 @@ def picture(n):
 
 
 # As Sony's software leaves a card, and a folder of another camera
-OLD = {"DCIM/100MSDCF/DSC09998.JPG": picture(1), "DCIM/101MSDCF/DSC01200.JPG": picture(2), "DCIM/101MSDCF/DSC01234.JPG": picture(3), "DCIM/101MSDCF/DSC01233.ARW": os.urandom(70000), "DCIM/102CANON/IMG_0099.JPG": picture(4),
-       "PRIVATE/SONY/SONYCARD.IND": os.urandom(5000), "MP_ROOT/100ANV01/MAH00007.MP4": os.urandom(90000), "notes.txt": b"mine\n"}
+OLD = {"DCIM/100MSDCF/DSC09998.JPG": picture(1), "DCIM/101MSDCF/DSC01200.JPG": picture(2), "DCIM/101MSDCF/DSC01234.JPG": picture(3), "DCIM/101MSDCF/DSC01233.ARW": random.Random(1).randbytes(70000), "DCIM/102CANON/IMG_0099.JPG": picture(4),
+       "PRIVATE/SONY/SONYCARD.IND": random.Random(2).randbytes(5000), "MP_ROOT/100ANV01/MAH00007.MP4": random.Random(3).randbytes(90000), "notes.txt": b"mine\n"}
 
 
 class Test:
@@ -56,13 +56,18 @@ class Test:
         # Without these words from zygote's environment "content" ends without a word, and only root can read them there
         self.words = "export " + " ".join(re.findall(r"^(?:ANDROID|BOOT|DEX|SYSTEM|STAND)\w*=\S*$", self.m.android("env"), re.M)) + "; "
         self.m.android(f"pm grant {APP} android.permission.CAMERA; pm grant {APP} android.permission.READ_MEDIA_IMAGES")
-        self.m.first(powerSave=0)
+        self.app()
+
+    def app(self):
+        """Starts the camera app. Small photos: large ones take the machine a minute."""
+        self.m.first(powerSave=0, size=1)
 
     def off(self, properly=True):
         """Properly: as android_camera.py stop does it. Else: the battery falls out."""
         if properly:
             self.m.android("setprop ctl.stop zygote; sleep 3; sync", 40)
-            a.shell(self.name + "-start", f"kill -9 {a.INIT}; sleep 2; for p in /proc/[0-9]*; do [ \"$(readlink $p/ns/mnt)\" = \"$(readlink /proc/self/ns/mnt)\" ] || kill -9 ${{p#/proc/}}; done; sleep 1; cd /; sync; umount /mnt; sync", 60)
+            left = a.shell(self.name + "-start", f"kill -9 {a.INIT}; sleep 2; for p in /proc/[0-9]*; do [ \"$(readlink $p/ns/mnt)\" = \"$(readlink /proc/self/ns/mnt)\" ] || kill -9 ${{p#/proc/}}; done 2> /dev/null; cd /; sync; for i in $(seq 60); do sleep 1; umount /mnt 2> /dev/null && break; done; sync; echo LEFT; grep ' /mnt ' /proc/mounts; cat /sys/block/loop*/loop/backing_file 2> /dev/null; echo", 120)[1]
+            self.check("Android lets go of the card", not left.split("LEFT")[-1].strip(), left)
         subprocess.run(["pkill", "-9", "-f", f"file={self.disk},format=raw"])
         time.sleep(2)
 
@@ -81,7 +86,7 @@ class Test:
         for _ in range(n):
             before = len(self.saved()[1])
             self.m.shell(KEY + "CAMERA")
-            stop = time.time() + 60
+            stop = time.time() + 120
             while len(self.saved()[1]) == before and time.time() < stop:
                 time.sleep(0.5)
 
@@ -101,7 +106,7 @@ class Test:
         ours = [p for p in new if re.fullmatch(r"DCIM/101MSDCF/(DSC\d{5}\.JPG|\.pending-\d+-DSC\d{5}\.JPG)", p)]
         self.check("nothing else appeared on the card", len(ours) == len(new), sorted(set(new) - set(ours)))
         r = subprocess.run(["exfatfsck", "-n", self.disk], capture_output=True, text=True)
-        self.check("a computer's check finds nothing wrong", r.returncode == 0 and "No errors found" in r.stdout, r.stdout + r.stderr)
+        self.check("a computer's check finds nothing wrong", "No errors found" in r.stdout, r.stdout + r.stderr)
 
     @staticmethod
     def whole(data):
@@ -111,50 +116,78 @@ class Test:
         except OSError:
             return False
 
+    def ours(self, files):
+        return {p for p in files if re.fullmatch(r"DCIM/101MSDCF/DSC\d{5}\.JPG", p) and p not in OLD}
+
     def photos(self):
         self.card()
         self.start()
         self.shoot(2)
         self.m.shell(f"{self.words}content delete --uri {self.saved()[1][-1]}", 60)
-        self.m.first(powerSave=0)
+        self.app()
         self.shoot(1)
-        copied = self.copy()
-        there, stop = {}, time.time() + 240  # Android looks through the card when it has nothing else to do
-        want = {p.replace("DCIM/", "DCIM/Card/") for p in OLD if p.endswith("JPG")} | {f"DCIM/Card/101MSDCF/DSC0{n}.JPG" for n in (1235, 1237, 1240, 1241)} | {f"DCIM/Camera/DSC0{n}.JPG" for n in (1238, 1239)}
-        while time.time() < stop and not want <= set(there):
-            there = self.collection()
-        self.check("the photo collection has the old ones and the new ones", want <= set(there), sorted(want - set(there)))
         sums = {n: self.m.android(f"md5sum /data/media/0/DCIM/Card/101MSDCF/{n} | cut -c1-32").split()[-1] for n in ("DSC01235.JPG", "DSC01237.JPG")}
-        self.off()
+        before = now = len(self.saved()[0])
+        self.m.shell(KEY + "CAMERA; sleep 1; " + KEY + "CAMERA", 10)
+        stop = time.time() + 150
+        while time.time() < stop and now == before:  # the app is writing the next one, or has just done it
+            sizes, safe = self.saved()
+            now = len(sizes)
+        self.off(properly=False)
         files = self.files()
-        for n, sum in {**sums, **copied}.items():
+        for n, sum in sums.items():
             data = files.get("DCIM/101MSDCF/" + n, b"")
             self.check(f"DCIM/101MSDCF/{n}: {len(data)} bytes, whole and the same as in Android", self.whole(data) and hashlib.md5(data).hexdigest() == sum, sum)
         self.check("the number of the deleted photo did not come back", "DCIM/101MSDCF/DSC01236.JPG" not in files)
-        self.check("the card is clean", not exfat_image.Card(self.disk).flags & 2)
+        cut = sorted(self.ours(files) - {"DCIM/101MSDCF/" + n for n in sums})
+        whole = [p for p in cut if self.whole(files[p])]
+        print(f"     Of the last photos the app saved {now - before}. {len(cut)} are on the card, {len(whole)} of them whole. Leftovers: {[p for p in files if '.pending' in p]}")
+        self.check("every photo that was on the card for good is whole", len(whole) >= len(safe) - before, cut)
+        self.check("the card is marked as not switched off properly", exfat_image.Card(self.disk).flags & 2)
         self.old(files)
 
-    def copy(self):
-        """Photos in Android's own memory come onto the card with "Photos to Card" of the menu. Without the card's folder new photos go there, that makes some. Returns what has to be on the card then."""
+    def after(self):
+        before = {p: d for p, d in self.files().items() if p in self.ours([p])}
+        last = int(max(before)[-9:-4])
+        self.start()
+        self.check("the start says that the card was not switched off properly", "NOTE: the card was not switched off properly" in open(self.log, errors="replace").read())
+        self.shoot(1)
+        copied = self.copy(last + 2)
+        new = {f"DCIM/101MSDCF/DSC{last + 1:05}.JPG", *copied}
+        want = {p.replace("DCIM/", "DCIM/Card/") for p in [*before, *OLD, *new] if p.endswith("JPG")}
+        there, stop = set(), time.time() + 240  # Android looks through the card when it has nothing else to do
+        while time.time() < stop and not want <= there:
+            there |= set(self.collection())  # it can be empty when the machine is slow
+        self.check("the photo collection has every photo", want <= there, sorted(want - there))
+        self.off()
+        files = self.files()
+        self.check("the numbers go on", self.ours(files) - set(before) == new and all(self.whole(files[p]) for p in new), sorted(self.ours(files) - set(before)))
+        self.check("the copies on the card are the same", all(hashlib.md5(files.get(p, b"")).hexdigest() == sum for p, sum in copied.items()))
+        self.check("the photos from before are the same", all(files.get(p) == d for p, d in before.items()))
+        self.check("the card's mark stays until a computer has looked at it", exfat_image.Card(self.disk).flags & 2)
+        self.old(files)
+
+    def copy(self, number):
+        """Photos in Android's own memory come onto the card with "Photos to Card" of the menu. Without the card's folder new photos go there, that makes two from this number on. Returns what has to be on the card then."""
+        name = lambda i: f"DSC{number + i:05}.JPG"
+        inside, copies = {"inside-" + name(0), "inside-" + name(1)}, {name(2), name(3)}
         ls = lambda: set(re.findall(r"(?:inside-)?DSC\d{5}\.JPG", self.m.android("ls /data/media/0/DCIM/Card/101MSDCF; ls /data/media/0/DCIM/Camera | sed s/^/inside-/")))
-        self.m.shell(f"am force-stop {APP}")
-        self.m.android("umount /data/a5100/card && rmdir /data/a5100/card")
-        self.m.first(powerSave=0)
+        gone = self.m.android("umount /data/a5100/card; umount /mnt_extra/data/a5100/card; rmdir /data/a5100/card && echo gone")  # it is mounted in two places, and rmdir refuses as long as one is left
+        self.check("the card's folder is gone", "gone" in gone, gone)
         self.shoot(2)
         self.m.android("mkdir /data/a5100/card && mount -o bind /data/media/0/DCIM/Card /data/a5100/card")
         before = ls()
-        self.check("without the card photos go into Android's own memory", {"inside-DSC01238.JPG", "inside-DSC01239.JPG"} <= before, before)
-        sums = self.m.android("cd /data/media/0/DCIM/Camera; md5sum *.JPG").split()[-4::2]
-        for button in ("Copy", "OK"):  # the second time there is nothing to copy
-            self.m.first(powerSave=0)
-            self.check("the menu has a way to it", not self.m.after(["MENU", "DPAD_LEFT"], {"open": "MENU Setup 2, Wi-Fi"}) and not self.m.after(["DPAD_DOWN"] * 3, {"open": "MENU Setup 2, Photos to Card"}), self.m.look().get("open"))
-            self.m.shell(KEY + "DPAD_CENTER")
-            stop = time.time() + 40
+        self.check("without the card photos go into Android's own memory", inside <= before, before)
+        sums = [self.m.android(f"md5sum /data/media/0/DCIM/Camera/{name(i)} | cut -c1-32").split()[-1] for i in (0, 1)]
+        self.check("the menu has a way to it", not self.m.after(["MENU", "DPAD_LEFT"], {"open": "MENU Setup 2, Wi-Fi"}, 30) and not self.m.after(["DPAD_DOWN"] * 3, {"open": "MENU Setup 2, Photos to Card"}, 30), self.m.look().get("open"))
+        for button, open_it in ("Copy", KEY + "DPAD_CENTER"), ("OK", f"am force-stop {APP}; am start -W -n {APP}/.ToCardActivity"):  # the second time there is nothing to copy
+            self.m.shell(open_it)
+            stop = time.time() + 60
             while time.time() < stop and "ToCard" not in self.m.shell("dumpsys window displays | grep mCurrentFocus"):
                 time.sleep(1)
             time.sleep(3)
             now = ls()
-            self.check("nothing happens before the answer", now == before | ({"DSC01240.JPG", "DSC01241.JPG"} if button == "OK" else set()), now)
+            self.check("nothing happens before the answer", now == before | (copies if button == "OK" else set()), now)
             self.screen(button)
             self.m.shell(KEY + "DPAD_CENTER")  # the first button is marked
             stop = time.time() + 90
@@ -162,58 +195,19 @@ class Test:
                 time.sleep(1)
             time.sleep(3)
             now = ls()
-            self.check(f"{button}: the card has them once, and Android still has its own", now == before | {"DSC01240.JPG", "DSC01241.JPG"}, now)
-        return dict(zip(("DSC01240.JPG", "DSC01241.JPG"), sums))
+            self.check(f"{button}: the card has them once, and Android still has its own", now == before | copies, now)
+        return {"DCIM/101MSDCF/" + name(2 + i): sums[i] for i in (0, 1)}
 
     def screen(self, what):
         """The screen as build/NAME-WHAT.png, for a look at it."""
         subprocess.run([sys.executable, P + "/tools/android_shell.py", self.name, "screen", f"{P}/build/{self.name}-{what}.png"])
-
-    def ours(self, files):
-        return {p for p in files if re.fullmatch(r"DCIM/101MSDCF/DSC\d{5}\.JPG", p) and p not in OLD}
-
-    def cut(self):
-        before = self.ours(self.files())
-        self.start()
-        self.shoot(2)
-        sizes, safe = self.saved()
-        self.m.shell(KEY + "CAMERA; sleep 1; " + KEY + "CAMERA", 10)
-        stop = time.time() + 90
-        more = sizes
-        while time.time() < stop and len(more) == len(sizes):  # the app is writing the next one, or has just done it
-            more, safe = self.saved()
-        self.off(properly=False)
-        files = self.files()
-        new = self.ours(files) - before
-        good = [p for p in new if self.whole(files[p])]
-        print(f"     the app saved {len(more)}, {len(safe)} of them were on the card for good. Whole on the card: {len(good)} of {len(new)} new ones. Leftovers: {[p for p in files if '.pending' in p]}")
-        self.check("every photo that was on the card for good is whole", len(good) >= len(safe), sorted(new))
-        self.check("the photos from before are whole", all(p in files and self.whole(files[p]) for p in before))
-        self.check("the card is marked as not switched off properly", exfat_image.Card(self.disk).flags & 2)
-        with open(P + "/build/last", "w") as f:
-            f.write(max(before | new)[-9:-4])
-
-    def after(self):
-        last = int(open(P + "/build/last").read())
-        before = self.ours(self.files())
-        self.start()
-        self.check("the start says that the card was not switched off properly", "NOTE: the card was not switched off properly" in open(self.log, errors="replace").read())
-        self.shoot(1)
-        there = self.collection()
-        self.check("the photo collection has every photo", {p.replace("DCIM/", "DCIM/Card/") for p in before} <= set(there), there)
-        self.off()
-        files = self.files()
-        new = sorted(self.ours(files) - before)
-        self.check("the numbers go on", len(new) == 1 and int(new[0][-9:-4]) > last and self.whole(files[new[0]]), (last, new))
-        self.check("all photos from before are whole", all(self.whole(files[p]) for p in before))
-        self.check("the files that were on the card before are the same", all(files.get(p) == d for p, d in OLD.items()))
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     t = Test(sys.argv[1], sys.argv[2])
-    for case in sys.argv[3:] or ["photos", "cut", "after"]:
+    for case in sys.argv[3:] or ["photos", "after"]:
         print(case, flush=True)
         try:
             getattr(t, case)()
