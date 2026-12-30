@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Find out which classes and functions Android uses, so that android_dex.py can put them first: android_profile.py MACHINE [-n]
+"""Find out which classes and functions Android uses, so that android_dex.py can put them first: android_profile.py MACHINE [-n] | android_profile.py APK=DUMP
 
 MACHINE is a running emulated machine (android_card.sh try). Its files should be made with FILTER=verify android_dex.py, so that nothing in it is compiled: Android counts the functions that its interpreter runs, and of compiled apps only the classes.
 For the libraries and the system server it also needs these lines in android.prop: dalvik.vm.extra-opts=-Xps-profile-boot-class-path -Xps-profile-aot-code and dalvik.vm.profilesystemserver=true. (dalvik.vm.profilebootclasspath=true would make zygote compile everything again at each start.) Do there first what should be fast: start the apps, open their pages.
-The result goes to mainline/android/profile, together with what is there already (-n: without it). MACHINE -: only what Android's makers found out: boot.prof for the libraries of all apps, services.prof for the system server, and one for each app."""
-import base64, hashlib, os, re, struct, subprocess, sys, tempfile
+The result goes to mainline/android/profile, together with what is there already (-n: without it). MACHINE -: only what Android's makers found out: boot.prof for the libraries of all apps, services.prof for the system server, and one for each app.
+APK=DUMP: Android makes no profile of some apps (Files, Gallery). `am dumpheap PACKAGE FILE` in the machine says at least which classes such an app has loaded. APK is its place in the image, DUMP the file, packed with gzip. All functions of these classes count as used."""
+import base64, gzip, hashlib, os, re, struct, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_dex as dex, android_oat
 
@@ -75,6 +76,22 @@ def start(ran, place):
     return classes | {"HSP" + l[l.index("L"):] for l in ran if "->" in l}
 
 
+def loaded(dump):
+    """The classes in a heap dump, as in Lcom/android/Name;"""
+    data = gzip.open(dump).read()
+    at = data.index(b"\0") + 13  # behind the version, the size of a number and the time
+    size, names, classes = struct.unpack_from(">I", data, at - 12)[0], {}, []
+    while at < len(data):
+        kind, _, length = struct.unpack_from(">BII", data, at)
+        at += 9
+        if kind == 1:
+            names[data[at:at + size]] = data[at + size:at + length].decode(errors="replace")
+        elif kind == 2:
+            classes.append(data[at + 8 + size:at + 8 + 2 * size])
+        at += length
+    return {f"L{names[c].replace('.', '/')};" for c in classes if c in names}
+
+
 def record():
     """The apps of the machine, and the profiles that it has now"""
     apps = dict(re.findall(r"package:(\S+\.apk)=(\S+)", inside("pm list packages -f").replace("\r", "")))
@@ -91,11 +108,12 @@ def main():
     dex.compiler()
     os.makedirs(dex.OUT, exist_ok=True)
     os.makedirs(dex.PROFILES, exist_ok=True)
-    apps, found = record() if MACHINE != "-" else ({}, {})
+    place, _, dump = MACHINE.partition("=")
+    apps, found = record() if MACHINE != "-" and not dump else ({}, {})
     owner = {v: k for k, v in apps.items()}
     libraries, server = dex.libraries(), [j[0] for j in dex.jobs() if dex.user(j[0]) == SERVER]
     with tempfile.TemporaryDirectory(dir=dex.B) as work:
-        used = {"boot": set(), SERVER: set()}
+        used = {place: start({f"HSP{c}->*" for c in loaded(dump) & {c for d in android_oat.dex_files(dex.outside(place)) for c in android_oat.classes(d)}}, place)} if dump else {"boot": set(), SERVER: set()}
         for package, datas in found.items():
             for data in datas:
                 with open(work + "/p", "wb") as f:
