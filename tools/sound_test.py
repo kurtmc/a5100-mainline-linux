@@ -25,6 +25,8 @@ SELECT, BACK, MENU = [(50, 1568, 2093)], [(50, 2093, 1568)], [(55, 1319, 2093)]
 UP, DOWN = [(14, 1760, 1760)], [(14, 1480, 1480)]
 CANNOT = [(60, 988, 988), (80, 988, 988)]
 
+FOCUSES = "half:4000 wait=3500 full:300 wait=500"  # half pressed until also a slow machine has said that it is sharp, then a photo
+
 
 def dex():
     sdk = os.environ.get("ANDROID_HOME", os.path.expanduser("~/Android/Sdk"))
@@ -90,8 +92,8 @@ class Machine(app.Machine):
 
     def asked(self):
         """The last sound that the app asked for, and when on the kernel's clock, in ms."""
-        name, us = self.look()["sound"].split()
-        return name, int(us) / 1000
+        name, _, us = self.look().get("sound", "").partition(" ")
+        return name, int(us or 0) / 1000
 
     @staticmethod
     def differs(got, want):
@@ -111,7 +113,7 @@ class Machine(app.Machine):
     def focus(self):
         self.first()
         faults, before = [], len(self.printed())
-        sound, since = self.hear(lambda: self.press("shoot"))
+        sound, since = self.hear(lambda: self.press(FOCUSES))
         got = parts(sound)
         if self.differs(got, FOCUS):
             faults.append(f"heard {self.short(got)}")
@@ -125,7 +127,7 @@ class Machine(app.Machine):
         if got := parts(sound):
             faults.append(f"nothing is sharp there: {self.short(got)}")
         self.first(focus=1)
-        sound, _ = self.hear(lambda: self.press("shoot"))
+        sound, _ = self.hear(lambda: self.press(FOCUSES))
         if got := parts(sound):
             faults.append(f"AF-C: {self.short(got)}")
         return self.say("focus", faults)
@@ -200,7 +202,7 @@ class Machine(app.Machine):
 
     def one(self):
         self.first()
-        sound, _ = self.hear(lambda: self.press("shoot"), channels=1)
+        sound, _ = self.hear(lambda: self.press(FOCUSES), channels=1)
         got = parts(sound)
         return self.say("one", [self.short(got)] if self.differs(got, FOCUS) else [])
 

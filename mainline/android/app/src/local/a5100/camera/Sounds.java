@@ -12,11 +12,13 @@ import android.os.Process;
 import android.util.Log;
 
 /**
- * The camera's beeps (Audio signals). They are computed once, and each one waits in a track of its own at Android's mixer, so that it is heard at once. A thread of its own starts them: neither the screen nor a photo waits for a sound.
+ * The camera's beeps (Audio signals). They are computed once. One track waits at Android's mixer for all of them, so that they are heard at once, and a new one cuts off the one before. A thread of its own starts them: neither the
+ * screen nor a photo waits for a sound.
  * The rate is the one that the speaker has, because converting would cost this processor time. Their volume is that of Android's media.
  */
 final class Sounds {
     private static final int RATE = 48000, LOUD = 16000, EDGE = RATE / 400; // the first and the last 2.5 ms get louder and quieter, otherwise it clicks
+    private static final int LENGTH = RATE / 5; // of the track. What a beep does not need is silence
     private static final int PLAY = 0, STOP = 1, VOLUME = 2;
     private static Sounds only;
 
@@ -44,9 +46,7 @@ final class Sounds {
         }
 
         private short[] compute() {
-            int n = 0;
-            for (int i = 0; i < parts.length; i += 2) n += parts[i] * (RATE / 1000);
-            short[] all = new short[n];
+            short[] all = new short[LENGTH];
             for (int i = 0, from = 0; i < parts.length; i += 2) {
                 int length = parts[i] * (RATE / 1000);
                 double step = 2 * Math.PI * parts[i + 1] / RATE;
@@ -58,8 +58,10 @@ final class Sounds {
     }
 
     private final AudioManager android;
-    private final AudioTrack[] tracks = new AudioTrack[Tone.values().length];
+    private final short[][] tones = new short[Tone.values().length][];
     private final Handler thread;
+    private AudioTrack track; // this and what it plays: only for the thread
+    private Tone playing;
     private volatile boolean on;
     private int volume;
     private String last = ""; // for tests
@@ -81,7 +83,10 @@ final class Sounds {
     }
 
     private void prepare() {
-        for (Tone t : Tone.values()) track(t.ordinal());
+        for (Tone t : Tone.values()) tones[t.ordinal()] = t.compute();
+        track = new AudioTrack.Builder().setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(LENGTH * 2)
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).build();
     }
 
     /** Android's own volume: other apps and its settings change it, too. */
@@ -124,27 +129,20 @@ final class Sounds {
             if (m.what == VOLUME) android.setStreamVolume(AudioManager.STREAM_MUSIC, m.arg1, 0);
             else {
                 Tone t = (Tone) m.obj;
-                AudioTrack track = tracks[t.ordinal()];
-                if (track != null && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) track.stop(); // also after its end
+                if (m.what == STOP && t != playing) return true;
+                if (track == null) prepare();
+                if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) track.stop(); // also after its end
+                playing = null;
                 if (m.what == STOP) return true;
-                if (track == null) track = track(t.ordinal());
+                track.write(tones[t.ordinal()], 0, LENGTH);
                 track.reloadStaticData();
-                if (t.times > 1) track.setLoopPoints(0, track.getBufferSizeInFrames(), t.times - 1);
+                track.setLoopPoints(0, t.times > 1 ? LENGTH : 0, t.times - 1);
                 track.play();
+                playing = t;
             }
         } catch (RuntimeException e) {
             Log.w(CameraActivity.TAG, "no sound", e);
         }
         return true;
-    }
-
-    private AudioTrack track(int i) {
-        if (tracks[i] != null) return tracks[i];
-        short[] data = Tone.values()[i].compute();
-        AudioTrack t = new AudioTrack.Builder().setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(data.length * 2)
-                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).build();
-        t.write(data, 0, data.length);
-        return tracks[i] = t;
     }
 }

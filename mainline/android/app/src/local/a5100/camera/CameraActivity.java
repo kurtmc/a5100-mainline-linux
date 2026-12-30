@@ -122,6 +122,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private boolean lives; // live view has begun
     private Meter meter;
     private Sounds sounds;
+    private boolean sharp; // the camera has found the focus, and keeps it
     private boolean refused; // what the button that was just pressed should have done
 
     @Override
@@ -431,6 +432,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         @Override
         public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request, TotalCaptureResult result) {
             if (session != s) return;
+            Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
+            boolean found = focus != null && focus == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED; // first of all: after a quick press this may be the picture that ends the focus
+            if (found && !sharp && !follows && settings.focus.value() != Settings.FOCUS_FOLLOW) sounds.play(Sounds.Tone.FOCUS);
+            sharp = found;
             int[] photo = result.get(Settings.TAKEN);
             if (photo != null) {
                 closed.setVisibility(photo[1] > photo[0] ? View.VISIBLE : View.INVISIBLE);
@@ -440,12 +445,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
             lives = true;
-            Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
             if (request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_IDLE) asked = false;
             else if (!asked) { // else this picture is from before the camera heard about the focus
                 int before = focusState;
                 focusState = focus == null ? 0 : focus;
-                if (focusState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED && before != focusState && !follows && settings.focus.value() != Settings.FOCUS_FOLLOW) sounds.play(Sounds.Tone.FOCUS);
                 if (halfPressed && !follows && focusState == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN && before != focusState) {
                     follows = true;
                     tell();
