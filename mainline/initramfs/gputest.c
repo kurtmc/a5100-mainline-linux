@@ -6,6 +6,8 @@
 #include "../drivers/sugilite/sugilite_drm.h"
 #include <linux/sync_file.h>
 #include <linux/dma-buf.h>
+#include <linux/capability.h>
+#include <sys/resource.h>
 
 #define ROOM	(8u << 20)
 
@@ -396,6 +398,80 @@ static unsigned int only_looked(void)
 	close(other); close(p.fd); ioctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
 	return wrong ? ~0u : t;
 }
+/* Opens the chip as an app does (may_hurry = 0), or as the program that puts the windows together */
+static int opened(int may_hurry)
+{
+	struct __user_cap_header_struct head = { .version = _LINUX_CAPABILITY_VERSION_3 };
+	struct __user_cap_data_struct all[2], less[2];
+	int f;
+
+	if (syscall(__NR_capget, &head, all))
+		return -1;
+	less[0] = all[0]; less[1] = all[1];
+	if (!may_hurry)
+		less[0].effective &= ~(1u << CAP_SYS_NICE);
+	syscall(__NR_capset, &head, less);
+	f = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+	syscall(__NR_capset, &head, all);
+	return f;
+}
+
+/* An app has handed in 8 jobs, then the other program one. How many of the 8 are done when that one is? */
+static unsigned int done_before(int may_hurry)
+{
+	enum { JOBS = 8, FILLS = 20 };
+	struct drm_sugilite_step s[FILLS];
+	int mine = fd, app = opened(0), other = opened(may_hurry), jobs[JOBS], last;
+	unsigned int done = 0;
+
+	for (int i = 0; i < FILLS; i++)
+		s[i] = (struct drm_sugilite_step){ .kind = SUGILITE_FILL, .fill = { memory.address + TILES, memory.address + BACK, i, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } };
+	fd = app;
+	for (int i = 0; i < JOBS; i++)
+		jobs[i] = submit_steps(s, FILLS, "an app's job");
+	fd = other;
+	last = submit_steps(s, 1, "a job that hurries");
+	fd = mine;
+	poll(&(struct pollfd){ .fd = last, .events = POLLIN }, 1, 5000);
+	for (int i = 0; i < JOBS; i++)
+		done += poll(&(struct pollfd){ .fd = jobs[i], .events = POLLIN }, 1, 0) == 1;
+	ended(last, "a job that hurries");
+	for (int i = 0; i < JOBS; i++)
+		ended(jobs[i], "an app's job");
+	close(app); close(other);
+	return done;
+}
+
+/* Microseconds for a job of 6 small steps, the middle one of 40, while programs with the priority of Android's drawing threads want every processor */
+static unsigned int while_busy(unsigned int *worst)
+{
+	enum { TRIES = 40, STEPS = 6, OTHERS = 12 };
+	struct drm_sugilite_step s[STEPS];
+	unsigned int took[TRIES];
+	int others[OTHERS];
+	struct timespec moment = { .tv_nsec = 5000000 };
+
+	for (int i = 0; i < STEPS; i++)
+		s[i] = (struct drm_sugilite_step){ .kind = SUGILITE_FILL, .fill = { memory.address, memory.address + 64, i, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } };
+	for (int i = 0; i < OTHERS; i++)
+		if (!(others[i] = fork())) {
+			syscall(__NR_setpriority, PRIO_PROCESS, 0, -10);
+			for (;;) asm volatile("");
+		}
+	syscall(__NR_setpriority, PRIO_PROCESS, 0, -20);	/* only the driver's waiting counts */
+	for (int i = 0, k; i < TRIES; i++) {
+		nanosleep(&moment, NULL);
+		unsigned int t = us();
+		ended(submit_steps(s, STEPS, "small steps"), "small steps");
+		t = us() - t;
+		for (k = i; k && took[k - 1] > t; k--) took[k] = took[k - 1];
+		took[k] = t;
+	}
+	syscall(__NR_setpriority, PRIO_PROCESS, 0, 0);
+	for (int i = 0; i < OTHERS; i++) kill(others[i], SIGKILL), waitpid(others[i], NULL, 0);
+	*worst = took[TRIES - 1];
+	return took[TRIES / 2];
+}
 static void newer(void)
 {
 	struct drm_version v = { 0 };
@@ -421,6 +497,11 @@ static void newer(void)
 	for (int i = 0; i < 5; i++) { unsigned int t = only_looked(); if (t < best) best = t; }
 	printf("     %u us for the lines, with a program that only looked\n", best);
 	result("nobody waits for a program that only looked", best > 50000, 0, 0, 0);
+	unsigned int app = done_before(0), hurry = done_before(1), usual, worst;
+	printf("     of 8 waiting jobs of an app %u are done before the one of another app, and %u before the one of the program for the windows\n", app, hurry);
+	result("windows are put together before other jobs that wait", hurry > 4, 0, 0, 0);
+	usual = while_busy(&worst);
+	printf("     6 steps while all processors are busy: %u us, at worst %u\n", usual, worst);
 }
 
 /*

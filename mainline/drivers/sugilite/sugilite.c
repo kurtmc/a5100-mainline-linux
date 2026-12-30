@@ -952,6 +952,10 @@ static int gem_sync_ioctl(struct drm_device *drm, void *data, struct drm_file *f
 
 /* Device */
 
+static bool hurry = true;
+module_param(hurry, bool, 0444);
+MODULE_PARM_DESC(hurry, "the program that puts the windows together goes before the others");
+
 static int file_open(struct drm_device *drm, struct drm_file *file)
 {
 	struct sugilite *s = to_sugilite(drm);
@@ -962,7 +966,8 @@ static int file_open(struct drm_device *drm, struct drm_file *file)
 	if (!f)
 		return -ENOMEM;
 	mutex_init(&f->lock);
-	ret = drm_sched_entity_init(&f->entity, DRM_SCHED_PRIORITY_NORMAL, &sched, 1, NULL);
+	/* Its picture has to be ready for the next round of the screen, those of the apps can wait for one job. Only fences say what has to come first. */
+	ret = drm_sched_entity_init(&f->entity, hurry && capable_noaudit(CAP_SYS_NICE) ? DRM_SCHED_PRIORITY_HIGH : DRM_SCHED_PRIORITY_NORMAL, &sched, 1, NULL);
 	if (ret) {
 		kfree(f);
 		return ret;
