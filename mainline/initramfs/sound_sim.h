@@ -13,12 +13,15 @@ static struct {
 	unsigned int port[0x80], busy, busy_until, clocks[2], plain[6];
 	unsigned char codec[0x30];
 	unsigned int bursts;
-	/* What went through: frames that the speaker played, and how often one was not the last one plus 1 (left channel) */
+	/* What went through: frames that the speaker played, and how often one was not the last one plus 1 (left channel). 0 is no sound, so it counts to 65535 and begins with 1 */
 	unsigned int heard, breaks, recorded;
 	unsigned short last;
 } sim;
 static unsigned long long sim_us(void);
 static short *sim_memory(unsigned int addr);
+#ifndef SIM_BREAK
+#define SIM_BREAK(from, to) (void)0
+#endif
 #ifndef SIM_WRITES
 #define SIM_WRITES(addr, value)
 #endif
@@ -47,7 +50,10 @@ static unsigned int sim_ring(unsigned int n)
 			s[0] = sim.recorded++;
 			s[1] = ~s[0];
 		} else if (sim_audible() && s[0]) {
-			sim.breaks += sim.heard++ && (unsigned short)s[0] != (unsigned short)(sim.last + 1);
+			if (sim.heard++ && (unsigned short)s[0] != sim.last % 65535 + 1) {
+				if (sim.breaks++ < 8)
+					SIM_BREAK(sim.last, (unsigned short)s[0]);
+			}
 			sim.last = s[0];
 		}
 	}
@@ -77,7 +83,9 @@ static unsigned int rd(unsigned int addr)
 	case 0xf2a30030: return sim.clocks[0];
 	case 0xf2a300b0: return sim.clocks[1];
 	case 0xf3400140: return sim.gates;
-	case 0xf28040c8: case 0xf28041ac: return 0;
+	case 0xf3400340: return sim.resets;
+	case 0xf2a20020: return sim.pll;
+	case 0xf28040c8: case 0xf28041ac: case 0xf340214c: case 0xf3400148: return 0;
 	case 0xf2910130: return sim.plain[1];
 	}
 	sim.wrong++;
@@ -150,3 +158,40 @@ static void wr(unsigned int addr, unsigned int v)
 	}
 	sim.wrong++;
 }
+
+#ifdef __KERNEL__
+/* The driver in an emulated machine: more than one processor, and the results as parameters of the module. */
+static DEFINE_RAW_SPINLOCK(sim_lock);
+static unsigned long long sim_us(void) { return ktime_to_us(ktime_get()); }
+
+static short *sim_memory(unsigned int addr)
+{
+	static short nothing[2];
+
+	for (int i = 0; i < 2; i++) {
+		struct snd_pcm_substream *s = sound.stream[i].substream;
+
+		if (s && s->runtime && s->runtime->dma_area && addr - s->runtime->dma_addr < s->runtime->dma_bytes)
+			return (short *)(s->runtime->dma_area + (addr - s->runtime->dma_addr));
+	}
+	nothing[0] = 0;
+	return nothing;
+}
+
+static u32 sim_rd(u32 addr) { guard(raw_spinlock_irqsave)(&sim_lock); return rd(addr); }
+static void sim_wr(u32 addr, u32 value) { guard(raw_spinlock_irqsave)(&sim_lock); wr(addr, value); }
+#define rd(addr) sim_rd(addr)
+#define wr(addr, value) sim_wr(addr, value)
+
+static int port_find(void) { sim.plain[1] = 0xc; sim.plain[5] = 0x40; return 0; }
+static void port_drop(void) {}
+static void port_lock(void) {}
+static void port_unlock(void) {}
+
+module_param_named(fault, sim.fault, int, 0644);
+module_param_named(wrong, sim.wrong, int, 0444);
+module_param_named(gates, sim.gates, uint, 0444);
+module_param_named(heard, sim.heard, uint, 0644);
+module_param_named(breaks, sim.breaks, uint, 0644);
+module_param_named(bursts, sim.bursts, uint, 0444);
+#endif

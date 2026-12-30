@@ -131,14 +131,21 @@ static void sound_stop(unsigned int ring)
 	wr(SOUND_RING(ring) + 0x2c, 1);
 }
 
-static int sound_busy(void) { return ((rd(SOUND_RING(0) + 0x1c) | rd(SOUND_RING(1) + 0x1c) | rd(SOUND_RING(2) + 0x1c)) & 3) != 0; }
+/* Waits until a ring has ended. -1: it doesn't. */
+static int sound_ended(unsigned int ring)
+{
+	for (unsigned int left = 10; rd(SOUND_RING(ring) + 0x1c) & 3; sound_wait(SOUND_FRAME))
+		if (!left--)
+			return -1;
+	return 0;
+}
 
 /* Everything stops, whatever it was (order 0x101 with 0). -1: a ring does not end. Then the clock must stay on. */
 static int sound_off(void)
 {
 	static const unsigned short ways[] = { 0x0c30, 0x0c34, 0x0c38, 0x0c3c, 0x0c40, 0x0c44, 0x0c48, 0x0c4c, 0x0c54 };
 	static const unsigned short ends[] = { 0x3c10, 0x3c00, 0x3c04, 0x3c08, 0x3c28, 0x3c24, 0x3c18 };
-	unsigned int i, bit, left = 10;
+	unsigned int i, bit;
 
 	sound_set(0x3c00, 1);
 	sound_set(0x3c04, 1);
@@ -166,11 +173,8 @@ static int sound_off(void)
 	sound_wait(SOUND_FRAME);
 	sound_set(0x0c10, 0);
 	sound_set(0x0c14, 0);
-	while (sound_busy()) {
-		if (!--left)
-			return -1;
-		sound_wait(SOUND_FRAME);
-	}
+	if (sound_ended(0) || sound_ended(1) || sound_ended(2))
+		return -1;
 	sound_wait(SOUND_FRAME);
 	for (i = 0; i < sizeof(ends) / sizeof(*ends); i++)
 		sound_set(ends[i], 0);
@@ -189,11 +193,12 @@ static const unsigned char codec_order[CODEC_COUNT] = {
 };
 /* As they are while nothing sounds, except the volume */
 static unsigned char codec_now[0x30] = {
-	[0x00] = 0x40, [0x03] = 0x01, [0x04] = 0x1e, [0x05] = 0x25, [0x06] = 0x18, [0x08] = 0x10, [0x0e] = 0x20, [0x0f] = 0x16, [0x10] = 0x25, [0x12] = 0x02,
+	[0x00] = 0x40, [0x03] = 0x01, [0x04] = 0x1e, [0x05] = 0x25, [0x06] = 0x18, [0x08] = 0x10, [0x0e] = 0x20, [0x0f] = 0x04 /* codec_volumes[CODEC_VOLUME_FIRST] */, [0x10] = 0x25, [0x12] = 0x02,
 };
 #define CODEC_MIC	0x02
 #define CODEC_SPEAKER	0x0c
 #define CODEC_VOLUMES	16
+#define CODEC_VOLUME_FIRST 1	/* the quietest that is not silence. Sony's software had the loudest in every recording */
 static const unsigned char codec_volumes[CODEC_VOLUMES] = { 0x00, 0x04, 0x0d, 0x11, 0x16, 0x1b, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27 };	/* (5ac7c) */
 
 static int codec_speaker_runs(void) { return codec_now[0x01] & CODEC_SPEAKER; }
@@ -260,6 +265,8 @@ static int codec_send(void)
 #define CODEC_SETTLE	6
 static int codec_step(void);
 
+static void codec_silent(int silent) { codec_now[0x04] = silent ? 0x1e : 0x16; }
+
 static int codec_speaker_on(int silent)
 {
 	codec_now[0x00] |= 0x60;
@@ -271,7 +278,7 @@ static int codec_speaker_on(int silent)
 		return -1;
 	if (silent)
 		return 0;
-	codec_now[0x04] = 0x16;
+	codec_silent(0);
 	return codec_step();
 }
 
@@ -280,7 +287,7 @@ static int codec_speaker_off(void)
 {
 	int bad;
 
-	codec_now[0x04] = 0x1e;
+	codec_silent(1);
 	if (!codec_mic_runs())
 		codec_now[0x0e] = 0x20;
 	bad = codec_step();
