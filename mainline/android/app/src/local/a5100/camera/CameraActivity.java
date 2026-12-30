@@ -22,7 +22,6 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.provider.MediaStore;
@@ -39,11 +38,8 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
-import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.Arrays;
-import java.util.Date;
-import java.util.Locale;
 
 /**
  * The camera. Live view has the size that the camera service delivers, so nothing has to scale it. The buttons do what they do in Sony's software:
@@ -443,10 +439,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         try (Image image = reader.acquireNextImage()) {
             if (image == null) return;
             ByteBuffer jpeg = image.getPlanes()[0].getBuffer();
+            Names names = Names.next(this);
             ContentValues v = new ContentValues();
-            v.put(MediaStore.Images.Media.DISPLAY_NAME, "A5100_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".jpg");
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, names.file + ".JPG");
             v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/Camera");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, names.folder);
             v.put(MediaStore.Images.Media.IS_PENDING, 1);
             uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
             byte[] bytes = new byte[jpeg.remaining()];
@@ -458,6 +455,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             done.put(MediaStore.Images.Media.IS_PENDING, 0);
             getContentResolver().update(uri, done, null, null);
             Log.i(TAG, "saved " + bytes.length + " bytes as " + uri);
+            Names.flush(getContentResolver(), uri);
             lastPhoto = uri;
             column.last(small(bytes));
         } catch (IOException | RuntimeException e) {

@@ -36,7 +36,10 @@ chmod 666 /dev/dri/card0; chown 0:1004 /dev/input/event*; chmod 660 /dev/input/e
 # Android remembers what is in each app and looks only whether a file is newer, but all files of the image have the same date. So it has to forget everything when the image is a new one (it has another UUID).
 id=$(dd if="$(arg system)" bs=16 skip=67 count=1 2> /dev/null | od -An -tx1 | tr -d ' ')
 [ "$id" = "$(cat /data/image-id 2> /dev/null)" ] || { rm -rf /data/system/package_cache; echo "$id" > /data/image-id; }
-mount --bind /data $r/data
+mount --rbind /data $r/data  # with the card's photo folder (card.sh)
+# Android opens its end of MTP when it starts, so it has to be there. The camera's other USB functions are made before (mainline/initramfs/usb.sh), and without them there is no MTP.
+mount -t configfs none /sys/kernel/config 2> /dev/null; usb=/sys/kernel/config/usb_gadget/a5100/functions
+[ -d $usb ] && mkdir -p $usb/ffs.mtp $r/dev/usb-ffs/mtp && mount -t functionfs -o rmode=0770,fmode=0660,uid=1024,gid=1024 mtp $r/dev/usb-ffs/mtp
 # Read only: Android would otherwise change settings of the real devices.
 mount -t sysfs -o ro sysfs $r/sys
 cat /etc/android.prop > /run/waydroid.prop; mount --bind /run/waydroid.prop $r/vendor/waydroid.prop

@@ -2,7 +2,9 @@
 
 libhidlbase.so: defaultServiceManager1_2() of Android looks for the service manager once and keeps it. Waydroid added a second one, that of a host, and drops the kept object at every call to change between the two. It also copies the
 result only after it gave back the lock. Two threads that call it at the same time then use an object that is gone. In system_server this happens now and then while the sounds are loaded, and all of Android starts again.
-tools/android_race.c shows it within a second. There is no host here: with this, the object stays once it was found, and a question for the host leaves it alone."""
+tools/android_race.c shows it within a second. There is no host here: with this, the object stays once it was found, and a question for the host leaves it alone.
+
+vold: it shows /data/media to the program that serves shared storage, but without what is mounted inside of it. The photo folder of the memory card is mounted there (a5100-card.rc), so this makes vold take it along."""
 import struct
 import android_hooks, neon_translate as nt
 
@@ -23,4 +25,14 @@ def keep_service_manager(data, report=print):
     return bytes(out)
 
 
-FIXES = {"/system/lib/libhidlbase.so": keep_service_manager, "/system/apex/com.android.vndk.current/lib/libhidlbase.so": keep_service_manager}
+BIND = bytes.fromhex("4ff48053 4ff00002")  # mov.w r3, #MS_BIND; mov.w r2, #0
+
+
+def bind_all(data, report=print):
+    if data.count(BIND) != 1:
+        raise ValueError("vold is not the program that this correction is for")
+    report("vold takes mounts along")
+    return data.replace(BIND, bytes.fromhex("4ff4a043") + BIND[4:])  # MS_BIND | MS_REC
+
+
+FIXES = {"/system/bin/vold": bind_all, "/system/lib/libhidlbase.so": keep_service_manager, "/system/apex/com.android.vndk.current/lib/libhidlbase.so": keep_service_manager}
