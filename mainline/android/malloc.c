@@ -5,6 +5,9 @@
  * The blocks in stock are ordinary blocks of jemalloc, which it believes to be in use. So everything else in the library goes on working with the same heap: realloc, memalign, malloc_usable_size,
  * mallinfo, fork. A stock holds 33 KB at most, when all sizes are full. A thread gets one after WAIT calls, so that the many threads that only sleep cost nothing.
  *
+ * It is off unless the property ro.a5100.malloc is 1, because it takes protection away. Android's allocator ends a program that frees a block twice, and mostly one that reads a block after it was freed, as the
+ * page is gone. Here such a page stays, so reading goes on unnoticed. A block that is freed twice is noticed only while it is in stock, and one address inside a block is as good as another.
+ *
  * The thread's word 6 behind the thread pointer (TLS_SLOT_SANITIZER, which only the other allocator of Android uses) has the stock, or how many calls the thread has made, or OFF.
  */
 #include <stddef.h>
@@ -29,6 +32,8 @@ HIDDEN void je_tcache_bin_flush_small(void *tsd, const void *tcache, struct bloc
 /* bionic */
 extern HIDDEN struct { char before[0x28]; const void *dispatch; } __libc_globals;	/* set when something watches the calls of malloc */
 void *pthread_getspecific(unsigned int);
+const void *__system_property_find(const char *);
+void abort(void);
 HIDDEN void pthread_key_clean_all(void) __asm__("_Z21pthread_key_clean_allv");
 /* the library's own versions stay where they are, for everything that is rare */
 HIDDEN void *old_malloc(size_t), *old_calloc(size_t, size_t), *old_realloc(void *, size_t), old_free(void *);
@@ -112,6 +117,15 @@ static void *fetch(struct stock *s, unsigned int kind)
 	return block[new.count - 1];
 }
 
+static int wanted(void)
+{
+#ifdef ALWAYS	/* for the tests, where there are no properties */
+	return 1;
+#endif
+	const char *property = (const char *)__system_property_find("ro.a5100.malloc");	/* a number, then the value */
+	return property && property[4] == '1';
+}
+
 /* The stock of this thread, or NULL. */
 static struct stock *stock(void)
 {
@@ -128,6 +142,8 @@ static struct stock *stock(void)
 		return NULL;
 	}
 	*my = OFF;
+	if (!wanted())
+		return NULL;
 	s = je_malloc(sizeof *s);
 	if (!s)
 		return NULL;
@@ -160,6 +176,17 @@ void *new_malloc(size_t size)
 	return slow_malloc(size);
 }
 
+/* A block that is freed a second time while it is in stock would go to two owners. */
+static inline void put(struct stock *s, unsigned int kind, void *p)
+{
+	unsigned int top = s->of[kind].top, at;
+	for (at = s->of[kind].first; at != top; at += 4)
+		if (AT(s, at) == p)
+			abort();
+	AT(s, top) = p;
+	s->of[kind].top = top + 4;
+}
+
 SLOW static void slow_free(void *p)
 {
 	const struct page *page = page_of(p);
@@ -171,8 +198,7 @@ SLOW static void slow_free(void *p)
 	unsigned int kind = page->kind;
 	if (s->of[kind].top == s->of[kind].end)
 		give_back(s, kind, (s->of[kind].end - s->of[kind].first) / 8);
-	AT(s, s->of[kind].top) = p;
-	s->of[kind].top += 4;
+	put(s, kind, p);
 }
 
 void new_free(void *p)
@@ -181,10 +207,9 @@ void new_free(void *p)
 	if (likely(!__libc_globals.dispatch && (uintptr_t)s > OFF)) {
 		const struct page *page = page_of(p);
 		if (likely(page)) {
-			unsigned int kind = page->kind, top = s->of[kind].top;
-			if (likely(top != s->of[kind].end)) {
-				AT(s, top) = p;
-				s->of[kind].top = top + 4;
+			unsigned int kind = page->kind;
+			if (likely(s->of[kind].top != s->of[kind].end)) {
+				put(s, kind, p);
 				return;
 			}
 		}

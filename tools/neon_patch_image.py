@@ -26,6 +26,7 @@ MADE_BY = ("tools/neon_translate.py", "tools/neon_registers.py", "tools/neon_dir
            "tools/android_hooks.py", "tools/android_calls.py", "tools/android_crypto.py", "tools/android_divide.py", "mainline/android/divide.c", "tools/android_layer.py", "mainline/android/layer.c", "tools/android_jpeg.py", "mainline/android/jpeg.cc")
 TOOL = hashlib.sha256(b"".join(open(f"{neon_translate.PROJECT}/{f}", "rb").read() for f in MADE_BY)).digest()
 CACHE = f"{neon_translate.PROJECT}/build/neon/cache"
+WITHOUT = android_memory.WITHOUT  # words in the environment variable WITHOUT leave out: "malloc", "memcpy" (android_memory.py), "divide" (android_divide.py)
 
 
 def shared(source):
@@ -50,7 +51,7 @@ OTHERS = set()  # what shared() says
 def improved(path, data, apart):
     """The file with the changes that need no more room and that every file can get. They come before the translation, because that adds code. apart: shared() has not looked at this file."""
     new = android_layer.patched(data, lambda _: None) if path == "/system/bin/surfaceflinger" else android_jpeg.plain(data, lambda _: None) if path == android_jpeg.PATH else data
-    new = android_divide.patched(new, lambda _: None) or new
+    new = "divide" not in WITHOUT and android_divide.patched(new, lambda _: None) or new
     new = android_crypto.patched(new, lambda _: None) or new
     new = bytearray(new if apart else android_calls.patched(new, OTHERS, lambda _: None))
     if new != data and b"FIPS integrity test\0" in data:
@@ -74,7 +75,7 @@ def work(job):
         return path, target, ""
     neon_translate.THREADS = 3
     apart = bool(android_calls.APART.search(path))
-    kept = f"{CACHE}/{hashlib.sha256(TOOL + repr((seeds, apart, sorted(OTHERS))).encode() + data).hexdigest()}"
+    kept = f"{CACHE}/{hashlib.sha256(TOOL + repr((seeds, apart, sorted(OTHERS), *(["without divide"] if "divide" in WITHOUT else []))).encode() + data).hexdigest()}"
     if os.path.exists(f"{kept}.note"):
         note = open(f"{kept}.note").read()
         if not os.path.exists(kept):

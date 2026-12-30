@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Put mainline/android/memory.c and malloc.c into Android's C library, and memory.c into its linker: android_memory.py IN OUT. android_memory.py test [TREE] compares the functions of memory.c with plain loops, and tries malloc with the libraries of the system image whose files lie in TREE.
+"""Put mainline/android/memory.c and malloc.c into Android's C library, and memory.c into its linker: android_memory.py IN OUT. android_memory.py mistakes TREE shows what malloc notices with and without malloc.c. android_memory.py test [TREE] compares the functions of memory.c with plain loops, and tries malloc with the libraries of the system image whose files lie in TREE.
 
 The code goes into the place of the versions of memcpy and others for the Cortex-A7, A9, A53, A55, Krait and Kryo. The library takes the ones for the A15 on processors that it does not know."""
 import os, resource, shutil, struct, subprocess, sys, tempfile
@@ -19,6 +19,7 @@ MALLOC = ("malloc", "calloc", "realloc", "free", "mallopt")  # programs get new_
 EXPORTS = {**{n: f"new_{n}" for n in MALLOC}, "memcpy": "a5_memmove", "memmove": "a5_memmove", "memset": "a5_memset", "memcmp": "a5_memcmp", "memchr": "a5_memchr",
            **{f"__aeabi_{n}{k}": f for n, f in (("memcpy", "a5_memmove"), ("memmove", "a5_memmove"), ("memset", "a5_aeabi_memset"), ("memclr", "a5_memclr")) for k in ("", 4, 8)}}
 VARIANT = b"/dev/cpu_variant:arm\0"
+WITHOUT = os.environ.get("WITHOUT", "").split()  # "malloc" and "memcpy" leave these out, each for itself. The stock of malloc needs the property ro.a5100.malloc=1, too: malloc.c says why.
 
 
 def heads_of(data):
@@ -94,15 +95,19 @@ def symbols_of(data):
     return [(heads[head[6]][4], s) for s in struct.iter_unpack("<IIIBBH", data[head[4]:head[4] + head[5]]) if s[0]]
 
 
-def patched(data, report=print):
+def patched(data, report=print, without=WITHOUT, always=False):
+    """always: the stock of malloc is on without the property."""
     elf = nt.Elf(data)
     linker = LINKER if LINKER.encode() + FIRST.encode() in data else ""
+    malloc, memcpy = "malloc" not in without and not linker, "memcpy" not in without
+    if not malloc and not memcpy:
+        return data
     known = android_hooks.names(elf)
     start = known[linker + FIRST] & ~1
     end = min(v for v in known.values() if v > known[linker + LAST]) & ~1
     symbols = Symbols(data, start, end)
     with tempfile.TemporaryDirectory(prefix="memory") as t:
-        code, names = linked(start, symbols.at, t, {SOURCE: SOURCES[SOURCE]} if linker else SOURCES)
+        code, names = linked(start, symbols.at, t, {f: [*o, *(["-DALWAYS"] if always else [])] for f, o in SOURCES.items() if malloc or f == SOURCE})
     if len(code) > end - start:
         sys.exit(f"{len(code)} bytes, there is room for {end - start}")
     new = {n: (v, size) for n, v, size, _ in names if n[0] != "$"}
@@ -114,7 +119,7 @@ def patched(data, report=print):
             at = va + k + nt.sext(struct.unpack_from("<I", data, off + k)[0], 31)
             if start <= at < end:
                 struct.pack_into("<I", out, off + k + 4, 1)
-    for old, name in {**JUMPS, **(LINKER_JUMPS if linker else {})}.items():
+    for old, name in {**JUMPS, **(LINKER_JUMPS if linker else {})}.items() if memcpy else ():
         at, to = known[linker + old], new[name][0]
         jump = nt.arm_branch(at, to) if not at & 1 else struct.pack("<HH", 0x4778, 0x46c0) + nt.arm_branch((at & ~1) + 4, to)  # bx pc; nop: from Thumb to ARM
         assert not at & 2 and not to & 3, old
@@ -123,20 +128,22 @@ def patched(data, report=print):
     assert data.count(VARIANT) == 1
     out[data.index(VARIANT)] = 0
     if not linker:
-        at, _, size = symbols.at["pthread_exit"]  # there jemalloc's data of the thread end
-        calls = [pc for pc in range(at & ~1, (at & ~1) + size, 2) if data[elf.offset(pc):elf.offset(pc) + 4] == android_hooks.call(pc, known["_Z21pthread_key_clean_allv"])]
-        assert len(calls) == 1
-        out[elf.offset(calls[0]):elf.offset(calls[0]) + 4] = nt.thumb_branch(calls[0], new["leave"][0] & ~1, link=True)
+        if malloc:
+            at, _, size = symbols.at["pthread_exit"]  # there jemalloc's data of the thread end
+            calls = [pc for pc in range(at & ~1, (at & ~1) + size, 2) if data[elf.offset(pc):elf.offset(pc) + 4] == android_hooks.call(pc, known["_Z21pthread_key_clean_allv"])]
+            assert len(calls) == 1
+            out[elf.offset(calls[0]):elf.offset(calls[0]) + 4] = nt.thumb_branch(calls[0], new["leave"][0] & ~1, link=True)
+        exports = {n: f for n, f in EXPORTS.items() if (malloc if n in MALLOC else memcpy)}
         exported, size = next((h[4], h[5]) for h in heads_of(data) if h[1] == 11)
-        strings, left = elf.offset(elf.dynamic[5]), set(EXPORTS)
+        strings, left = elf.offset(elf.dynamic[5]), set(exports)
         for off in range(exported, exported + size, 16):
             name, _, _, info, _, section = struct.unpack_from("<IIIBBH", data, off)
             name = data[strings + name:data.index(b"\0", strings + name)].decode()
-            if name in EXPORTS and section:
-                struct.pack_into("<IIB", out, off + 4, *new[EXPORTS[name]], info & 0xf0 | 2)  # some were functions that choose a version
+            if name in exports and section:
+                struct.pack_into("<IIB", out, off + 4, *new[exports[name]], info & 0xf0 | 2)  # some were functions that choose a version
                 left.discard(name)
         assert not left, left
-    report(f"{'memcpy and others' if linker else 'memcpy, malloc and others'}: {len(code)} of {end - start} bytes")
+    report(f"{' and '.join([*(['memcpy, memset and others'] if memcpy else []), *(['malloc'] if malloc else [])])}: {len(code)} of {end - start} bytes")
     return bytes(out)
 
 
@@ -243,31 +250,52 @@ def test():
         return subprocess.run(["qemu-arm-static", "-cpu", "cortex-a15", f"{t}/t"]).returncode
 
 
+def root(folder, tree, program, change):
+    """A small Android in folder with the C library of tree, whose files go through change(), and the program."""
+    os.makedirs(f"{folder}/system/lib")
+    os.makedirs(f"{folder}/system/bin")
+    apex = f"{tree}/system/apex/com.android.runtime"
+    for source, target in ((f"{apex}/bin/linker", "bin/linker"), (f"{apex}/lib/bionic/libc.so", "lib/libc.so")):
+        with open(source, "rb") as f, open(f"{folder}/system/{target}", "wb") as g:
+            g.write(change(f.read()))
+    os.chmod(f"{folder}/system/bin/linker", 0o755)
+    shutil.copy(f"{apex}/lib/bionic/libdl.so", f"{folder}/system/lib")
+    subprocess.run([f"{android_hooks.NDK}/clang", "--target=armv7a-linux-androideabi33", "-O1", "-fno-builtin", "-Wall", "-o", f"{folder}/t", f"{nt.PROJECT}/mainline/android/{program}", "-ldl"], check=True)
+    # Android's library wants a process number below 65536, so the program gets its own
+    return ["timeout", "120", "unshare", "-Urpf", "--kill-child", "qemu-arm-static", "-cpu", "cortex-a15", "-L", folder, f"{folder}/t"]
+
+
 def test_malloc(tree, runs=9):
-    """Runs malloc_test.c with the patched libraries of a system image, whose files lie in tree. Android's library wants a process number below 65536, so the program gets its own.
+    """Runs malloc_test.c with the patched libraries of a system image, whose files lie in tree.
     About one run in a hundred stops after round 0, 2 or 4 (exit 124), with Android's own malloc too: a child waits for a lock of je_extent_mutex_pool that another thread held during the fork."""
     with tempfile.TemporaryDirectory(prefix="malloc") as t:
-        os.makedirs(f"{t}/system/lib")
-        os.makedirs(f"{t}/system/bin")
-        apex = f"{tree}/system/apex/com.android.runtime"
-        for source, target in ((f"{apex}/bin/linker", "bin/linker"), (f"{apex}/lib/bionic/libc.so", "lib/libc.so")):
-            with open(source, "rb") as f, open(f"{t}/system/{target}", "wb") as g:
-                g.write(patched(f.read()))
-        os.chmod(f"{t}/system/bin/linker", 0o755)
-        shutil.copy(f"{apex}/lib/bionic/libdl.so", f"{t}/system/lib")
-        subprocess.run([f"{android_hooks.NDK}/clang", "--target=armv7a-linux-androideabi33", "-O1", "-fno-builtin", "-Wall", "-o", f"{t}/t", f"{nt.PROJECT}/mainline/android/malloc_test.c", "-ldl"], check=True)
+        command = root(t, tree, "malloc_test.c", lambda d: patched(d, always=True))
         bad = 0
         for seed in range(1, runs + 1):
-            r = subprocess.run(["timeout", "120", "unshare", "-Urpf", "--kill-child", "qemu-arm-static", "-cpu", "cortex-a15", "-L", t, f"{t}/t", str(seed), str(seed % 7 + 1), "3000"], capture_output=True, text=True)
+            r = subprocess.run([*command, str(seed), str(seed % 7 + 1), "3000"], capture_output=True, text=True)
             good = r.returncode == 0 and r.stdout.endswith("ok\n")
             bad += not good
             print(f"malloc, seed {seed}, {seed % 7 + 1} threads: {'right' if good else f'NOT GOOD, exit {r.returncode}: {r.stdout[-300:]} {r.stderr[-300:]}'}")
         return bad
 
 
+def mistakes(tree):
+    """What Android's malloc and ours do with the usual mistakes of a program."""
+    said = {}
+    for name, change in ("Android's", lambda d: d), ("the stock off", lambda d: patched(d, lambda _: None)), ("the stock on", lambda d: patched(d, lambda _: None, always=True)):
+        with tempfile.TemporaryDirectory(prefix="malloc") as t:
+            for line in subprocess.run(root(t, tree, "malloc_mistakes.c", change), capture_output=True, text=True).stdout.splitlines():
+                what, _, answer = line.partition(": ")
+                said.setdefault(what, []).append(f"{name}: {answer}")
+    for what, answers in said.items():
+        print(f"{what:46} {'  '.join(f'{a:42}' for a in answers)}")
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["test"]:
         sys.exit(test() or len(sys.argv) > 2 and test_malloc(sys.argv[2]) != 0)
+    if sys.argv[1:2] == ["mistakes"]:
+        sys.exit(mistakes(sys.argv[2]))
     with open(sys.argv[1], "rb") as f:
         d = patched(f.read())
     with open(sys.argv[2], "wb") as f:
