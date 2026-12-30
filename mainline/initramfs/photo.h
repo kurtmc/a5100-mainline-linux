@@ -72,7 +72,7 @@ static int photo_take(struct live *l, const struct photo_lists *p, const struct 
 	if (!busy)
 		busy = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	*busy = 1;
-	child = fork();
+	child = l->copy ? -1 : fork();	/* in serve.c nobody sees live view on the screen, and the other cores make the file of the last photo */
 	if (!child) {
 		use_cores(7);
 		while (*busy)
@@ -89,15 +89,17 @@ static int photo_take(struct live *l, const struct photo_lists *p, const struct 
 	return failed;
 }
 
+static struct { struct white white; int beyond; } photo_used;	/* what the last photo got, for dng.h: a raw picture has neither in it. beyond: the light that the development adds, in light.h's steps */
+
 /* Set the lists to what the photographer wants, and to the light and the white balance that live view found, then take the photo. */
 static int photo_take_automatic(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
 {
 	int off, status;
-	struct exposure x = live_decide(l, w, &off);
+	struct exposure x = hdr_exposure(live_decide(l, w, &off), stops(l->lens ? l->lens->time_least : PHOTO_LEAST));
 	const struct list *capture = &p->capture;
-	struct light light = { amount(x.time), amount(x.gain + 8 * STOP) };
-	struct white white = w->kelvin ? white_kelvin(w->kelvin) : l->meter.white;
-	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = 16, .white_chosen = !!w->kelvin };
+	struct light light = { amount(x.time), amount(x.gain - gain_beyond(x.gain) + 8 * STOP) };
+	struct white white = hdr_white(white_warmer(white_wished(w, l->meter.white), w->warmer));
+	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = 16, .white_chosen = w->kelvin || w->white_red };
 	unsigned int begin = now_us();
 
 	if (light.time < PHOTO_LEAST && p->shutter.count && !shutter_set(&shutter, light.time, l->lens && l->lens->able & ABLE_APERTURE ? x.aperture : 4 * STOP)) {
@@ -107,6 +109,7 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 		light.time = PHOTO_LEAST;
 	}
 	photo_light(capture, light);
+	finish_set(hdr_finish(finish_for(w->noise, w->range, x.gain)));
 	facts.us = light.time;
 	facts.program = w->time_us && (w->aperture || w->iso) ? 1 : w->time_us ? 4 : w->aperture ? 3 : 2;
 	facts.metering = w->metering == METER_CENTRE ? 2 : w->metering == METER_SPOT ? 3 : 5;
@@ -117,9 +120,13 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 	if (l->lens && l->lens->focal_least == 160 && l->lens->focal_most == 500)
 		facts.lens = "E PZ 16-50mm F3.5-5.6 OSS";
 	exif_make(e, time(0), &facts);
+	photo_used.white = white;
+	photo_used.beyond = gain_beyond(x.gain);
 	photo_white(capture, white);
 	photo_white(&p->develop, white);
-	photo_white(&p->back, l->meter.white);
+	photo_white(&p->back, live_gains(l));
+	photo_bend(&p->develop);
+	unbend = live_bends(l);
 	status = photo_take(l, p, capture);
 	printf("photo taken in %u ms, %d: %u us of light, ISO %u, %d thirds off, white balance %u %u\n", (now_us() - begin) / 1000, status, light.time, ISO(x.gain), thirds(off), white.red, white.blue);
 	return status;

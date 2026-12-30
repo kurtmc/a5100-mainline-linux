@@ -185,9 +185,11 @@ static int number_of(double linear)	/* the picture's number for 14 bits with 512
 	return v;
 }
 
+/* In four parts, as picture_jpeg() in still.h makes it */
 static unsigned int chart_jpeg(unsigned char *out, unsigned int room, int width, int height, const struct exif *e)
 {
 	unsigned char *p = malloc(width * height * 2);
+	static struct jpeg j;
 
 	for (int y = 0; y < height; y++)
 		for (int x = 0; x < width; x++) {
@@ -201,16 +203,23 @@ static unsigned int chart_jpeg(unsigned char *out, unsigned int room, int width,
 			p[(y * width + x) * 2 + 1] = light;
 			p[(y * width + x) * 2] = x & 1 ? 128 + (v[0] - light) * 183 / 256 : 128 + (v[2] - light) * 144 / 256;
 		}
-	room = jpeg_write(out, room, p, width, height, 90, e);
+	j = (struct jpeg){ .out = out, .room = room };
+	jpeg_head(&j, width, height, 90, e, width / 16 * (height / 4 / 8));
+	for (int n = 0; n < 4; n++) {
+		int last[3] = { 0 };
+
+		jpeg_lines(&j, p + n * (height / 4) * width * 2, width, height / 4, last);
+		jpeg_end(&j, n < 3 ? 0xffd0 + n : 0xffd9);
+	}
 	free(p);
-	return room;
+	return j.size > room ? 0 : j.size;
 }
 
 static int chart(const char *path, const char *as_packed)
 {
 	static const double xyz[3][3] = { { .4124564, .3575761, .1804375 }, { .2126729, .7151522, .0721750 }, { .0193339, .1191920, .9503041 } }, camera[3][3] = { { .5991, -.1456, -.0455 }, { -.4764, 1.2135, .2980 }, { -.0707, .1425, .6701 } };
 	static unsigned char small[60000], preview[1 << 20];
-	struct dng_picture pictures[2] = { { small, 0, 240, 160 }, { preview, 0, 960, 640 } };
+	struct exif with;
 	struct exif e;
 
 	for (int y = 0; y < H; y++)
@@ -239,9 +248,9 @@ static int chart(const char *path, const char *as_packed)
 			return 1;
 	}
 	exif_make(&e, 1798500000, &(struct facts){ .us = 20000, .iso = 400, .aperture = 560, .focal = 350, .program = 3, .brighter = -2, .metering = 5, .flash = 16, .lens = "test lens" });
-	pictures[0].size = chart_jpeg(small, sizeof(small), 240, 160, 0);
-	pictures[1].size = chart_jpeg(preview, sizeof(preview), 960, 640, &e);
-	return !dng_write(path, (const unsigned int *)raw, &e, white_kelvin(6500), RAW_HIGH * 27 / 32, &pictures[0], &pictures[1]);
+	with = e;
+	exif_small(&with, small, chart_jpeg(small, sizeof(small), 240, 160, 0));
+	return !dng_write(path, (const unsigned int *)raw, &e, (struct white){ 742, 345 }, 0, RAW_HIGH * 27 / 32, preview, chart_jpeg(preview, sizeof(preview), 960, 640, &with));
 }
 
 int main(int argc, char **argv)

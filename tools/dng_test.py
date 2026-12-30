@@ -37,7 +37,10 @@ int main(int argc, char **argv)
 	struct live_wish w = { .raw = atoi(argv[1]), .lines = atoi(argv[2]), .quality = 85 };
 
 	exif_make(&e, 1798500000, &(struct facts){ .us = 20000, .iso = 400 });
-	return deliver(&e, &w, white_kelvin(6500));
+	photo_used.white = (struct white){ 742, 345 };	/* the matrix makes these out of daylight, D65 */
+	photo_used.beyond = atoi(argv[3]);
+	w.half = atoi(argv[4]);
+	return deliver(7, &e, &w, &(struct place){ .turn = 1 });	/* the first photo of a row again */
 }
 '''
 
@@ -52,28 +55,32 @@ def deliver(t, say, want):
         f.write(open(f"{t}/big.raw", "rb").read())
         f.seek(PICTURE)
         f.write(np.tile(np.array([128, 90, 128, 200], np.uint8), WIDTH * HEIGHT // 2).tobytes())
-    os.mkdir(f"{t}/folder")
+    os.makedirs(f"{t}/folder/raw")
     source = open(f"{PROJECT}/mainline/initramfs/serve.c").read()
     open(f"{t}/serve.c", "w").write(source.replace('"/dev/a5100"', f'"{t}/folder"'))
     open(f"{t}/deliver.c", "w").write(SERVE % t)
     command = next(line for line in open(f"{PROJECT}/tools/build_helpers.sh") if "clang --target" in line).replace('"$p/mainline/initramfs/$n.c" -o "$p/build/$n"', f'-iquote {t} -iquote "$p/mainline/initramfs" -I "$p/mainline/initramfs" {t}/deliver.c -o {t}/deliver')
     subprocess.run(["bash", "-c", f"p={PROJECT}; k=$p/vendor/mainline/linux-7.4; o=-O2; {command}"], check=True)
-    for raw, lines, jpeg, preview in ((0, 0, (6000, 4000), None), (1, 0, (3000, 2000), (3000, 2000)), (2, 3376, (6000, 3376), (3000, 1688))):
-        open(f"{t}/folder/photo.dng", "w").write("of the photo before")
-        r = subprocess.run(["qemu-arm-static", f"{t}/deliver", str(raw), str(lines)], capture_output=True, text=True)
-        got, found = Image.open(f"{t}/folder/photo.jpg").size, sorted(os.listdir(f"{t}/folder"))
-        good = r.returncode == 0 and got == jpeg and found == (["photo.dng", "photo.jpg"] if raw else ["photo.jpg"])
+    for raw, lines, beyond, half, jpeg in ((0, 0, 0, 0, (6000, 4000)), (1, 0, 0, 0, (3000, 2000)), (2, 3376, 384, 2, (4240, 2384))):
+        open(f"{t}/folder/raw/1.dng", "w").write("of an older photo")
+        r = subprocess.run(["qemu-arm-static", f"{t}/deliver", *map(str, (raw, lines, beyond, half))], capture_output=True, text=True)
+        found = sorted(os.listdir(f"{t}/folder") + os.listdir(f"{t}/folder/raw"))
+        got = Image.open(f"{t}/folder/photo-1.jpg").size if "photo-1.jpg" in found else None
+        good = r.returncode == 0 and got == jpeg and found == (["1.dng"] if raw else []) + ["photo-1.jpg", "raw"]
         if good and raw:
-            text = subprocess.run(["exiv2", "-q", "-PEkv", f"{t}/folder/photo.dng"], capture_output=True, text=True).stdout
+            text = subprocess.run(["exiv2", "-q", "-PEkv", f"{t}/folder/raw/1.dng"], capture_output=True, text=True).stdout
             has = dict(line.split(None, 1) for line in text.splitlines() if " " in line)
-            found.append((int(has["Exif.SubImage2.ImageWidth"]), int(has["Exif.SubImage2.ImageLength"])))
-            subprocess.run(["dcraw_emu", "-w", "-o", "1", "-4", "-q", "0", "-c", "0", f"{t}/folder/photo.dng"], check=True, stdout=subprocess.DEVNULL)
-            off = np.abs(fields(ppm(f"{t}/folder/photo.dng.ppm")) / 65535 / .9 - want).max()
-            os.remove(f"{t}/folder/photo.dng.ppm")
-            found.append(f"largest error {off:.4f}")
-            good = found[2] == preview and off < .02
-        say(good, f"serve.c with raw {raw}, lines {lines}: photo.jpg {got}, {found}" + ("" if good else f"\n{r.stdout}{r.stderr}"))
-        os.remove(f"{t}/folder/photo.jpg")
+            found.append(tuple(int(has[f"Exif.SubImage2.Image{k}"]) for k in ("Width", "Length")) + tuple(int(has[f"Exif.Image.Image{k}"]) for k in ("Width", "Length")) + (has["Exif.Image.BaselineExposure"].strip(),))
+            subprocess.run(["dcraw_emu", "-w", "-o", "1", "-4", "-q", "0", "-c", "0", f"{t}/folder/raw/1.dng"], check=True, stdout=subprocess.DEVNULL)
+            shown = fields(ppm(f"{t}/folder/raw/1.dng.ppm")) / 65535 / .9
+            brighter = np.median(shown[2:6] / want[2:6])
+            off = np.abs(shown / brighter - want)[want.max(1) * brighter < 1].max()
+            os.remove(f"{t}/folder/raw/1.dng.ppm")
+            found.append(f"largest error {off:.4f}, {brighter:.2f} times as bright")
+            good = found[-2] == jpeg + (240, (lines or 4000) // 25 + 7 & ~7, f"{beyond}/384") and off < .02
+        say(good, f"serve.c with raw {raw}, lines {lines}, half {half}: photo-1.jpg {got}, {found}" + ("" if good else f"\n{r.stdout}{r.stderr}"))
+        if got:
+            os.remove(f"{t}/folder/photo-1.jpg")
 
 
 def main():

@@ -212,6 +212,15 @@ static void raw_pack(struct jpeg *j, const unsigned int *table, const short (*li
 }
 
 struct dng_picture { const unsigned char *jpeg; unsigned int size, width, height; };
+
+/* What jpeg_head() has written: the details, two tables, then the size */
+static struct dng_picture dng_picture(const unsigned char *jpeg, unsigned int size)
+{
+	const unsigned char *frame = jpeg + 4 + (jpeg[4] << 8 | jpeg[5]) + 2 * 69;
+
+	return size ? (struct dng_picture){ jpeg, size, frame[7] << 8 | frame[8], frame[5] << 8 | frame[6] } : (struct dng_picture){ jpeg };
+}
+
 struct dng_shared { unsigned int next, end, at[RAW_TILES], size[RAW_TILES]; };
 
 static int dng_put(int fd, unsigned int at, const void *from, unsigned int size)
@@ -333,7 +342,7 @@ static void dng_jpeg(struct dng *d, const struct dng_picture *p, unsigned int at
 		dng_from(d, more, 0x8769);
 }
 
-static void dng_head(struct dng *d, const struct exif *e, struct white w, unsigned int lines, const struct dng_picture *small, const struct dng_picture *preview, const struct dng_shared *s)
+static void dng_head(struct dng *d, const struct exif *e, struct white w, int brighter, unsigned int lines, const struct dng_picture *small, const struct dng_picture *preview, const struct dng_shared *s)
 {
 	static const char name[] = "Sony ILCE-5100";
 	unsigned int curve[1024], text[sizeof(name)];
@@ -356,6 +365,7 @@ static void dng_head(struct dng *d, const struct exif *e, struct white w, unsign
 	/* From XYZ to the sensor's colours, times 10000: LibRaw's matrix for the ILCE-5100 and its family (src/tables/colordata.cpp) */
 	DNG(d, 0xc621, SIGNED_RATIO, 5991, 10000, -1456, 10000, -455, 10000, -4764, 10000, 12135, 10000, 2980, 10000, -707, 10000, 1425, 10000, 6701, 10000);
 	DNG(d, 0xc628, RATIO, WHITE_1, w.red, 1, 1, WHITE_1, w.blue);
+	DNG(d, 0xc62a, SIGNED_RATIO, brighter, 384);	/* programs make the picture so many stops brighter */
 	DNG(d, 0xc65a, SHORT, 21);	/* the matrix is for daylight, D65 */
 
 	dng_list(d, DNG_RAW);
@@ -385,9 +395,12 @@ static void dng_head(struct dng *d, const struct exif *e, struct white w, unsign
 	dng_jpeg(d, preview, DNG_HEAD + ((small->size + 1) & ~1u), 0);
 }
 
-/* Write the file. raw: the picture in memory. lines: how many of it the photographer wanted. small and preview: the finished photo in two sizes, for programs that only show it. Returns the file's size, or 0. */
-static unsigned int dng_write(const char *path, const volatile unsigned int *raw, const struct exif *e, struct white w, unsigned int lines, const struct dng_picture *small, const struct dng_picture *preview)
+/* Write the file. raw: the picture in memory. brighter: what the sensor's gain could not do, in steps of light.h (384 are a stop). lines: how many of the picture the photographer wanted.
+ * jpeg: the finished photo, for programs that only show it. It comes from picture_jpeg() with the same "e", so exif_small() has put the small one into its head. Returns the file's size, or 0. */
+static unsigned int dng_write(const char *path, const volatile unsigned int *raw, const struct exif *e, struct white w, int brighter, unsigned int lines, const unsigned char *jpeg, unsigned int jpeg_size)
 {
+	const unsigned char *inside = jpeg + 12 + e->size + 42, *end = jpeg + 4 + (jpeg[4] << 8 | jpeg[5]);
+	const struct dng_picture whole = dng_picture(jpeg, jpeg_size), less = dng_picture(inside, end > inside ? end - inside : 0), *small = &less, *preview = &whole;
 	struct dng_shared *s = mmap(0, sizeof(*s), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	static struct dng d;
 	unsigned int at = DNG_HEAD + ((small->size + 1) & ~1u), size;
@@ -403,7 +416,7 @@ static unsigned int dng_write(const char *path, const volatile unsigned int *raw
 	}
 	for (int n = 0; n < CORES; n++)
 		bad |= child[n] < 0 || waitpid(child[n], &status, 0) != child[n] || status;
-	dng_head(&d, e, w, lines, small, preview, s);
+	dng_head(&d, e, w, brighter, lines, small, preview, s);
 	bad |= dng_put(fd, 0, d.byte, DNG_HEAD) || dng_put(fd, DNG_HEAD, small->jpeg, small->size) || dng_put(fd, at, preview->jpeg, preview->size) || close(fd);
 	size = s->end;
 	munmap(s, sizeof(*s));
