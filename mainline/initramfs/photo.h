@@ -96,8 +96,8 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 	struct exposure x = hdr_exposure(live_decide(l, w, &off), stops(l->lens ? l->lens->time_least : PHOTO_LEAST));
 	const struct list *capture = &p->capture;
 	struct light light = { amount(x.time), amount(x.gain - gain_beyond(x.gain) + 8 * STOP) };
-	struct white white = hdr_white(white_warmer(w->kelvin ? white_kelvin(w->kelvin) : l->meter.white, w->warmer));
-	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = 16, .white_chosen = !!w->kelvin };
+	struct white white = hdr_white(white_warmer(white_wished(w, l->meter.white), w->warmer));
+	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = 16, .white_chosen = w->kelvin || w->white_red };
 	unsigned int begin = now_us();
 
 	if (light.time < PHOTO_LEAST && p->shutter.count && !shutter_set(&shutter, light.time, l->lens && l->lens->able & ABLE_APERTURE ? x.aperture : 4 * STOP)) {
@@ -120,7 +120,9 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 	exif_make(e, time(0), &facts);
 	photo_white(capture, white);
 	photo_white(&p->develop, white);
-	photo_white(&p->back, l->meter.white);
+	photo_white(&p->back, live_gains(l));
+	photo_bend(&p->develop);
+	unbend = live_bends(l);
 	status = photo_take(l, p, capture);
 	printf("photo taken in %u ms, %d: %u us of light, ISO %u, %d thirds off, white balance %u %u\n", (now_us() - begin) / 1000, status, light.time, ISO(x.gain), thirds(off), white.red, white.blue);
 	return status;

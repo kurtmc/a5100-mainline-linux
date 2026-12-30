@@ -5,6 +5,7 @@
  */
 #include "jpeg.h"
 #include "white.h"
+#include "bend.h"
 
 #ifdef SIMULATE
 #include <sys/ioctl.h>
@@ -157,6 +158,24 @@ static void photo_white(const struct list *l, struct white w)
 			op[i].value = white_value(op[i].at, w);
 }
 
+/* The develop list has the table for the shift across three times, once for each strip. */
+static void photo_bend(const struct list *l)
+{
+	static int kept[3 * BEND_VALUES], was = BEND_ALL;
+	struct op *op = (struct op *)l->op;
+	int n = 0;
+
+	if (was == bend_tables)
+		return;
+	for (unsigned int i = 0; i < l->count && n < 3 * BEND_VALUES; i++)
+		if (op[i].kind == 4 && op[i].at - 0xf3894010 < 4 * BEND_VALUES) {
+			if (was == BEND_ALL)
+				kept[n] = op[i].value;
+			op[i].value = bend_value(op[i].at, kept[n++], 0xf3894010);
+		}
+	was = bend_tables;
+}
+
 static int play_talks;	/* print how long each wait took */
 
 #ifdef SIMULATE
@@ -274,6 +293,7 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 #endif
 }
 
+#include "unbend.h"	/* before hdr.h, which reads the picture through it */
 #include "hdr.h"
 
 enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
@@ -299,7 +319,7 @@ static void half_lines(unsigned int *to, const unsigned int *from)
 /* Eight finished lines of the file's picture, for queue.h. picture: where the hardware put it, "lines" of it are used */
 static void lines_read(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int lines)
 {
-	copy_lines(to, picture + line * (WIDTH / 2), 8 * WIDTH * 2);
+	unbend_lines(to, picture, line, 8, lines);	/* first: all that finish_picture() found out belongs to straight lines */
 	finish_band(to, picture, line, 8, lines);
 }
 
@@ -307,7 +327,7 @@ static void lines_read_half(unsigned int *to, const volatile unsigned int *pictu
 {
 	static unsigned int band[16 * WIDTH / 2];
 
-	copy_lines(band, picture + line * WIDTH, sizeof(band));
+	unbend_lines(band, picture, line * 2, 16, lines);
 	finish_band(band, picture, line * 2, 16, lines);
 	half_lines(to, band);
 }

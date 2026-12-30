@@ -55,6 +55,7 @@ import java.util.Locale;
  *   up         what is shown (DISP)
  *   the other sides of the wheel, its centre and ?: what the photographer chose in the menu, see Keys.java. In a dial, up and down go to the next one. ? closes whatever is open
  *   Menu       all settings, and one step back in it
+ * In the dial of the white balance the centre button opens the field for its fine tuning (WhiteField).
  */
 public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "a5100";
@@ -72,6 +73,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private Views.Strip strip;
     private Views.Dial dial;
     private Views.Marks marks;
+    private WhiteField field;
     private Menu menu;
     private Scales scales;
     private String id;
@@ -148,6 +150,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         strip = new Views.Strip(this, settings, this::pick);
         dial = new Views.Dial(this, this::changed);
         marks = new Views.Marks(this, settings);
+        field = new WhiteField(this, settings, this::changed);
         scales = new Scales(this);
         status = new Status(this, settings, main, background);
         reviewed = new ImageView(this);
@@ -166,6 +169,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         put(all, status, Status.WIDTH, Status.HEIGHT, 0, Views.Strip.HEIGHT);
         put(all, scales, FREE_WIDTH, Scales.HEIGHT, 0, LIVE_HEIGHT - Scales.HEIGHT);
         put(all, strip, FREE_WIDTH, Views.Strip.HEIGHT, 0, 0);
+        put(all, field, FREE_WIDTH, LIVE_HEIGHT - Views.Dial.HEIGHT, 0, 0);
         put(all, dial, FREE_WIDTH, Views.Dial.HEIGHT, 0, LIVE_HEIGHT - Views.Dial.HEIGHT);
         put(all, reviewed, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, menu, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
@@ -420,6 +424,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             if (mm != null && settings.canZoom) status.focal(Math.round(mm));
             if (lens != null) lensAt = lens;
             frame();
+            field.taken(result);
             if (result.getFrameNumber() % 5 != 0) return;
             if (settings.mode.value() == Settings.AUTO && unsaved == 0 && focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN && recognition.look(result, settings)) {
                 show();
@@ -680,6 +685,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         settings.shift = 0;
         settings.preset();
         single = 0;
+        settings.balance.follow();
         if (dial.of() == settings.distance && settings.assist.value() != 0 && !looking) {
             settings.closer = 2;
             main.removeCallbacks(allAgain);
@@ -714,6 +720,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         column.look();
         strip.look();
         marks.look();
+        field.look();
         strip.setVisibility(list || plain && strip.of() == null ? View.INVISIBLE : View.VISIBLE);
         status.setVisibility(list || plain || settings.closer > 1 ? View.INVISIBLE : View.VISIBLE); // the magnifier shows there where it is
         marks.setVisibility(list ? View.INVISIBLE : View.VISIBLE); // under the menu they would only cost time
@@ -729,6 +736,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void pick(Setting s) {
+        field.close();
         menu.open(false);
         strip.open(false);
         look(1);
@@ -751,6 +759,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private boolean close() {
         boolean something = where() != Keys.Where.PICTURE;
         look(1);
+        field.close();
         dial.open(null);
         strip.open(false);
         menu.open(false);
@@ -850,7 +859,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private Keys.Where where() {
-        return menu.isOpen() ? menu.hasValues() ? Keys.Where.VALUES : Keys.Where.MENU : strip.of() != null ? Keys.Where.FN : looking ? Keys.Where.CLOSER : moving ? Keys.Where.SPOT : dial.of() != null ? Keys.Where.DIAL : Keys.Where.PICTURE;
+        return menu.isOpen() ? menu.hasValues() ? Keys.Where.VALUES : Keys.Where.MENU : strip.of() != null ? Keys.Where.FN : looking ? Keys.Where.CLOSER : moving ? Keys.Where.SPOT : field.isOpen() ? Keys.Where.FIELD : dial.of() != null ? Keys.Where.DIAL : Keys.Where.PICTURE;
     }
 
     /** by: how far the wheel turned, or -1 for up and left, 1 for down and right. quick: the photographer has far to go. */
@@ -872,6 +881,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             case OTHER: walkDial(by); break;
             case VALUE:
                 if (where == Keys.Where.VALUES) menu.walk(far(by, menu.length(), quick));
+                else if (where == Keys.Where.FIELD) field.move(by, 0);
                 else if (where == Keys.Where.FN) {
                     int before = strip.of().at();
                     strip.of().go(before + far(by, strip.of().size(), quick));
@@ -889,12 +899,15 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 break;
             case BACK: menu.back(); break;
             case DONE:
-                if (dial.of() == settings.distance) larger();
+                if (where == Keys.Where.FIELD) field.press();
+                else if (field.isFor(dial.of())) field.open();
+                else if (dial.of() == settings.distance) larger();
                 else if (dial.of() == settings.area && settings.area.value() == Settings.SPOT) startMoving();
                 else close();
                 break;
             case MOVE:
-                if (moving) moveSpot(across * 25, down * 38);
+                if (where == Keys.Where.FIELD) field.move(across, -down);
+                else if (moving) moveSpot(across * 25, down * 38);
                 else {
                     moveCloser(across, down);
                     marks.look();
@@ -1038,6 +1051,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             press(button, by, button == Keys.WHEEL ? wheel.quick(by, event.getEventTime()) : event.getRepeatCount() > HELD_LONG);
             return true;
         }
+        if (field.shutter(key, first)) return true;
         switch (key) {
             case KeyEvent.KEYCODE_FOCUS: if (first) half(true); return true;
             case KeyEvent.KEYCODE_CAMERA:

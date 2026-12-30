@@ -163,7 +163,7 @@ final class Views {
             for (Setting s : all) {
                 if (!settings.counts(s) && !(at == null && s.isHeld()) || s == settings.white && at == null && settings.counts(settings.kelvin)) continue;
                 now.add(s);
-                names.add(s == settings.drive ? Drive.name(settings) : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name());
+                names.add(s == settings.drive ? Drive.name(settings) : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s == settings.white || s == settings.kelvin ? s.name() + settings.balance.tuning() : s.name());
             }
             if (!names.equals(before)) invalidate();
         }

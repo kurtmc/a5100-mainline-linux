@@ -1,6 +1,7 @@
 #pragma once
 /* What the camera does about the photographer's wishes. Shared by the camera program (initramfs/serve.c) and by the one that stands in for it in the emulator (stand_in.c). */
 #include "../../initramfs/light.h"
+#include "../../initramfs/white.h"
 #include "shared.h"
 
 #define ISO(gain)	((divide(amount((gain) + 8 * STOP) * 25, 64) + 5) / 10 * 10)
@@ -92,6 +93,14 @@ static struct exposure decide(const struct live_wish *w, int need, const volatil
 	e = expose(need + w->brighter * THIRD, set, &l);
 	*off = light_of(e) - need;
 	return e;
+}
+
+/* The gains for live view and for a photo. automatic: what the camera found */
+static struct white white_wished(const struct live_wish *w, struct white automatic)
+{
+	struct white is = w->white_red ? white_limit((struct white){ w->white_red, w->white_blue }) : w->kelvin ? white_kelvin(w->kelvin) : automatic;
+
+	return white_tuned(is, w->white_amber, w->white_green);
 }
 
 static int thirds(int s) { return s < 0 ? -((-s + THIRD / 2) / THIRD) : (s + THIRD / 2) / THIRD; }

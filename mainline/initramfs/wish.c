@@ -10,6 +10,7 @@
 
 static const struct { const char *name; unsigned int at; } fields[] = {
 #define F(n) { #n, __builtin_offsetof(struct live_wish, n) / 4 }
+	F(white_red), F(white_blue), F(white_amber), F(white_green), F(white_measure), F(bend_follows),
 	F(time_us), F(iso), F(aperture), F(brighter), F(kelvin), F(hold), F(metering), F(spot_x), F(spot_y),
 	F(iso_least), F(iso_most),
 	F(noise),
@@ -64,6 +65,7 @@ static void tell(void)
 	printf("able %x; live %u us ISO %u f/%u; photo %u us ISO %u f/%u, %d thirds off, settled %d; focus %u (%u) at %u; %u mm/10; pictures %u\n", s->able, t->exposure_us, t->iso, t->aperture, t->photo_us, t->photo_iso, t->photo_aperture, t->off, t->settled,
 	       t->focus, t->focus_number, t->distance, t->focal, s->newest);
 	printf("%u thousandths of the picture move, the middle is %d thirds of a stop darker\n", t->moving, t->backlit);
+	printf("white balance measurement %u: %u %u\n", t->white_measured, t->white_red, t->white_blue);
 }
 
 int main(int argc, char **argv)

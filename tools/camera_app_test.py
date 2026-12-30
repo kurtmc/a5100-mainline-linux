@@ -36,6 +36,8 @@ ORDER = [
     ("noise", "P A S M"),
     ("range", "P A S M"),
     ("white", "P A S M"),
+    ("amber", "P A S M"),
+    ("green", "P A S M"),
     ("flash", "Auto P A S M"),
     ("info", "Auto P A S M"),
     ("grid", "Auto P A S M"),
@@ -101,9 +103,12 @@ def pick(mode, **steps):
     return keys + ["MENU"]
 
 
-def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, half=0, x=None, y=None, noise=2, range=0, warmer=0, first=0, most=0, iso_most=None):
-    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y, noise=noise, range=range, warmer=warmer, first=first, most=most, iso_most=iso_most)
+def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, half=0, x=None, y=None, noise=2, range=0, warmer=0, first=0, most=0, iso_most=None, **more):
+    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y, noise=noise, range=range, warmer=warmer, first=first, most=most, iso_most=iso_most, **more)
 
+
+WHITE = ["BACK", "DPAD_LEFT", "DPAD_CENTER"]  # the last one of the row above the picture opens its dial
+TUNED = 516, 648  # Sony's warm white tube, 3 steps to amber and 2 to green
 
 # The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be, how often the shutter button is pressed if it is not once, and what the stand-in's scene is like if it is not the usual one
 CASES = {
@@ -149,6 +154,10 @@ CASES = {
     "auto_near": (pick("Auto"), [photo(8000, 3200, 560, 0, first=8000)], 1, "8000 0 0 4000"),
     "p_moving": ([], [photo(20005, 510, 350, 0)], 1, "8000 400 0 1000"),  # only Auto does this
     "daylight": (pick("P", white=1), [photo(20005, 510, 350, 0, white=5200)]),
+    **{name: (pick("P", white=steps), [photo(red=red, blue=blue, amber=0, green=0)]) for name, steps, red, blue in [("warm tube", 5, 504, 764), ("cool tube", 6, 628, 633), ("day tube", 7, 665, 454), ("daylight tube", 8, 743, 410), ("white flash", 9, 778, 397)]},
+    "white field": (WHITE + ["DPAD_RIGHT"] * 5 + ["DPAD_CENTER"] + ["DPAD_RIGHT"] * 3 + ["DPAD_UP"] * 2 + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_LEFT"], [photo(red=TUNED[0], blue=TUNED[1], amber=3, green=2)]),  # each white balance keeps its own
+    "white next": (WHITE + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_CENTER", "DPAD_RIGHT"], [photo(white=5200, amber=0, green=0)]),  # the fine tuning of AWB does not count for daylight
+    "tuned": (pick("P", white=3, amber=2, green=-1), [photo(white=6000, red=798, blue=379, amber=2, green=-1)]),
     "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2)]),
     "end": (["NAVIGATE_PREVIOUS"] * 3 + ["NAVIGATE_NEXT"], [photo(20005, None, 400, 0)]),  # f/3.5 is the widest: clicks beyond it must not count
     "wide": (pick("P", shape=1), [photo(20005, 510, 350, 0, lines=3376)]),
@@ -182,7 +191,14 @@ WAYS = [
     ("DPAD_UP", dict(open="FN area", area="Wide")),
     ("DPAD_LEFT DPAD_LEFT DPAD_LEFT", dict(open="FN white")),
     ("DPAD_CENTER", dict(open="DIAL white")),
-    ("DPAD_CENTER", dict(open="PICTURE")),
+    # the field for its fine tuning. Up is green, and the wheel does the same as left and right
+    ("DPAD_CENTER", dict(open="FIELD")),
+    ("DPAD_LEFT DPAD_DOWN DPAD_DOWN", dict(open="FIELD", amber="B1", green="M2", white="AWB")),
+    ("NAVIGATE_NEXT NAVIGATE_NEXT DPAD_UP DPAD_UP DPAD_UP", dict(open="FIELD", amber="A1", green="G1")),
+    ("DPAD_CENTER", dict(open="DIAL white", amber="A1")),
+    ("DPAD_CENTER BACK", dict(open="PICTURE", amber="A1")),
+    ("BACK DPAD_LEFT DPAD_CENTER DPAD_CENTER MENU", dict(open="MENU Camera Settings 1, Shoot Mode")),
+    ("MENU", dict(open="PICTURE")),
 ]
 # What a custom key does, by the words of Keys.java
 DOES = {
@@ -191,8 +207,8 @@ DOES = {
 }
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
-OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=2) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=2) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"]}
-OTHERS = ["cont", "quick", "away", "presets", "ael", "closer", "peaking", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "sleep", "review"]  # functions of Machine
+OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=2) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=2) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
+OTHERS = ["cont", "quick", "away", "presets", "ael", "closer", "peaking", "custom", "reset", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "sleep", "review"]  # functions of Machine
 
 
 def near(got, want):
@@ -215,7 +231,8 @@ class Machine:
         text = open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
         drive = [dict(zip("warmer wait first most iso_most".split(), map(int, d))) for d in re.findall(r"photo \d+ drive: warmer (-?\d+), (\d+) photos wait, first (\d+), most (\d+), ISO most (\d+)", text)]
         light = [dict(noise=int(n), range=int(r)) for n, r in re.findall(r"photo \d+ light: noise (\d+), range (\d+)", text)]  # printed after each photo
-        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m)), **more, **driven) for more, driven, m in zip(light, drive,
+        measure = [dict(zip("red blue amber green".split(), map(int, m))) for m in re.findall(r"photo \d+ measure: red (\d+), blue (\d+), amber (-?\d+), green (-?\d+)", text)]
+        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m)), **more, **driven, **white) for more, driven, white, m in zip(light, drive, measure,
                 re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text))]
 
     def start(self, keys):
@@ -508,6 +525,31 @@ class Machine:
         good = right > 100 and not any(wrong[-3:])
         print("good" if good else "BAD ", "peaking", f"{right} points marked with the right distance, then {wrong[1:]}", flush=True)
         return good
+
+    def custom(self):
+        """Measures the middle of the picture with the centre button, then takes a photo with that. The lamp of the stand-in has 5200 K."""
+        before, stop = len(self.printed()), time.time() + 25
+        self.start(WHITE + ["DPAD_RIGHT"] * 12 + ["DPAD_CENTER", "DPAD_CENTER"])
+        time.sleep(4)
+        self.shell("input keyevent KEYCODE_CAMERA")
+        while time.time() < stop and len(self.printed()) == before:
+            time.sleep(0.3)
+        got = self.printed()[before:]
+        good = len(got) == 1 and near(got[0]["red"], 684) and near(got[0]["blue"], 433) and got[0]["white"] == 0
+        print("good" if good else "BAD ", "custom", "" if good else f"\n   got  {got}", flush=True)
+        return good
+
+    def reset(self):
+        """Every white balance has a fine tuning of its own, and Camera Settings Reset forgets all of them."""
+        self.first(white=1, amber=2, amber5=4, green5=-3)  # AWB and Daylight
+        faults = [f"after {keys}: {wrong}, not {want}" for keys, want in [
+            (WHITE, dict(open="DIAL white", white="AWB", amber="A2", green="0")),
+            (["DPAD_RIGHT"], dict(white="Daylight", amber="A4", green="M3")),
+            (["DPAD_LEFT"], dict(white="AWB", amber="A2", green="0")),
+            (["MENU", "DPAD_LEFT", "DPAD_UP", "DPAD_CENTER", "DPAD_DOWN", "DPAD_CENTER", "MENU"], dict(open="PICTURE", white="AWB", amber="0")),
+            (WHITE + ["DPAD_RIGHT"], dict(white="Daylight", amber="0", green="0")),
+        ] if (wrong := self.after(keys, want))]
+        return self.say("reset", faults)
 
     def closer(self):
         look = lambda: re.findall(r"closer (\d+ at \d+ \d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())

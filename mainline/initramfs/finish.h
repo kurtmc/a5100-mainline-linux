@@ -9,7 +9,8 @@
  *
  * Dark parts (D-Range Optimizer): each point gets more light, the darker its surroundings are. So a dark part becomes brighter as a whole and keeps its contrast. "Surroundings" is a filter that follows
  * edges (a guided filter, He and others 2010): within 16x32 cells, brightness = slope * point + offset fits best. Where these cells have no edge the slope is almost 0 and the offset their average.
- * The includer has WIDTH, HEIGHT, copy_lines() and decide.h.
+ * The developed picture is only read through unbend.h, so everything here knows straight lines only, and picture_jpeg() has to call unbend_lines() for a band before finish_band().
+ * The includer has WIDTH, HEIGHT, unbend.h and decide.h.
  */
 #include "tone.h"
 
@@ -68,7 +69,7 @@ static void finish_cells(const volatile unsigned int *p, unsigned int from, unsi
 		for (unsigned int y = 0; y < 8; y += 2) {
 			const unsigned int *at = line;
 
-			copy_lines(line, p + (from * 8 + y) * (WIDTH / 2), WIDTH * 2);
+			unbend_rough(line, p, from * 8 + y, finish_down * 8);
 			for (unsigned int x = 0; x < ACROSS; x++)
 				for (int i = 0; i < 8; i++, at++) {
 					colours[x] += bytes02(*at);
@@ -333,7 +334,7 @@ static void finish_lines(unsigned int *band, const volatile unsigned int *p, int
 			int from = next < 0 ? 0 : next < lines ? next : lines - 1;
 
 			if (from < y || from >= first + count)
-				copy_lines(other, p + from * (WIDTH / 2), WIDTH * 2);
+				unbend_lines(other, p, from, 1, lines);
 			finish_across(across[next & 7], from < y || from >= first + count ? other : band + (from - y) * (WIDTH / 2));
 		}
 		for (int i = 0; i < 5; i++)

@@ -27,6 +27,11 @@ struct live_wish {
 	unsigned int kelvin;			/* white balance, 0: the camera decides */
 	unsigned int hold;			/* HOLD_: stays as it is now */
 	unsigned int metering, spot_x, spot_y;	/* METER_SPOT: where, in thousandths of the picture */
+	/* White balance, finer than kelvin */
+	unsigned int white_red, white_blue;	/* gains (initramfs/white.h), instead of kelvin. 0: none */
+	int white_amber, white_green;		/* fine tuning, in steps, on top of any white balance. Below 0: to blue and to magenta */
+	unsigned int white_measure;		/* another number: measure the middle of the picture. The answer is in the state, and nothing else changes */
+	unsigned int bend_follows;		/* 1: the hardware's tables against bent lines follow the zoom (initramfs/bend.h). Not proved, so Android never asks for it */
 	unsigned int iso_least, iso_most;	/* what the camera may choose. 0: ISO 100 and 3200 */
 	unsigned int noise;			/* what is done against it from ISO 1000 on */
 	unsigned int range;			/* RANGE_ */
@@ -52,6 +57,7 @@ struct live_state {
 	unsigned int focal, flash_ready;			/* focal: tenths of a millimetre */
 	unsigned int moving;					/* thousandths of the picture that changed since the last measurement */
 	int backlit;						/* the middle is so many thirds of a stop darker than a bright rest */
+	unsigned int white_measured, white_red, white_blue;	/* the last white_measure that is done, and the gains that make the middle grey. 0: it was too dark, too bright or too colourful */
 	unsigned int bars[LIVE_BARS];				/* how many points of the picture are how bright */
 };
 

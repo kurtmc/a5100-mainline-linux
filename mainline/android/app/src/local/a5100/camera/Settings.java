@@ -48,7 +48,6 @@ final class Settings {
     static final int GRAPHIC = 3;
     static final int TOUCH_NOTHING = 0, TOUCH_FOCUS = 1, TOUCH_SHUTTER = 2;
     private static final int BEYOND = 101; // zebra 100+
-    private static final int KELVIN_BY_HAND = 1;
 
     /** Exact times are a third of a stop apart: 2 to the power of 15/3 seconds, 14/3 and so on. Everybody calls them by these names. */
     static final String[] TIMES = {"30\"", "25\"", "20\"", "15\"", "13\"", "10\"", "8\"", "6\"", "5\"", "4\"", "3.2\"", "2.5\"", "2\"", "1.6\"", "1.3\"", "1\"", "0.8\"", "0.6\"", "0.5\"", "0.4\"", "1/3", "1/4", "1/5", "1/6",
@@ -62,6 +61,8 @@ final class Settings {
     Scene recognised; // in the mode Auto, null: nothing special
     final Setting lock, lockHalf;
     final Setting timer, series, step, whiteStep, order;
+    final Setting amber, green; // the fine tuning of the white balance
+    final WhiteBalance balance;
     final Setting isoLeast, isoMost, noise, range;
     final Setting review, zebra, assistTime, touch, showGraphic, showAll, showNothing, showHistogram, powerSave;
     final Setting[] keys = new Setting[Keys.MENU]; // what each button does, UP is empty
@@ -157,8 +158,10 @@ final class Settings {
         noise = add("noise", "High ISO NR", new int[] {2, 1, 0}, new String[] {"Normal", "Low", "Off"}, 2);
         range = add("range", "DRO/Auto HDR", new int[] {0, 6, 1, 2, 3, 4, 5, HDR, HDR + 1, HDR + 2, HDR + 3, HDR + 4, HDR + 5, HDR + 6}, new String[] {"Off", "DRO Auto", "DRO Lv1", "DRO Lv2", "DRO Lv3", "DRO Lv4", "DRO Lv5",
                 "HDR Auto", "HDR 1.0 EV", "HDR 2.0 EV", "HDR 3.0 EV", "HDR 4.0 EV", "HDR 5.0 EV", "HDR 6.0 EV"}, 0);
-        white = add("white", "White balance", new int[] {CaptureRequest.CONTROL_AWB_MODE_AUTO, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
-                CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, -KELVIN_BY_HAND}, new String[] {"AWB", "Daylight", "Shade", "Cloudy", "Lamp", "Fluor.", "Kelvin"}, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+        white = add("white", "White balance", WhiteBalance.VALUES, WhiteBalance.NAMES, WhiteBalance.VALUES[0]);
+        amber = add("amber", "White: blue - amber", WhiteBalance.STEPS, WhiteBalance.names('B', 'A'), 0);
+        green = add("green", "White: magenta - green", WhiteBalance.STEPS, WhiteBalance.names('M', 'G'), 0);
+        balance = new WhiteBalance(saved, white, amber, green);
         v = new int[75];
         n = new String[75];
         for (int i = 0; i < 75; i++) n[i] = (v[i] = 2500 + 100 * i) + " K";
@@ -212,6 +215,8 @@ final class Settings {
         kelvin.on(CAMERA, 4, 3);
         lockHalf.on(CUSTOM, 2, 2);
         lock.on(CUSTOM, 2, 3);
+        amber.on(CAMERA, 4, 4);
+        green.on(CAMERA, 4, 5);
         assist.on(CUSTOM, 1, 2);
         grid.on(CUSTOM, 1, 4);
         peaking.on(CUSTOM, 2, 5);
@@ -254,6 +259,7 @@ final class Settings {
     void reset(boolean everything) {
         for (Setting s : all) if (everything || s.group == CAMERA) s.reset();
         recognised = null;
+        balance.reset();
         spotX = spotY = 500;
         shift = 0;
     }
@@ -288,7 +294,8 @@ final class Settings {
         if (s == iso || s == metering || s == white) return m != AUTO;
         if (s == isoLeast || s == isoMost) return m != AUTO && iso.value() == 0;
         if (s == brighter) return m == P || m == A || m == S || m == M && iso.value() == 0;
-        if (s == kelvin) return m != AUTO && white.value() == -KELVIN_BY_HAND;
+        if (s == amber || s == green) return m != AUTO;
+        if (s == kelvin) return m != AUTO && white.value() == WhiteBalance.KELVIN;
         if (s == focus) return canFocus;
         if (s == area) return canFocus && focus.value() != FOCUS_BY_HAND;
         if (s == distance || s == peaking || s == assist) return canFocus && focus.value() == FOCUS_BY_HAND;
@@ -342,9 +349,8 @@ final class Settings {
         b.set(ZEBRA, zebra.value() == 0 ? 0 : zebra.value() == BEYOND ? 252 : 16 + 219 * zebra.value() / 100); // how bright, 0 to 255. 100 is the white of video, 100+ what the photo will not tell from white
         b.set(CLOSER, closer > 1 ? closer << 24 | closerX << 12 | closerY : 0);
         b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-18, Math.min(18, (used(brighter) ? brighter.value() : 0) + brighterBy)));
-        boolean byHand = counts(kelvin);
-        b.set(KELVIN, byHand ? kelvin.value() : 0);
-        b.set(CaptureRequest.CONTROL_AWB_MODE, byHand || !used(white) ? CaptureRequest.CONTROL_AWB_MODE_AUTO : white.value());
+        b.set(KELVIN, counts(kelvin) ? kelvin.value() : 0);
+        balance.into(b, used(white));
         if (!canFocus) return;
         int f = focus.value();
         b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_ONCE ? CaptureRequest.CONTROL_AF_MODE_AUTO : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_OFF);

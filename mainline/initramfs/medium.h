@@ -54,7 +54,7 @@ static void lines_read_medium(unsigned int *to, const volatile unsigned int *pic
 	if (!across[0].part[0])
 		for (unsigned int x = 0; x < MEDIUM_WIDTH; x++)
 			across[x] = cover_of(x, WIDTH, MEDIUM_WIDTH);
-	copy_lines(band, picture + first * (WIDTH / 2), lines * WIDTH * 2);
+	unbend_lines(band, picture, first, lines, from);
 	finish_band(band, picture, first, lines, from);
 	for (unsigned int y = line; y < line + 8; y++) {
 		const struct cover down = cover_of(y, from, high), *colour = across;
