@@ -417,8 +417,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (toTell) tellNow();
         try {
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, what);
-            if (what == CaptureRequest.CONTROL_AF_TRIGGER_START) sounds.wake();
             session.capture(preview.build(), new Watch(), main);
+            if (what == CaptureRequest.CONTROL_AF_TRIGGER_START) sounds.wake(); // after the camera has heard it
             asked = true;
         } catch (CameraAccessException | IllegalStateException e) {
             Log.e(TAG, "no focus", e);
