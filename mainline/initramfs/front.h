@@ -8,7 +8,8 @@
  * The controller only makes reply 20 ready after a message 31. Message 21 alone brings reply 30 for ever, without buttons (its firmware, dfac and e000). So both are sent, always as a pair.
  * During a photo Sony's software also sends messages of other lengths over this port, with the same select pin. What they talk to is not known.
  * Both messages are exactly the ones that Sony sends when nothing changes, 144 times in a recording of live view (build/live/still1). The one request in them is that the lens has power. The only other
- * message here is 31 without that: Sony sends it to restart a lens that is stuck (1b1694, 1b1656). Never send anything else: other messages switch the camera off, restart it or write to the controller's memory.
+ * messages here are 31 without that: Sony sends it to restart a lens that is stuck (1b1694, 1b1656), and the two of message 31 for a flash that is up (below). Never send anything else: other messages switch the
+ * camera off, restart it or write to the controller's memory.
  * While a photo is taken with the mechanical shutter (shutter.h) nothing of this may be sent.
  */
 #define FRONT_PORT	0xf2405600
@@ -31,6 +32,22 @@ static const unsigned int front_second[FRONT_WORDS] = {
 #define FRONT_LENS	12		/* the word with byte 49: bit 5 the request counts, bit 0 the lens gets power */
 #define FRONT_LENS_OFF	0x00002000	/* this word, and the checksum that belongs to it */
 #define FRONT_LENS_SUM	0x3c740000
+
+/*
+ * The same message as Sony sends it while the flash is up (build/live/still2, message 21 stays as it is), and what allows the controller to charge the flash. It charges by itself, and stops by itself when it is full,
+ * after 3 to 30 s, or when this bit is gone.
+ * Sony sets the bit when the shutter button is half pressed, not when the flash comes up, and takes it away 40 to 60 ms after the controller said "full" behind the photo. The longest time in a recording is 2.48 s
+ * (build/live/states1). Here it never lasts longer than FRONT_CHARGE_MOST, and then there is a pause.
+ */
+static const unsigned int front_second_up[FRONT_WORDS] = {
+	0x003c0031, 0x00000c03, 0x00010100, 0x00000006, 0x00020101, 0x00000406, 0x02840000, 0x00000c08,
+	0x00008007, 0x3e280000, 0x00006658, 0x0000080a, 0x00002100, 0x00000000, 0x00000412, 0x35010101,
+	[31] = 0xf6710000,
+};
+#define FRONT_POWER	12		/* the word with byte 48: bit 2 the flash may charge */
+#define FRONT_CHARGE	0x00000004
+#define FRONT_CHARGE_SUM 0xa4530000	/* the checksum with it */
+enum { FRONT_CHARGE_MOST = 5000, FRONT_CHARGE_PAUSE = 1000 };	/* ms */
 
 /* Port settings, in Sony's order. They are written before every transfer. */
 static const unsigned int front_setup[][2] = {
@@ -98,7 +115,14 @@ struct front_state {
 	unsigned char percent;			/* of the battery */
 	unsigned char source;			/* 1 = battery, 2 = other, 0 = none */
 	signed char lens;			/* whether the lens has power, -1 = not known. In reply 30 */
+	/* What the controller says about the flash, in reply 30. It only looks at the flash while messages for a flash that is up come, otherwise it always says "ready". */
+	unsigned char charger;			/* FRONT_OFF .. */
+	unsigned char ready;			/* a photo with the flash may begin */
+	unsigned char wrong;			/* it met an error. It does not charge any more until the camera is switched off and on (cd30, d06e, cda2) */
+	unsigned int blocks, photo;		/* its entries 02, what a photo has to wait for, and 10, bit 8: a photo is on */
 };
+enum { FRONT_OFF, FRONT_FULL, FRONT_CHARGES, FRONT_UNKNOWN };	/* entry 0b, byte 12 (ce9c) */
+enum { FRONT_NOT_READY = 0x02, FRONT_WRONG = 0x40 };		/* in entry 02 (1bb64, cd30) */
 
 static unsigned int front_byte(const unsigned int *words, unsigned int i) { return words[i / 4] >> 8 * (i % 4) & 255; }
 
@@ -120,14 +144,81 @@ static int front_read(const unsigned int *reply, struct front_state *s)
 	return 0;
 }
 
-/* The two messages of one cycle. lens: whether it shall have power, always 1 except for a short time to restart it. The state is the one after the cycle before, so call it every 20 ms like Sony, or twice for a fresh one. */
-static int front_cycle(struct front_state *s, int lens)
+/* Where the data of an entry { number, size, 0, 0, data } begins in reply 30, or 0 */
+static unsigned int front_entry(const unsigned int *reply, unsigned int number, unsigned int least)
+{
+	unsigned int end = 4 + front_byte(reply, 2);
+
+	for (unsigned int i = 4; end <= 126 && i + 4 <= end && front_byte(reply, i + 1); i += 4 + front_byte(reply, i + 1))
+		if (front_byte(reply, i) == number)
+			return front_byte(reply, i + 1) >= least && i + 4 + front_byte(reply, i + 1) <= end ? i + 4 : 0;
+	return 0;
+}
+
+static void front_read_flash(const unsigned int *reply, struct front_state *s)
+{
+	int good = front_sum(reply) == reply[31] >> 16 && front_byte(reply, 0) == 0x30;
+	unsigned int blocks = good ? front_entry(reply, 0x02, 4) : 0, charger = good ? front_entry(reply, 0x0b, 13) : 0, photo = good ? front_entry(reply, 0x10, 4) : 0, is;
+
+	s->blocks = s->photo = ~0u;
+	s->ready = s->wrong = 0;
+	s->charger = FRONT_UNKNOWN;
+	if (!blocks || !charger || !photo)
+		return;
+	s->blocks = reply[blocks / 4];
+	s->photo = reply[photo / 4];
+	s->ready = !(s->blocks & (FRONT_NOT_READY | FRONT_WRONG));
+	s->wrong = !!(s->blocks & FRONT_WRONG);
+	is = front_byte(reply, charger + 12) & 3;
+	s->charger = is == 1 ? FRONT_FULL : is == 2 ? FRONT_CHARGES : is ? FRONT_UNKNOWN : FRONT_OFF;
+}
+
+enum { FLASH_REST, FLASH_UP, FLASH_CHARGE };	/* which message 31: as if there was no flash, for one that is up, and that one with the permission to charge */
+
+/* What is wanted for the flash, and since when. ms: any clock */
+struct front_flash {
+	unsigned int want, since, ended;
+	unsigned int pause;			/* 1: the time ran out at "ended" */
+};
+
+/* Returns 0, or -1 if it is too early after the last time that ran out. A second FLASH_CHARGE makes the time no longer. */
+static int front_flash_want(struct front_flash *f, unsigned int want, unsigned int ms)
+{
+	if (want == FLASH_CHARGE && f->want != FLASH_CHARGE) {
+		if (f->pause && ms - f->ended < FRONT_CHARGE_PAUSE)
+			return -1;
+		f->since = ms;
+		f->pause = 0;
+	}
+	f->want = want;
+	return 0;
+}
+
+/* Which message comes next. The permission ends for good with the flash down, with an error, or when the time is over. "known": s is from the cycle before. */
+static unsigned int front_flash_next(struct front_flash *f, const struct front_state *s, int known, unsigned int ms)
+{
+	if (f->want == FLASH_CHARGE && (!known || !s->flash || s->wrong))
+		f->want = FLASH_UP;
+	if (f->want == FLASH_CHARGE && ms - f->since >= FRONT_CHARGE_MOST) {
+		f->want = FLASH_UP;
+		f->ended = ms;
+		f->pause = 1;
+	}
+	return known && s->flash ? f->want : FLASH_REST;
+}
+
+/* The two messages of one cycle. lens: whether it shall have power, always 1 except for a short time to restart it. flash: FLASH_. The state is the one after the cycle before, so call it every 20 ms like Sony, or twice for a fresh one. */
+static int front_cycle(struct front_state *s, int lens, unsigned int flash)
 {
 	unsigned int reply[FRONT_WORDS], second[FRONT_WORDS], send[FRONT_WORDS];
 	int bad = front_transfer(front_ask, reply);
 
 	for (unsigned int i = 0; i < FRONT_WORDS; i++)
-		send[i] = front_second[i];
+		send[i] = lens && flash ? front_second_up[i] : front_second[i];
+	if (lens && flash == FLASH_CHARGE) {
+		send[FRONT_POWER] |= FRONT_CHARGE;
+		send[FRONT_WORDS - 1] = FRONT_CHARGE_SUM;
+	}
 	if (!lens) {
 		send[FRONT_LENS] = (send[FRONT_LENS] & 0xffff00ff) | FRONT_LENS_OFF;
 		send[FRONT_WORDS - 1] = FRONT_LENS_SUM;
@@ -136,6 +227,7 @@ static int front_cycle(struct front_state *s, int lens)
 	if (front_transfer(send, second) || bad)
 		return -1;
 	s->lens = front_sum(second) == second[31] >> 16 && front_byte(second, 0) == 0x30 && front_byte(second, 35) & 2 ? front_byte(second, 35) & 1 : -1;
+	front_read_flash(second, s);
 	return front_read(reply, s);
 }
 

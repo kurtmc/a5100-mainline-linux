@@ -185,12 +185,25 @@ static int state_bad(void)
 	bad += flash_allowed(f + CA_PIECE) != -1;	/* the sum is wrong now */
 	seal(f + CA_PIECE);
 	bad += flash_allowed(f + CA_PIECE) != 1;
+	/* a frame as the CA has it: the entries 0, 1, 2, 3, 0x0a, 0x0b, 0x10 */
+	memset(f, 0, CA_PIECE);
+	f[0] = 0x30, f[2] = 96;
+	for (int i = 4, k = 0; k < 7; k++) {
+		static const unsigned char parts[7][2] = { { 0, 4 }, { 1, 4 }, { 2, 4 }, { 3, 4 }, { 0x0a, 32 }, { STATE_CHARGER, 16 }, { 0x10, 4 } };
+
+		f[i] = parts[k][0], f[i + 1] = parts[k][1];
+		if (f[i] == STATE_CHARGER)
+			f[i + 4 + 12] = FLASH_CHARGES;
+		i += 4 + parts[k][1];
+	}
+	seal(f);
+	bad += flash_charger(f) != FLASH_CHARGES || state_entry(f, 0x10, 4) != f + 96 || flash_allowed(f) != 0;	/* its entry 0x0a is another one, with 32 bytes */
 	for (int k = 0; k < 300000; k++) {
 		for (int i = 0; i < CA_PIECE; i++)
 			g[i] = rand() % 3 ? rand() % 20 : rand();
 		g[0] = 0x30;
 		seal(g);
-		for (int number = 1; number < 32; number++)
+		for (int number = 0; number < 32; number++)
 			if ((d = state_entry(g, number, 13)) && d + 13 > g + CA_PIECE - 2)
 				bad++;
 	}

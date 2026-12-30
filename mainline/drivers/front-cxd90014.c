@@ -6,9 +6,12 @@
  *
  * Buttons: playback, Menu, power lever, and a switch that says that the flash is up: KEY_PROG1 stays pressed as long. The centre button is on an analog input, see the device tree. Sony's tables and a test by hand agree.
  *
- * Two files in sysfs are for the camera program (mainline/initramfs/serve.c):
+ * Three files in sysfs are for the camera program (mainline/initramfs/serve.c):
  *   hold		1: send nothing, because a photo with the mechanical shutter needs the port (shutter.h). 0: go on. It goes on by itself after 40 s.
  *   lens_supply	reads 1, 0, or -1 for not known. 0: no power for the lens, to restart it when it is stuck. 1: power. It comes back by itself after 2 s.
+ *   flash	0: the messages of a camera whose flash is down, whatever it is. This is how it starts. 1: those that Sony sends while the flash is up, but only while it is up. 2: like 1, and the controller may charge it.
+ *		That becomes 1 by itself after 5 s (then not again for 1 s), when the flash is pushed down, when the controller reports an error, and when nobody polls this driver any more.
+ *		Reads which message is sent now, and what the controller says: "sends 2 up 1 charger 1 ready 1 error 0 02 00000000 10 00000000". charger: 0 off, 1 full, 2 charges, 3 not known.
  *
  * Device tree:
  *	front@f2405600 {
@@ -17,6 +20,7 @@
  *	};
  */
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/input.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
@@ -29,6 +33,7 @@
 
 #define POLL_MS		20	/* like Sony's software */
 #define GIVE_UP		50	/* bad cycles in a row */
+#define ALONE_MS	100	/* so long after the last cycle the flash may not charge any more */
 
 static struct {
 	u32 start;
@@ -62,9 +67,27 @@ struct front {
 	unsigned int bad;
 	bool held, lens_off;
 	unsigned long held_until, lens_off_until;
+	struct front_flash flash;
+	unsigned int sends;		/* the message for the flash in the last cycle */
+	bool charges;			/* the controller may still have the permission */
+	struct delayed_work alone;
 	unsigned short count;
 	struct input_dev *wheel;
 };
+
+/* Is the state from a moment ago? Whether the flash is up may change at any time. */
+static bool front_fresh(struct front *f)
+{
+	return f->known && time_before(jiffies, f->when + msecs_to_jiffies(ALONE_MS));
+}
+
+/* After a photo the state from before it counts until the next answer comes. Otherwise the controller would hear for one cycle that the flash is down. */
+static void front_go_on(struct front *f)
+{
+	if (f->held)
+		f->when = jiffies;
+	f->held = false;
+}
 
 /* One cycle. Stops sending for good after many bad replies: then this is not the controller, or not the state, that front.h was written for. */
 static int front_update(struct front *f)
@@ -77,11 +100,19 @@ static int front_update(struct front *f)
 		return -EIO;
 	if (f->held && time_before(jiffies, f->held_until))
 		return 0;	/* the buttons stay as they were */
-	f->held = false;
+	front_go_on(f);
 	if (f->lens_off && time_after(jiffies, f->lens_off_until))
 		f->lens_off = false;
-	ret = front_cycle(&now, !f->lens_off);
+	f->sends = front_flash_next(&f->flash, &f->state, front_fresh(f), jiffies_to_msecs(jiffies));
+	if (f->sends == FLASH_CHARGE) {
+		f->charges = true;
+		mod_delayed_work(system_wq, &f->alone, msecs_to_jiffies(ALONE_MS));
+	}
+	ret = front_cycle(&now, !f->lens_off, f->sends);
+	if (f->sends != FLASH_CHARGE && ret != -1)
+		f->charges = false;	/* the message went out */
 	if (ret) {
+		front_flash_want(&f->flash, min(f->flash.want, FLASH_UP), 0);
 		if (++f->bad == GIVE_UP)
 			dev_err(f->dev, "no usable replies (%d), giving up\n", ret);
 		return -EIO;
@@ -91,6 +122,21 @@ static int front_update(struct front *f)
 	f->when = jiffies;
 	f->known = true;
 	return 0;
+}
+
+/* Whoever wanted the flash charged is gone, and so is everybody else who polls. The controller keeps what the last message said, so it needs one more. */
+static void front_alone(struct work_struct *work)
+{
+	struct front *f = container_of(work, struct front, alone.work);
+
+	scoped_guard(mutex, &f->lock) {
+		if (!f->charges)
+			return;
+		front_flash_want(&f->flash, min(f->flash.want, FLASH_UP), 0);
+	}
+	front_update(f);
+	if (f->charges && f->bad < GIVE_UP)
+		mod_delayed_work(system_wq, &f->alone, msecs_to_jiffies(ALONE_MS));
 }
 
 static void front_poll(struct input_dev *input)
@@ -140,7 +186,13 @@ static ssize_t hold_store(struct device *dev, struct device_attribute *attr, con
 		return ret;
 	guard(mutex)(&f->lock);	/* a cycle that runs comes to its end first */
 	f->held_until = jiffies + 40 * HZ;
+	if (!on)
+		front_go_on(f);
 	f->held = on;
+	if (on && f->flash.want != FLASH_REST) {	/* the messages of a photo with the flash allow it, too */
+		f->charges = true;
+		mod_delayed_work(system_wq, &f->alone, 40 * HZ + msecs_to_jiffies(ALONE_MS));
+	}
 	return count;
 }
 static DEVICE_ATTR_RW(hold);
@@ -170,7 +222,35 @@ static ssize_t lens_supply_store(struct device *dev, struct device_attribute *at
 }
 static DEVICE_ATTR_RW(lens_supply);
 
-static struct attribute *front_attrs[] = { &dev_attr_hold.attr, &dev_attr_lens_supply.attr, NULL };
+static ssize_t flash_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct front *f = dev_get_drvdata(dev);
+
+	/* Nobody may be reading the buttons. */
+	if (!f->known || time_after(jiffies, f->when + msecs_to_jiffies(POLL_MS)))
+		front_update(f);
+	guard(mutex)(&f->lock);
+	return sysfs_emit(buf, "sends %u up %u charger %u ready %u error %u 02 %08x 10 %08x\n", f->sends, f->state.flash, f->state.charger, f->state.ready, f->state.wrong, f->state.blocks, f->state.photo);
+}
+
+static ssize_t flash_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct front *f = dev_get_drvdata(dev);
+	unsigned int want;
+	int ret = kstrtouint(buf, 10, &want);
+
+	if (ret)
+		return ret;
+	if (want > FLASH_CHARGE)
+		return -EINVAL;
+	guard(mutex)(&f->lock);
+	if (want == FLASH_CHARGE && (!front_fresh(f) || !f->state.flash || f->state.wrong))
+		return -ENXIO;
+	return front_flash_want(&f->flash, want, jiffies_to_msecs(jiffies)) ? -EBUSY : count;
+}
+static DEVICE_ATTR_RW(flash);
+
+static struct attribute *front_attrs[] = { &dev_attr_hold.attr, &dev_attr_lens_supply.attr, &dev_attr_flash.attr, NULL };
 ATTRIBUTE_GROUPS(front);
 
 static int battery_get(struct power_supply *psy, enum power_supply_property what, union power_supply_propval *val)
@@ -237,6 +317,9 @@ static int front_probe(struct platform_device *pdev)
 	ret = devm_mutex_init(dev, &f->lock);
 	if (ret)
 		return ret;
+	ret = devm_delayed_work_autocancel(dev, &f->alone, front_alone);
+	if (ret)
+		return ret;
 	/* Pins and clocks belong to other drivers too, so nothing is claimed. Their set and clear registers need no lock. */
 	for (i = 0; i < ARRAY_SIZE(blocks); i++) {
 		res = platform_get_resource(pdev, IORESOURCE_MEM, i);
@@ -281,6 +364,19 @@ static int front_probe(struct platform_device *pdev)
 	return PTR_ERR_OR_ZERO(psy);
 }
 
+/* The controller must not keep the permission to charge. */
+static void front_remove(struct platform_device *pdev)
+{
+	struct front *f = platform_get_drvdata(pdev);
+
+	scoped_guard(mutex, &f->lock) {
+		front_flash_want(&f->flash, FLASH_REST, 0);
+		f->held = false;
+	}
+	if (f->charges)
+		front_update(f);
+}
+
 static const struct of_device_id front_of_match[] = {
 	{ .compatible = "sony,ilce-5100-front" },
 	{ }
@@ -289,6 +385,7 @@ MODULE_DEVICE_TABLE(of, front_of_match);
 
 static struct platform_driver front_driver = {
 	.probe = front_probe,
+	.remove = front_remove,
 	.driver = { .name = "front-cxd90014", .of_match_table = front_of_match, .suppress_bind_attrs = true, .dev_groups = front_groups },
 };
 module_platform_driver(front_driver);
