@@ -690,6 +690,60 @@ def compile_bodies(keys, uses, base, folder):
     return blob, [(symbols[symbol[n]] & ~1, sets[symbol[n]]) for n in range(len(keys))]
 
 
+def kind(code, pc):
+    """What a jump is: "call", "jump", "return", "away" (to an address in a register) or "lost" (nobody knows where)."""
+    thumb, w, _ = code.insns[pc]
+    if thumb and w is None:
+        h = code.half(pc)
+        if h & 0xff80 == 0x4780:
+            return "call"
+        if h & 0xff80 == 0x4700:
+            return "return" if h >> 3 & 15 == 14 else "away"
+        return "return" if h & 0xff00 == 0xbd00 or h == 0x46f7 else "jump" if pc in code.jumps and code.jumps[pc][0] else "jump" if h & 0xff00 in (0xde00, 0xdf00) else "lost"
+    if thumb:
+        if w & 0xf8008000 == 0xf0008000:
+            return "call" if w & 0xc000 == 0xc000 else "jump"
+        if w & 0xfff0ffe0 == 0xe8d0f000:
+            return "lost" if pc in code.lost or not code.jumps[pc][0] else "jump"
+        if w & 0xfe508000 == 0xe8108000 or w & 0xffff0fff == 0xf85d0b04:  # pop
+            return "return"
+        return "away" if w & 0xff70f000 == 0xf850f000 and w >> 16 & 15 != 15 else "lost"
+    if w >> 28 == 15 or w & 0x0f000000 == 0x0b000000 or w & 0x0ffffff0 == 0x012fff30:
+        return "call"
+    if w & 0x0e000000 == 0x0a000000 or w & 0x0ff000f0 == 0x07f000f0:  # the second one is UDF, which ends the program
+        return "jump"
+    if w & 0x0ffffff0 == 0x012fff10:
+        return "return" if w & 15 == 14 else "away"
+    if w & 0x0e108000 == 0x08108000 or w & 0x0fff0fff == 0x049d0004 or w & 0x0fffffff == 0x01a0f00e:
+        return "return"
+    return "lost"
+
+
+def tables(code):
+    """Walks also through what comes behind a tbb or tbh when the code does not say how long its table is. The table ends at the latest where the nearest target begins."""
+    done = set()
+    while True:
+        new = {pc for pc in code.jumps if pc not in done and code.insns[pc][0] and (code.insns[pc][1] or 0) & 0xffffffe0 == 0xe8dff000 and kind(code, pc) == "lost"}
+        if not new:
+            return
+        done |= new
+        for pc in new:
+            size, at, first, found = 2 if code.insns[pc][1] & 16 else 1, pc + 4, pc + 1024, set()
+            while at < first and code.elf.offset(at) is not None:
+                o = code.elf.offset(at)
+                entry = int.from_bytes(code.d[o:o + size], "little")
+                if not entry and at + size == first:
+                    at += size  # fills up to an even address
+                    break
+                found.add(pc + 4 + 2 * entry)
+                first, at = min(first, *found), at + size
+            if all(code.elf.in_text(t) and t >= at for t in found):
+                code.literal(pc + 4, at - pc - 4)
+                code.follow({(t, 1) for t in found})
+                code.jumps[pc] = sorted(found), True
+                code.lost.discard(pc)
+
+
 def sealed(elf, code):
     """BoringSSL stops the program at its start if the checksum of its own code is wrong. Google's build writes the checksum into the finished library, so a changed library needs a new one.
     Returns the limits of the code and of the constants that it covers, and the place of the checksum. They are among the addresses that the check uses: the right ones give the checksum in the file."""
@@ -800,12 +854,15 @@ def translate(data, extra=(), report=print):
     seeds = elf.seeds()
     code.follow([(elf.address(off), t) for off, t in extra if elf.address(off) is not None], jumps=False)
     code.follow(seeds)
+    # What is only found behind a table of unknown length stays as it is. But it says which addresses hold data, and who jumps where: the walk above goes on behind a function that never returns.
+    seen = set(code.insns)
+    tables(code)
     wrong = code.overlaps()
     doubtful = code.around(wrong + [pc for off, t in extra if t and (pc := elf.address(off)) is not None and pc not in code.conditions and code.behind_it(pc)])
     words = {}  # the missing instructions
     for pc, (thumb, w, _) in code.insns.items():
         i = 0 if w is None else from_thumb(w) if thumb else w
-        if i and wants(i):
+        if i and wants(i) and pc in seen:
             words[pc] = i
     if not words:
         return None

@@ -196,57 +196,7 @@ def compiled(code, starts):
     return answer
 
 
-def kind(code, pc):
-    """What a jump is: "call", "jump", "return", "away" (to an address in a register) or "lost" (nobody knows where)."""
-    thumb, w, _ = code.insns[pc]
-    if thumb and w is None:
-        h = code.half(pc)
-        if h & 0xff80 == 0x4780:
-            return "call"
-        if h & 0xff80 == 0x4700:
-            return "return" if h >> 3 & 15 == 14 else "away"
-        return "return" if h & 0xff00 == 0xbd00 or h == 0x46f7 else "jump" if pc in code.jumps and code.jumps[pc][0] else "jump" if h & 0xff00 in (0xde00, 0xdf00) else "lost"
-    if thumb:
-        if w & 0xf8008000 == 0xf0008000:
-            return "call" if w & 0xc000 == 0xc000 else "jump"
-        if w & 0xfff0ffe0 == 0xe8d0f000:
-            return "lost" if pc in code.lost or not code.jumps[pc][0] else "jump"
-        if w & 0xfe508000 == 0xe8108000 or w & 0xffff0fff == 0xf85d0b04:  # pop
-            return "return"
-        return "away" if w & 0xff70f000 == 0xf850f000 and w >> 16 & 15 != 15 else "lost"
-    if w >> 28 == 15 or w & 0x0f000000 == 0x0b000000 or w & 0x0ffffff0 == 0x012fff30:
-        return "call"
-    if w & 0x0e000000 == 0x0a000000 or w & 0x0ff000f0 == 0x07f000f0:  # the second one is UDF, which ends the program
-        return "jump"
-    if w & 0x0ffffff0 == 0x012fff10:
-        return "return" if w & 15 == 14 else "away"
-    if w & 0x0e108000 == 0x08108000 or w & 0x0fff0fff == 0x049d0004 or w & 0x0fffffff == 0x01a0f00e:
-        return "return"
-    return "lost"
-
-
-def tables(code):
-    """Walks also through what comes behind a tbb or tbh when the code does not say how long its table is. The table ends at the latest where the nearest target begins."""
-    done = set()
-    while True:
-        new = {pc for pc in code.jumps if pc not in done and code.insns[pc][0] and (code.insns[pc][1] or 0) & 0xffffffe0 == 0xe8dff000 and kind(code, pc) == "lost"}
-        if not new:
-            return
-        done |= new
-        for pc in new:
-            size, at, first, found = 2 if code.insns[pc][1] & 16 else 1, pc + 4, pc + 1024, set()
-            while at < first and code.elf.offset(at) is not None:
-                o = code.elf.offset(at)
-                entry = int.from_bytes(code.d[o:o + size], "little")
-                if not entry and at + size == first:
-                    at += size  # fills up to an even address
-                    break
-                found.add(pc + 4 + 2 * entry)
-                first, at = min(first, *found), at + size
-            if all(code.elf.in_text(t) and t >= at for t in found):
-                code.follow({(t, 1) for t in found})
-                code.jumps[pc] = sorted(found), True
-                code.lost.discard(pc)
+kind, tables = nt.kind, nt.tables
 
 
 class Needed:
@@ -701,6 +651,10 @@ def check(first, original, translated, seeds=(), report=print, name=""):
     needed = Needed(code, starts)
     errors = calls(first, needed, starts, walk, report, name) if first != original else []
     text = min(a for a, _ in elf.text), max(b for _, b in elf.text)
+    data = sorted(x for x in code.literals if (o := elf.offset(x)) is not None and original[o:o + 2] != translated[o:o + 2])
+    errors += [(x, x, "data") for x in data]
+    if data:
+        report(f"{name}: {2 * len(data)} bytes of data are changed, at 0x{data[0]:x} first")
     changed = set()
     for pc, (thumb, w, _) in code.insns.items():
         size, o = 2 if thumb and w is None else 4, elf.offset(pc)
