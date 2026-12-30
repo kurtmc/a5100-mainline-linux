@@ -168,7 +168,8 @@ def jobs():
         for n in sorted(files):
             place = "/apex" + top[len(TREE + "/system/apex"):] + "/" + n
             if n.endswith(".apk") and "classes.dex" in zipfile.ZipFile(f"{top}/{n}").namelist():
-                yield place, "/system/framework/oat/arm/" + place[1:].replace("/", "@") + "@classes", "PCL[]"
+                window = "#".join(f"PCL[/system/system_ext/framework/androidx.window.{x}.jar]" for x in ("extensions", "sidecar"))  # its manifest asks for them, and Android rejects the code if they are not named
+                yield place, "/system/framework/oat/arm/" + place[1:].replace("/", "@") + "@classes", "PCL[]" + "{%s}" % window * (n == "PermissionController.apk")
     yield "/system/app/A5100Camera/A5100Camera.apk", "/system/app/A5100Camera/oat/arm/A5100Camera", "PCL[]"
 
 
