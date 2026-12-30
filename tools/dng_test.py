@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Checks the DNG files of mainline/initramfs/dng.h on a PC: tools/dng_test.c packs raw pictures as the camera's hardware does and gets them back, then every raw reader that is installed opens a colour chart with known colours.
-LibRaw (dcraw_emu) develops it with the file's own white balance, matrix, black and curve. exiv2 reads the details. ImageMagick, if it can read DNG, and this program's own look at the two JPEG pictures in the file."""
+LibRaw (dcraw_emu) develops it with the file's own white balance, matrix, black and curve. exiv2 reads the details. ImageMagick, if it can read DNG, and this program's own look at the two JPEG pictures in the file.
+At the end the camera program itself (deliver in serve.c) makes the files of a photo out of a file that takes the place of the camera's memory."""
 import io, os, shutil, subprocess, sys, tempfile
 import numpy as np
 from PIL import Image
@@ -20,6 +21,59 @@ def fields(picture):
     """The middle of each of the 8 x 6 fields."""
     h, w = picture.shape[0] / 6, picture.shape[1] / 8
     return np.array([[np.median(picture[int((y + .3) * h):int((y + .7) * h), int((x + .3) * w):int((x + .7) * w)], (0, 1)) for x in range(8)] for y in range(6)]).reshape(48, 3)
+
+
+RAW_AT, PICTURE, WIDTH, HEIGHT = 0x97800000, 0xa9800000, 6000, 4000
+SERVE = '''
+#include "registers.h"
+#undef MEM
+#define MEM "%s/memory"
+#define main serve_main
+#include "serve.c"
+#undef main
+int main(int argc, char **argv)
+{
+	struct exif e;
+	struct live_wish w = { .raw = atoi(argv[1]), .lines = atoi(argv[2]), .quality = 85 };
+
+	exif_make(&e, 1798500000, &(struct facts){ .us = 20000, .iso = 400 });
+	return deliver(&e, &w, white_kelvin(6500));
+}
+'''
+
+
+def deliver(t, say, want):
+    """The three kinds of a photo."""
+    big = {"ACROSS": 8, "LINES": 4024, "WIDE": 6000, "HIGH": 4000, "STRIDE": 3024}
+    subprocess.run(["gcc", "-O2", "-w", *(f"-DRAW_{k}={v}" for k, v in big.items()), "-o", f"{t}/big", f"{PROJECT}/tools/dng_test.c"], check=True)
+    subprocess.run([f"{t}/big", f"{t}/big.dng", f"{t}/big.raw"], check=True, stdout=subprocess.DEVNULL)
+    with open(f"{t}/memory", "wb") as f:  # empty except for these two pictures
+        f.seek(RAW_AT)
+        f.write(open(f"{t}/big.raw", "rb").read())
+        f.seek(PICTURE)
+        f.write(np.tile(np.array([128, 90, 128, 200], np.uint8), WIDTH * HEIGHT // 2).tobytes())
+    os.mkdir(f"{t}/folder")
+    source = open(f"{PROJECT}/mainline/initramfs/serve.c").read()
+    open(f"{t}/serve.c", "w").write(source.replace('"/dev/a5100"', f'"{t}/folder"'))
+    open(f"{t}/deliver.c", "w").write(SERVE % t)
+    command = next(line for line in open(f"{PROJECT}/tools/build_helpers.sh") if "clang --target" in line).replace('"$p/mainline/initramfs/$n.c" -o "$p/build/$n"', f'-iquote {t} -iquote "$p/mainline/initramfs" -I "$p/mainline/initramfs" {t}/deliver.c -o {t}/deliver')
+    subprocess.run(["bash", "-c", f"p={PROJECT}; k=$p/vendor/mainline/linux-7.4; o=-O2; {command}"], check=True)
+    for raw, lines, jpeg, preview in ((0, 0, (6000, 4000), None), (1, 0, (3000, 2000), (3000, 2000)), (2, 3376, (6000, 3376), (3000, 1688))):
+        open(f"{t}/folder/photo.dng", "w").write("of the photo before")
+        r = subprocess.run(["qemu-arm-static", f"{t}/deliver", str(raw), str(lines)], capture_output=True, text=True)
+        got, found = Image.open(f"{t}/folder/photo.jpg").size, sorted(os.listdir(f"{t}/folder"))
+        good = r.returncode == 0 and got == jpeg and found == (["photo.dng", "photo.jpg"] if raw else ["photo.jpg"])
+        if good and raw:
+            text = subprocess.run(["exiv2", "-q", "-PEkv", f"{t}/folder/photo.dng"], capture_output=True, text=True).stdout
+            has = dict(line.split(None, 1) for line in text.splitlines() if " " in line)
+            found.append((int(has["Exif.SubImage2.ImageWidth"]), int(has["Exif.SubImage2.ImageLength"])))
+            subprocess.run(["dcraw_emu", "-w", "-o", "1", "-4", "-q", "0", "-c", "0", f"{t}/folder/photo.dng"], check=True, stdout=subprocess.DEVNULL)
+            off = np.abs(fields(ppm(f"{t}/folder/photo.dng.ppm")) / 65535 / .9 - want).max()
+            os.remove(f"{t}/folder/photo.dng.ppm")
+            found.append(f"largest error {off:.4f}")
+            good = found[2] == preview and off < .02
+        say(good, f"serve.c with raw {raw}, lines {lines}: photo.jpg {got}, {found}" + ("" if good else f"\n{r.stdout}{r.stderr}"))
+        os.remove(f"{t}/folder/photo.jpg")
 
 
 def main():
@@ -70,6 +124,8 @@ def main():
             except OSError as e:
                 sizes.append(str(e)[:60])
         say(sizes == [(240, 160), (960, 640)], f"JPEG pictures in the file: {sizes}")
+        if all(map(shutil.which, ("qemu-arm-static", "dcraw_emu", "exiv2"))):
+            deliver(t, say, want)
     return not good
 
 

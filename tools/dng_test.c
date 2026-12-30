@@ -1,7 +1,7 @@
 /*
  * Tests mainline/initramfs/dng.h on a PC, with raw pictures that it packs itself, as the camera's hardware does it. Written from the description at the top of dng.h, not from its code.
  * dng_test             random pictures: every pixel has to come back as it was packed. Prints how often each mode and size was used.
- * dng_test OUT.dng     a colour chart: 6 rows of 8 fields, the first row grey. Also the photo for the emulated machine. Prints the linear sRGB values of the fields.
+ * dng_test OUT.dng [RAW]   a colour chart: 6 rows of 8 fields, the first row grey. Also the photo for the emulated machine. Prints the linear sRGB values of the fields. RAW: the same as it is in the camera's memory.
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -12,11 +12,13 @@
 #include <unistd.h>
 
 #define CORES		4
+#ifndef RAW_ACROSS
 #define RAW_ACROSS	3	/* LibRaw 0.22 reads pictures of exactly two tiles in another way */
 #define RAW_LINES	1024
 #define RAW_WIDE	2232
 #define RAW_HIGH	1000
 #define RAW_STRIDE	(3 * 376 + 16)
+#endif
 static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsigned int bytes) { memcpy(to, (const void *)from, bytes); }
 #include "../mainline/initramfs/dng.h"
 
@@ -204,7 +206,7 @@ static unsigned int chart_jpeg(unsigned char *out, unsigned int room, int width,
 	return room;
 }
 
-static int chart(const char *path)
+static int chart(const char *path, const char *as_packed)
 {
 	static const double xyz[3][3] = { { .4124564, .3575761, .1804375 }, { .2126729, .7151522, .0721750 }, { .0193339, .1191920, .9503041 } }, camera[3][3] = { { .5991, -.1456, -.0455 }, { -.4764, 1.2135, .2980 }, { -.0707, .1425, .6701 } };
 	static unsigned char small[60000], preview[1 << 20];
@@ -230,6 +232,12 @@ static int chart(const char *path)
 		printf("%d %d %d\n", rgb[0], rgb[1], rgb[2]);
 	}
 	pack(0);
+	if (as_packed) {
+		int fd = open(as_packed, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+		if (write(fd, raw, H * RAW_STRIDE) != H * RAW_STRIDE || close(fd))
+			return 1;
+	}
 	exif_make(&e, 1798500000, &(struct facts){ .us = 20000, .iso = 400, .aperture = 560, .focal = 350, .program = 3, .brighter = -2, .metering = 5, .flash = 16, .lens = "test lens" });
 	pictures[0].size = chart_jpeg(small, sizeof(small), 240, 160, 0);
 	pictures[1].size = chart_jpeg(preview, sizeof(preview), 960, 640, &e);
@@ -241,7 +249,7 @@ int main(int argc, char **argv)
 	int bad = 0;
 
 	if (argc > 1)
-		return chart(argv[1]);
+		return chart(argv[1], argc > 2 ? argv[2] : 0);
 	srand(1);
 	for (int kind = 0; kind < 4; kind++) {	/* noise of all strengths on ramps and edges, then with many units that are not guessed */
 		for (int y = 0; y < H; y++)
