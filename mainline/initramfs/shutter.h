@@ -5,7 +5,7 @@
  * lets the second curtain run and says when it is dark. The first curtain is electronic, it belongs to the list of the picture units and not to this file.
  * All writes and their order are from the two photos of a recording, tools/shutter_check.py compares them.
  * Measured on a camera, against photos of equal light with the electronic curtains: within 5% from 1/160 to 1/2000 s, 1/4000 s is 10% too bright at the top and 26% at the bottom.
- * If a talk breaks off, the CA resets this chip after 29 s, and the camera starts Sony's software.
+ * If a talk breaks off, the CA resets this chip after 29 s, and the camera starts Sony's software. It took a minute when the CA waited for CA_STATE during the light.
  *
  *	shutter_begin(&s)	the talk before the light, 9 ms
  *	  then the front curtain's table and "wait for the outside signal" (0xf3120208 = 0, 0xf3120258 = 1), as recorded
@@ -45,8 +45,9 @@
 
 #define SHUTTER_LEAST	244		/* us, 1/4000 s as photographers count it */
 #define SHUTTER_MOST	30000000
-#define SHUTTER_PROVED	62500		/* us, 1/16 s. At 1/2 s the CA asked for CA_STATE before CA_LIGHT_END, which shutter_light does not know: the talk broke off, and a minute later the CA reset this chip */
+#define SHUTTER_PROVED	62500		/* us, 1/16 s. Longer ones are tried on a PC only */
 #define SHUTTER_TV(tv)	(4096 + 256 * (tv))	/* 1/2^tv s */
+#define CA_PERIOD	50000		/* us from one CA_STATE to the next while the light falls in */
 
 /* How long a pin may stay high, in us and without the time of the light. The CA gives up after 29 s by itself. */
 enum { S2REQ, READY, READS, PINS };
@@ -81,6 +82,7 @@ struct shutter {
 	int flash;			/* 0: none, 1: with the flash, 2: and the CA has its first messages */
 	unsigned int asked;		/* how many of flash_order are done */
 	unsigned char pre, level;
+	unsigned int states;		/* how often the CA has asked for the state during the light */
 };
 
 /* time in us. aperture as in light.h, it has to be one that the lens has. */
@@ -286,16 +288,31 @@ static void ca_state(unsigned char *out, int flash)
 	}
 }
 
-/* The CA leads: it names a message in 8 bytes, then the message goes one way or the other. Only the one that has to come now is answered. */
-static int ca_step(struct shutter *s, int n)
+static int ca_is(const unsigned char *head, int n)
 {
-	unsigned char out[336] = { 0 }, head[8] = { 0 };
-	int way = ca_steps[n].way, size = ca_steps[n].size;
+	return head[0] == 0xf0 && head[1] == ca_steps[n].kind && head[2] == ca_steps[n].number && head[3] == ca_steps[n].way && (head[4] | head[5] << 8) == ca_steps[n].size;
+}
+
+/* The CA leads: it names a message in 8 bytes, then the message goes one way or the other. Only the one that has to come now is answered, or another one that may come first. Returns which it was. */
+static int ca_named(struct shutter *s, int n, int other)
+{
+	static const unsigned char out[8];
+	unsigned char head[8] = { 0 };
 
 	if (ca_message(s, BOTH, out, head, 8))
 		return -1;
-	if (head[0] != 0xf0 || head[1] != ca_steps[n].kind || head[2] != ca_steps[n].number || head[3] != way || (head[4] | head[5] << 8) != size)
-		return shutter_failed(s, "the CA wants something else", n, (unsigned int)head[0] << 24 | head[1] << 16 | head[2] << 8 | head[3]);
+	if (ca_is(head, n))
+		return n;
+	if (ca_is(head, other))
+		return other;
+	return shutter_failed(s, "the CA wants something else", n, (unsigned int)head[0] << 24 | head[1] << 16 | head[2] << 8 | head[3]);
+}
+
+static int ca_answer(struct shutter *s, int n)
+{
+	unsigned char out[336] = { 0 };
+	int way = ca_steps[n].way;
+
 	if (n == CA_SETTING) {
 		static const unsigned char setting[22] = { [1] = 2 /* the first curtain is electronic */, [7] = 26, [10] = 0xc5, 0x0e, [13] = 0x40, [19] = 0x90 };
 
@@ -320,7 +337,12 @@ static int ca_step(struct shutter *s, int n)
 	} else if (way == BOTH) {
 		ca_state(out, s->flash);
 	}
-	return ca_message(s, way, out, s->got[n], size);
+	return ca_message(s, way, out, s->got[n], ca_steps[n].size);
+}
+
+static int ca_step(struct shutter *s, int n)
+{
+	return ca_named(s, n, n) < 0 ? -1 : ca_answer(s, n);
 }
 
 /* 1 if the CA is at rest: then the idle messages may run, or a photo may begin. Sony waits for the same after a photo, it took 160 ms from the last message. */
@@ -367,13 +389,36 @@ static int shutter_begin(struct shutter *s)
 	return s->got[CA_START][0] ? shutter_failed(s, "the CA refuses", s->got[CA_START][0], 0) : 0;
 }
 
+/*
+ * In a time over 1/16 s the CA asks for the state while the light falls in, and waits for the answer without a limit (its program at 0x191c6). Sony's software answers with the frames that it sends after the photo, too.
+ * It asks time / CA_PERIOD - 1 times at most, and not at all below 150 ms. The limit here is a bit higher, because its time is not exactly ours. The limits of the pins end a talk that takes too long.
+ */
+static int ca_light_end(struct shutter *s, unsigned int most)
+{
+	int n;
+
+	while ((n = ca_named(s, CA_LIGHT_END, s->states < most ? CA_STATE : CA_LIGHT_END)) == CA_STATE) {
+		if (ca_answer(s, n))
+			return -1;
+		s->states++;
+	}
+	return n < 0 ? -1 : ca_answer(s, n);
+}
+
 static int shutter_light(struct shutter *s)
 {
+	unsigned int most = s->tv < SHUTTER_TV(4) ? s->time / CA_PERIOD + 2 : 0;
+	int failed;
+
 	shutter_pin_set(s, READY, 1);
-	if (shutter_wait(s, "the CA does not begin", PIN_BANK(0) + PIN_IN, CA_LIGHT, 1, 500000) || ca_step(s, CA_LIGHT_END))
-		return -1;
-	shutter_pin_set(s, S2REQ, 0);
-	return shutter_wait(s, "the CA does not end", PIN_BANK(0) + PIN_IN, CA_LIGHT, 0, 200000);
+	failed = shutter_wait(s, "the CA does not begin", PIN_BANK(0) + PIN_IN, CA_LIGHT, 1, 500000) || ca_light_end(s, most);
+	if (!failed) {
+		shutter_pin_set(s, S2REQ, 0);
+		failed = shutter_wait(s, "the CA does not end", PIN_BANK(0) + PIN_IN, CA_LIGHT, 0, 200000);
+	}
+	if (most)
+		printf("shutter: the CA asked for the state %u times in %u us of light\n", s->states, s->time);
+	return failed ? -1 : 0;
 }
 
 static int shutter_read(struct shutter *s)

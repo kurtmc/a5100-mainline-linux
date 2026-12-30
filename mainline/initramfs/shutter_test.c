@@ -28,6 +28,11 @@ enum { SILENT, OTHER = 20, NEVER_BEGINS = 40, NEVER_ENDS, PORT_STAYS, PORT_ERROR
 	/* These are for the flash only. The CA has asked for the flash too often lately, or it is down: it says nothing and does not fire. It does not get the signal: it goes on after 300 ms. */
 	NO_FIRE, NO_SIGNAL };
 static int fault = -1;
+/* The questions for the state while the light falls in. asks: how many, or -1: as many as the real CA has. ask_pause: us between two of them. ask_late: the last one comes so long after the light's time. ask_lie: what is wrong in the header of the last one. */
+enum { LIE_NUMBER = 1, LIE_WAY, LIE_SIZE, LIE_SILENT /* a good header, and then nothing */ };
+static int asks = -1, ask_lie;
+static unsigned int ask_pause = CA_PERIOD, ask_late, ask_at, asks_now, asked, states;
+static unsigned char state_first[2 * CA_PIECE];
 static unsigned int unit[4], levels[2], signals, last_half, light_at, flash_pre = 26, flash_main = 22, stall, stall_after, frame;
 /* How long the CA needs after a transfer: until its pin goes low, and until it is ready and the pin is high again. A CA that looks ready but is not counts as wrong. */
 static unsigned int turn_low, turn_ready;
@@ -39,10 +44,26 @@ static int light(void)
 	return light_from && clock_us >= light_from && fault != NEVER_BEGINS && !(light_to && clock_us >= light_to && fault != NEVER_ENDS);
 }
 
+/* As the program of the real CA counts them (0x1936c), for a time in us */
+static unsigned int asks_of(unsigned int time)
+{
+	unsigned int n = time / CA_PERIOD;
+
+	return time <= 62500 || n <= 2 ? 0 : n - 2 + (time % CA_PERIOD >= 10000);
+}
+
+/* Which message is the CA's next one? */
+static int ca_next(void)
+{
+	int n = orders[flash][step < LAST ? step : 0];
+
+	return n == CA_LIGHT_END && asked < asks_now ? CA_STATE : n;
+}
+
 /* Does the CA have a message now, and is it ready for it? */
 static int ca_wants(void)
 {
-	int n = orders[flash][step < LAST ? step : 0];
+	int n = ca_next();
 
 	if (step >= LAST || step == fault || (busy_until && clock_us - busy_until < turn_ready))
 		return 0;
@@ -50,6 +71,8 @@ static int ca_wants(void)
 		return clock_us - pre_on > 300000 && (missed = 1);
 	if (n <= CA_DEFOCUS || n >= CA_PLAIN)
 		return is_high(S2REQ);
+	if (n == CA_STATE && asked < asks_now)
+		return dark_said && clock_us >= ask_at && !(header && ask_lie == LIE_SILENT);
 	if (n == CA_LIGHT_END)
 		return dark_said && clock_us >= dark_said && fault != NEVER_BEGINS;
 	return is_high(READS) && !light();
@@ -82,7 +105,7 @@ static void ca_talks(void)
 {
 	unsigned char b[CA_PIECE] = { 0 };
 	unsigned int size = (port[3] >> 24) + 1;
-	int n = orders[flash][step < LAST ? step : 0];
+	int n = ca_next(), asking = n == CA_STATE && asked < asks_now, state = n == CA_STATE || n == CA_STATE_2, lie = asking && asked + 1 == asks_now ? ask_lie : 0;
 
 	if (!selected || (!done && !ca_wants()))	/* it asks for a message, not for each piece */
 		wrong++;
@@ -90,6 +113,9 @@ static void ca_talks(void)
 		b[0] = 0xf0, b[1] = ca_steps[n].kind, b[2] = ca_steps[n].number, b[3] = ca_steps[n].way, b[4] = ca_steps[n].size, b[5] = ca_steps[n].size >> 8;
 		if (fault == OTHER + step)
 			b[2] ^= 1;
+		b[2] ^= lie == LIE_NUMBER;
+		b[3] ^= lie == LIE_WAY;
+		b[4] ^= lie == LIE_SIZE;
 		wrong += size != 8 || port[1] >> 28 != BOTH;
 		header = 1;
 		done = 0;
@@ -111,10 +137,23 @@ static void ca_talks(void)
 			wrong += in[0] || in[2] || in[3] || in[8] || in[9] != 11 || in[1] > 128 || memcmp(in + 4, (const unsigned char *)sent + 2, 4);
 			levels[1] = in[1];
 		}
-		if (n == CA_STATE && done)
+		if (state && done)
 			wrong += !(buffer[12] & FLASH_MAY_CHARGE) == !!flash;
+		if (state && !states)
+			memcpy(state_first + done, buffer, CA_PIECE);
+		else if (state)		/* the last ones are compared with the recording */
+			wrong += !!memcmp(state_first + done, buffer, CA_PIECE);
 		done += size;
-		if (done >= ca_steps[n].size) {
+		states += state && done >= ca_steps[n].size;
+		if (done >= ca_steps[n].size && asking) {
+			header = done = 0;
+			if (++asked < asks_now)
+				ask_at += ask_pause;
+			if (asked + 1 == asks_now && ask_late)
+				ask_at = light_from + 7130 + talk + ask_late;
+			if (dark_said < clock_us + 700)
+				dark_said = clock_us + 700;
+		} else if (done >= ca_steps[n].size) {
 			header = done = 0, step++;
 			if (n == CA_PRE_ON)
 				pre_on = clock_us;
@@ -171,6 +210,7 @@ static void wr(unsigned int addr, unsigned int v)
 	if (is_high(READY) && !light_from) {	/* the times of the recording */
 		light_from = clock_us + 350;
 		dark_said = light_from + 7130 + talk + 700;
+		ask_at = light_from + 7130 + (asks_now == 1 && ask_late ? talk + ask_late : ask_pause + 9000);
 	}
 	if (light_from && n > CA_LIGHT_END && n < CA_PLAIN && !is_high(S2REQ) && !light_to)
 		light_to = clock_us + 3900;
@@ -231,6 +271,8 @@ static int run(struct shutter *s, unsigned int time, int aperture)
 	clock_us = 1000;
 	busy_until = light_from = light_to = dark_said = 0;
 	step = header = done = wrong = pre_on = signalled = fired = latched = missed = signals = light_at = 0;
+	asked = states = 0;
+	asks_now = asks < 0 ? asks_of(time) : (unsigned int)asks;
 	levels[0] = levels[1] = ~0u;
 	frame = 0;
 	memset(unit, 0, sizeof(unit));
@@ -355,6 +397,37 @@ static int flash_bad(struct shutter *s)
 	return bad;
 }
 
+/* The CA asks for the state during the light: as often as it should, too often, late, or for something else. A photo is good or all pins are low again soon. */
+static int asks_bad(struct shutter *s)
+{
+	static const struct { unsigned int time; int asks; unsigned int pause, late; int lie, good; } cases[] = {
+		{ 500000, 0, CA_PERIOD, 0, 0, 1 }, { 500000, 1, CA_PERIOD, 0, 0, 1 }, { 500000, 8, CA_PERIOD, 0, 0, 1 }, { 30000000, 598, CA_PERIOD, 0, 0, 1 },
+		{ 500000, 12, 35000, 0, 0, 1 }, { 500000, 13, 35000, 0, 0, 0 }, { 500000, 1000000, 6000, 0, 0, 0 }, { 30000000, 1000000, CA_PERIOD, 0, 0, 0 },	/* as often as the limit, once more, and without an end */
+		{ 62500, 1, 20000, 0, 0, 0 },		/* in a time without questions */
+		{ 500000, 1, CA_PERIOD, 300000, 0, 1 }, { 500000, 8, CA_PERIOD, 300000, 0, 1 }, { 500000, 1, CA_PERIOD, 1100000, 0, 0 }, { 500000, 8, CA_PERIOD, 1100000, 0, 0 },
+		{ 500000, 1, CA_PERIOD, 0, LIE_NUMBER, 0 }, { 500000, 8, CA_PERIOD, 0, LIE_NUMBER, 0 }, { 500000, 8, CA_PERIOD, 0, LIE_WAY, 0 }, { 500000, 8, CA_PERIOD, 0, LIE_SIZE, 0 }, { 500000, 8, CA_PERIOD, 0, LIE_SILENT, 0 },
+	};
+	int bad = 0;
+
+	for (unsigned int i = 0; i < 2 * sizeof(cases) / sizeof(*cases); i++) {
+		unsigned int c = i / 2, time = cases[c].time;
+
+		flash = i & 1;
+		asks = cases[c].asks, ask_pause = cases[c].pause, ask_late = cases[c].late, ask_lie = cases[c].lie;
+		int r = run(s, time, 1536), high = is_high(S2REQ) | is_high(READY) << 1 | is_high(READS) << 2;
+
+		if (cases[c].good ? r || wrong || step != LAST || asked != asks_now || s->states != asks_now || states != asks_now + 2 : r != 1 || step >= LAST)
+			printf("%u us, case %u, flash %d: result %d, wrong %d, step %d, %u of %u questions answered\n", time, c, flash, r, wrong, step, asked, asks_now), bad++;
+		if (high || s->high || !(pin_out[5] & CA_SELECT) || port[0] != 0x18000000 || port[4])
+			printf("%u us, case %u, flash %d: pins %x, port %x %x\n", time, c, flash, high, port[0], port[4]), bad++;
+		for (int pin = 0; pin < PINS; pin++)
+			if (longest[pin] > shutter_pin[pin].most + time + 100)
+				printf("%u us, case %u: pin %d was high for %u us\n", time, c, pin, longest[pin]), bad++;
+	}
+	flash = 0, asks = -1, ask_pause = CA_PERIOD, ask_late = ask_lie = 0;
+	return bad;
+}
+
 int main(int n, char **arg)
 {
 	static struct shutter s;
@@ -376,7 +449,7 @@ int main(int n, char **arg)
 		int r = run(&s, t, 4 * STOP), code = sent[0] >> 16;
 		double want = 4096 + 256 * (__builtin_log2(1e6 / t)), off = code - want;
 
-		if (r || wrong || s.high || step != LAST || off > 2 || off < -2 || sent[1] % 65536 != 0x1400) {
+		if (r || wrong || s.high || step != LAST || asked != asks_of(t) || off > 2 || off < -2 || sent[1] % 65536 != 0x1400) {
 			printf("time %u: result %d, wrong %d, pins %x, step %d, code %x for %.1f\n", t, r, wrong, s.high, step, code, want);
 			bad++;
 		}
@@ -392,6 +465,7 @@ int main(int n, char **arg)
 	if (state_bad())
 		printf("the state frames are read wrong\n"), bad++;
 	bad += flash_bad(&s);
+	bad += asks_bad(&s);
 	for (int k = 0; k < 2 * FAULTS; k++) {
 		fault = k % FAULTS;
 		flash = k / FAULTS;
