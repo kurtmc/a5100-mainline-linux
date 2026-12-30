@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Change settings of Android that are fixed at build time: android_framework.py framework-res.apk OUT.apk LIST
+"""Change settings of Android that are fixed at build time: android_framework.py framework-res.apk OUT.apk LIST...
 
 LIST has lines like "bool/config_name true", "integer/config_name 12" and "string/config_name string/config_other", which gives the first one the value of the second. They are written over the old values in resources.arsc. An overlay, Android's own way, would be
 one more file that every app opens. Android does not compare the contents of apps on the system image with their signature, it only reads who signed them, and that stays."""
@@ -60,8 +60,8 @@ def values(d):
 
 
 def main():
-    source, out, wanted = sys.argv[1:4]
-    wanted = dict(l.split(None, 1) for l in open(wanted) if l.strip() and not l.startswith("#"))
+    source, out, *lists = sys.argv[1:]
+    wanted = dict(l.split(None, 1) for name in lists for l in open(name) if l.strip() and not l.startswith("#"))
     apk = bytearray(open(source, "rb").read())
     entry = zipfile.ZipFile(source).getinfo("resources.arsc")
     if entry.compress_type:
