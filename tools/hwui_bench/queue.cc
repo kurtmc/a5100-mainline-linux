@@ -14,6 +14,10 @@ struct Pretended : ANativeWindow {
     pthread_t painter = pthread_self();
     ANativeWindowBuffer buffers[3];
     int left[3] = {};  // references to the pictures
+    int first = 0, surface = 0, asked = 0;  // the first picture of this surface; which surface it is; how often somebody asked when a picture was on the screen
+
+    // Each surface counts its pictures from 1. A picture is on the screen when three more are there, some only with the fourth
+    int64_t shown(uint64_t picture) { return taken - first < (int)picture + 3 + (picture % 7 == 3) ? NATIVE_WINDOW_TIMESTAMP_PENDING : surface * 1000 + picture; }
 
     struct Call {
         Pretended* w;
@@ -30,7 +34,15 @@ struct Pretended : ANativeWindow {
         return 0;
     }
     static int tell(const ANativeWindow* a, int what, int* v) { Call c(a); *v = what == NATIVE_WINDOW_QUEUES_TO_WINDOW_COMPOSER ? 1 : c.w->taken; return 0; }
-    static int act(ANativeWindow* a, int what, va_list more) { Call c(a); if (what == NATIVE_WINDOW_GET_NEXT_FRAME_ID) *va_arg(more, uint64_t*) = c.w->taken; return 0; }
+    static int act(ANativeWindow* a, int what, va_list more) { Call c(a); 
+        if (what == NATIVE_WINDOW_GET_NEXT_FRAME_ID) *va_arg(more, uint64_t*) = c.w->taken;
+        if (what == NATIVE_WINDOW_GET_FRAME_TIMESTAMPS) {
+            uint64_t picture = va_arg(more, uint64_t);
+            for (int i = 0; i < 9; i++) if (auto to = va_arg(more, int64_t*)) *to = i == 6 ? c.w->shown(picture) : 7;
+            c.w->asked++;
+        }
+        return 0;
+    }
 
     // As Surface does it: the one who listens gets the function that does it
     static int dequeue(ANativeWindow* a, ANativeWindowBuffer** b, int* fence) { auto w = (Pretended*)a; return w->f[1] ? ((ANativeWindow_dequeueBufferInterceptor)w->f[1])(a, take, w->data[1], b, fence) : take(a, b, fence); }
@@ -61,27 +73,43 @@ struct Pretended : ANativeWindow {
 }
 
 int queue_test(int count) {
-    static Pretended w;
-    ReliableSurface* s = nullptr;
-    int early = 0;
+    static Pretended windows[2];
+    ReliableSurface* surfaces[2] = {};
+    int drawn[2] = {}, until[2] = {}, early = 0, times = 0, waited = 0, other = 0, sum[6] = {};
     for (int k = 0; k < count; k++) {
-        if (k % 97 == 0) {  // the window gets a new surface
-            if (s) calls___ZN7android10uirenderer12renderthread15ReliableSurfaceD1Ev(s), operator delete(s);
+        if (Pretended::Call::rnd(20) == 0) other = !other;
+        Pretended& w = windows[other];
+        ReliableSurface*& s = surfaces[other];
+        if (drawn[other] == until[other]) {  // the window gets a new surface, often after a few pictures: then the numbers of the pictures come again soon
+            if (s) calls___ZN7android10uirenderer12renderthread15ReliableSurfaceD1Ev(s), operator delete(s);  // waits for the last picture
+            w.first = drawn[other], w.surface++, until[other] = drawn[other] + 5 + Pretended::Call::rnd(Pretended::Call::rnd(2) ? 5 : 90);
             calls___ZN7android10uirenderer12renderthread15ReliableSurface4initEv(s = new ReliableSurface(&w));
         }
         ANativeWindowBuffer* b;
-        int fence, n;
+        int fence, n, now = ++drawn[other];
         uint64_t next = 0;
         int64_t took = -1;
         w.dequeueBuffer(&w, &b, &fence);
         w.queueBuffer(&w, b, fence);
-        early += __atomic_load_n(&job.busy, __ATOMIC_ACQUIRE);
+        const bool busy = __atomic_load_n(&job.busy, __ATOMIC_ACQUIRE);
+        early += busy;
+        if (int64_t shown = 0, acquired = 0, picture = now - w.first - 4; picture > 0) {  // as CanvasContext::reportMetricsWithPresentTime()
+            native_window_get_frame_timestamps(&w, picture, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &shown, nullptr, nullptr);
+            times++, waited += busy && !__atomic_load_n(&job.busy, __ATOMIC_ACQUIRE);
+            if (shown != w.surface * 1000 + picture) w.wrong++;
+            if (Pretended::Call::rnd(9) == 0 && (native_window_get_frame_timestamps(&w, picture, nullptr, &acquired, nullptr, nullptr, nullptr, nullptr, &shown, nullptr, nullptr), acquired != 7)) w.wrong++;  // somebody who wants more
+        }
         if (w.perform(&w, NATIVE_WINDOW_GET_LAST_QUEUE_DURATION, &took), took < 0) w.wrong++;
-        if (Pretended::Call::rnd(3) == 0 && (w.perform(&w, NATIVE_WINDOW_GET_NEXT_FRAME_ID, &next), next != k + 1ull)) w.wrong++;
-        if (Pretended::Call::rnd(3) == 0 && (w.query(&w, NATIVE_WINDOW_WIDTH, &n), n != k + 1)) w.wrong++;
+        if (Pretended::Call::rnd(3) == 0 && (w.perform(&w, NATIVE_WINDOW_GET_NEXT_FRAME_ID, &next), next != (uint64_t)now)) w.wrong++;
+        if (Pretended::Call::rnd(3) == 0 && (w.query(&w, NATIVE_WINDOW_WIDTH, &n), n != now)) w.wrong++;
         if (Pretended::Call::rnd(3) == 0) usleep(Pretended::Call::rnd(200));
     }
-    calls___ZN7android10uirenderer12renderthread15ReliableSurfaceD1Ev(s);
-    printf("%d pictures, %d queued by the second thread, %d times the painting thread went on meanwhile, %d faults, %d references to the window and %d to pictures left\n", w.taken, w.elsewhere, early, w.wrong, w.refs.load() - 1, w.left[0] + w.left[1] + w.left[2]);
-    return w.wrong || w.taken != count || w.elsewhere != count || !early || w.refs != 1 || w.left[0] || w.left[1] || w.left[2];
+    for (int k = 0; k < 2; k++) {
+        const Pretended& w = windows[k];
+        if (surfaces[k]) calls___ZN7android10uirenderer12renderthread15ReliableSurfaceD1Ev(surfaces[k]);
+        sum[0] += w.taken, sum[1] += w.elsewhere, sum[2] += w.wrong, sum[3] += w.refs - 1, sum[4] += w.left[0] + w.left[1] + w.left[2], sum[5] += w.surface;
+    }
+    printf("%d pictures on %d surfaces of two windows, %d queued by the second thread, %d times the painting thread went on meanwhile, asked %d times when one was shown and waited %d times for that, %d faults, %d references to the windows and %d to pictures left\n",
+        sum[0], sum[5], sum[1], early, times, waited, sum[2], sum[3], sum[4]);
+    return sum[2] || sum[0] != count || sum[1] != count || !early || waited > times / 2 || sum[3] || sum[4];
 }

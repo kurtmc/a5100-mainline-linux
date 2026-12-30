@@ -382,13 +382,34 @@ static bool unchanged(const RenderNode* n) {
     const SkiaDisplayList* d = n->mDisplayList.asSkiaDl();
     if (!d) return true;
     if (!d->mMutableImages.empty() || !d->mAnimatedImages.empty() || !d->mChildFunctors.empty()) return false;
+    if (!d->mVectorDrawables.empty() && !d->mChildNodes.empty()) return false;  // a view in it can have the same icon and change it on the way
     for (const auto& v : d->mVectorDrawables) if (v.first->isDirty()) return false;
     return true;
+}
+
+// hwui asks for the size of the window before each picture, and the window only answers when the picture before has been handed over (hwui_queue.cc): the painting thread waited for that. The size is only needed to
+// see whether a drawing made of lines (an icon) that has changed lies on the window. So it is asked for when there is one.
+SkISize size(const renderthread::CanvasContext&) __asm__("_ZNK7android10uirenderer12renderthread13CanvasContext16getNextFrameSizeEv");
+SkISize size_later(const renderthread::CanvasContext&) NAME(calls, _ZNK7android10uirenderer12renderthread13CanvasContext16getNextFrameSizeEv);
+static constexpr int LATER = INT32_MIN;
+
+SkISize size_later(const renderthread::CanvasContext& c) { return wanted() ? SkISize{LATER, LATER} : size(c); }
+
+static void need_size(const RenderNode* n, TreeInfo& i) {
+    if (i.screenSize.fWidth != LATER) return;
+    const AnimatorManager& a = n->mAnimatorManager;
+    const bool may_change = n->mNeedsDisplayListSync || !a.mAnimators.empty() || !a.mNewAnimators.empty();  // before the original looks at it
+    for (const auto* l : {n->mDisplayList.asSkiaDl(), n->mStagingDisplayList.asSkiaDl()})
+        if (l) for (const auto& v : l->mVectorDrawables) if (may_change || v.first->isDirty()) {
+            const_cast<SkISize&>(i.screenSize) = size(i.canvasContext);
+            return;
+        }
 }
 
 static void look(RenderNode* n, TreeObserver& o, TreeInfo& i, bool functors_need_layer, Step* outer) {
     if (functors_need_layer || !unchanged(n)) {
         Step::write(outer, i.damageAccumulator);
+        need_size(n, i);
         n->prepareTreeImpl(o, i, functors_need_layer);
         return;
     }
