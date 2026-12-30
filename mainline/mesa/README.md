@@ -20,3 +20,7 @@ On a PC: `apply.sh`, then build Mesa with `-Dgallium-drivers=sugilite,softpipe -
 Missing: points and lines, cube maps, derivatives, `gl_FrontFacing`, stencil per side, blend minimum and maximum, depth range and offset.
 
 Tried on a camera on 29 Dec 2026 (`tools/gpu/replay.py`): clearing, clipping, cutting out and triangles come out right. Textures, blending, depth and stencil were only run on the chip as a program so far.
+
+## What a picture of Android costs
+
+`tools/gpu/record_gl.py` puts a layer into an emulated machine that writes down each OpenGL ES call of Android's programs, `tools/gpu/play_gl.sh cost` does them again on a PC and counts the instructions for each picture by function, and `play_gl.sh pictures` calculates the pictures, to compare two builds point by point. The recordings contain what was on the screen, so they are not for publishing.
