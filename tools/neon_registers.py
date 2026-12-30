@@ -9,7 +9,7 @@ import collections, os, subprocess
 
 # Masks here have two bits for each doubleword, one for each half: bit n is s<n> for the lower ones.
 UPPER, FIRST, RESULTS, VOLATILE, SAVED = 0xffffffff << 32, 3, 0xff, 0xffff, 0xffff0000
-LOOSE = VOLATILE | UPPER  # what a call may change
+LOOSE, ALL = VOLATILE | UPPER, (1 << 64) - 1  # what a call may change
 
 
 def d(n, count=1):
@@ -145,7 +145,7 @@ def kind(code, pc):
         return "away" if w & 0xff70f000 == 0xf850f000 and w >> 16 & 15 != 15 else "lost"
     if w >> 28 == 15 or w & 0x0f000000 == 0x0b000000 or w & 0x0ffffff0 == 0x012fff30:
         return "call"
-    if w & 0x0e000000 == 0x0a000000:
+    if w & 0x0e000000 == 0x0a000000 or w & 0x0ff000f0 == 0x07f000f0:  # the second one is UDF, which ends the program
         return "jump"
     if w & 0x0ffffff0 == 0x012fff10:
         return "return" if w & 15 == 14 else "away"
@@ -285,13 +285,14 @@ class Place:
             away = any(t not in f.places for t in targets)
             self.leads, self.leaves = away or kind(code, pc) == "away", away or not targets
         read, kept, written = program.uses(pc)
-        there = program.covered(pc)
-        read, kept = read & ~there, kept & ~there
+        self.near = program.covered(pc)
+        self.takes = (read | kept) & self.near
+        read, kept = read & ~self.near, kept & ~self.near
         self.puts = written & LOOSE
         sure = 0 if program.maybe(pc) else ~0
         self.all = read | kept, written & ~kept & sure
         if program.words.get(pc) and program.registers[program.words[pc]] is None:
-            read = 0  # the instructions for encryption, which run nowhere here
+            read, written = 0, 15 << 2 * (number(program.words[pc], "d") & 30)  # the instructions for encryption, which run nowhere here
         self.strict = read, whole(written) & sure
         self.own = 0 if program.words.get(pc, 0) & 0x0e100000 == 0x0c000000 else read, self.strict[1]  # but not to store them
 
@@ -325,6 +326,8 @@ class Flow:
                 extra = program.wanted_behind(f, pc, given) | (program.wanted_by(pc, given) if place.leads else 0)
             else:
                 extra = 0
+            if place.leaves:
+                extra &= ~place.near
             self.extra[pc] = extra
             read, written = place.own if own else place.strict if strict else place.all
             if pc in functions.calls:
@@ -345,6 +348,11 @@ class Flow:
                     if u not in waiting:
                         waiting.add(u)
                         todo.append(u)
+        for pc, place in places.items() if not strict else ():  # what comes from right in front, under the same condition, is needed on this way only
+            need = place.takes | (program.wanted_behind(f, pc, given) & place.near if place.leaves else 0)
+            for q, w in program.chain(pc) if need else ():
+                before[pc] |= need
+                need, pc = need & ~w, q
 
     def behind(self, pc):
         out = 0
@@ -421,8 +429,8 @@ class Program:
         near = {canonical(i) for i in words.values()}
         self.registers = Registers(uses(set(words.values()) | near), project)
         self.touched = [pc for pc, i in words.items() if missing(i) or any(number(i, f) > 15 for f in fields(i))]
-        self.functions = Functions(code, self.touched, entries)
-        self.wants, self.takes, self.results, self.brings, self.gives, self.hard, self.changed, self.shapes, self.lost = {}, {}, {}, {}, {}, False, {}, {}, {}
+        self.functions = Functions(code, [*self.touched, *words], entries)  # those without NEON code, too: they get and give numbers
+        self.wants, self.takes, self.results, self.brings, self.gives, self.hard, self.changed, self.shapes, self.lost, self.through = {}, {}, {}, {}, {}, False, {}, {}, {}, {}
         for f in self.functions.all:
             f.why = f.why or ("" if move else "not wanted")
             if not f.why and any(pc in doubtful for pc in f.places):
@@ -431,7 +439,7 @@ class Program:
                 f.why = "unknown instruction"
         self.contracts()
         self.reasons = collections.Counter()
-        for f in self.functions.all:
+        for f in dict.fromkeys(self.functions.of[pc] for pc in self.touched):
             if f.why:
                 self.reasons[f.why] += 1
             else:
@@ -442,22 +450,37 @@ class Program:
         thumb, w, conditional = self.code.insns[pc]
         return conditional or not thumb and w >> 28 < 14
 
+    def chain(self, pc):
+        """[(address, registers written)] of the instructions right in front of pc that depend on the same condition as pc, the last one first."""
+        out, code = [], self.code
+        if not self.maybe(pc) or pc not in self.words and (pc not in code.jumps or kind(code, pc) != "return"):
+            return out
+        thumb, how = code.insns[pc][0], self.condition(pc)
+        ends = whole if pc in code.jumps else int  # who returns a number in s0 gives nothing in s1
+        while pc not in code.leaders and len(out) < 12:
+            pc = next((p for p in (pc - 2, pc - 4) if p in code.insns and self.functions.after(p) == pc), None)
+            if pc is None or code.insns[pc][0] != thumb or pc in self.functions.calls or pc in code.jumps:
+                break
+            w, half = code.insns[pc][1], code.half(pc)
+            if thumb and w is None and half & 0xff00 == 0xbf00 and half & 15:  # IT
+                out.append((pc, 0))
+                continue
+            # Nothing that may change the flags: calculations with numbers, but not VMRS, and what a function does with the stack at its end
+            stack = half & 0xff80 == 0xb000 or half & 0xff00 == 0xbc00 if w is None else w & 0xffff0000 == 0xe8bd0000 or w & 0xfbffff00 == 0xf10d0d00 if thumb else w & 0x0fff0000 == 0x08bd0000 or w & 0x0ffff000 == 0x028dd000
+            if self.condition(pc) != how or not stack and (pc not in self.words or w & 0x0fff0fff == 0x0ef10a10):
+                break
+            out.append((pc, ends(self.uses(pc)[2])))
+        return out
+
+    def condition(self, pc):
+        thumb, w, _ = self.code.insns[pc]
+        return self.code.conditions.get(pc) if thumb else w >> 28
+
     def covered(self, pc):
-        """What the instructions right in front of pc have written if they depend on the same condition."""
-        out, code = 0, self.code
-        if not self.maybe(pc) or pc not in self.words:
-            return 0
-        thumb = code.insns[pc][0]
-        condition = lambda pc: code.conditions.get(pc) if thumb else code.insns[pc][1] >> 28
-        how = condition(pc)
-        for _ in range(3):
-            if pc in code.leaders:
-                break
-            pc -= 4
-            # Only calculations with numbers in between: anything else, and VMRS, may change the flags
-            if pc not in self.words or code.insns[pc][0] != thumb or not self.maybe(pc) or condition(pc) != how or code.insns[pc][1] & 0x0fff0fff == 0x0ef10a10:
-                break
-            out |= whole(self.uses(pc)[2])
+        """What the instructions right in front of pc have written if they depend on the same condition: pc does not get that from further away."""
+        out = 0
+        for _, w in self.chain(pc):
+            out |= w
         return out
 
     def uses(self, pc):
@@ -475,47 +498,84 @@ class Program:
         return out
 
     def given(self, f, places):
-        """In front of each place of f: which registers besides d8 to d15 can have a value that somebody has written. A call can only want these: there is code that reads a register without a value."""
+        """In front of each place of f: which registers besides d8 to d15 can have a value that somebody has written, and shifted by 64, what the function itself has written since its last call or got when it was called.
+        A call can only want these: there is code that reads a register without a value."""
         jumps, calls = self.code.jumps, self.functions.calls
         first = [pc for pc in f.places if pc in self.functions.entries]
         if f.writes is None:
             f.writes = any(p.puts for p in places.values())
-        if not f.writes and not self.hard and not any(self.takes.get(pc) for pc in first) and not any(self.gives.get(t) for pc in f.calls + [pc for pc, _ in f.tails] if pc in jumps for t in jumps[pc][0]):
+        if not f.writes and not self.hard and not any(self.takes.get(pc) for pc in first) and not any(self.gives.get(t) for pc in f.calls + [pc for pc, _ in f.tails] for t in self.targets(pc, True)):
             return collections.defaultdict(int)
         given = dict.fromkeys(places, -1)
         # Who takes numbers there may also pass on some that he has no use for
-        todo = [(pc, 0 if not self.takes.get(pc) else self.brings.get(pc, 0) if pc in self.called else VOLATILE if self.passes else 0) for pc in first]
+        todo = [(pc, (0 if not self.takes.get(pc) else self.brings.get(pc, 0) if pc in self.called else VOLATILE if self.passes else 0) * (1 + (1 << 64))) for pc in first]
         while todo:
             pc, have = todo.pop()
             if given[pc] >= 0 and not have & ~given[pc]:
                 continue
             have = given[pc] = max(given[pc], 0) | have
             if pc in calls:
-                targets = jumps[pc][0] if pc in jumps else ()
-                back = 0 if targets else RESULTS if self.hard else 0
-                for t in targets:
-                    back |= self.gives.get(t, 0)
+                back = 0
+                for t in self.targets(pc, True):
+                    back |= self.gives.get(t, 0) if t else RESULTS if self.hard else 0
                 have = have | back if self.maybe(pc) else back
             else:
-                have |= places[pc].puts
+                have |= places[pc].puts * (1 + (1 << 64))
             todo += [(t, have) for t in places[pc].next]
         return {pc: max(have, 0) for pc, have in given.items()}
 
     def wanted_by(self, pc, given):
         """What the function wants from outside that the call or the last jump at pc leads to."""
-        if pc not in self.code.jumps or not self.code.jumps[pc][0]:
-            return 0 if not self.passes else given[pc] & VOLATILE if pc in self.functions.calls else VOLATILE
         out = 0
-        for t in self.code.jumps[pc][0]:
+        for t in self.targets(pc):
+            if t is None:
+                out |= 0 if not self.passes else VOLATILE if pc not in self.functions.calls and not self.code.jumps[pc][0] else given[pc] >> 64 & VOLATILE
+                continue
             wants = self.wants.get(t, 0)
             out |= wants & given[pc] | (wants & LOOSE if self.takes.get(t, 0) & self.brings.get(t, 0) else 0)
         return out
 
+    def targets(self, pc, back=False):
+        """The functions with calculations that the call or the jump at pc leads to. It can lead there through functions without any: the numbers stay where they are until the next call. back: those whose numbers can be
+        there behind the call. None is a function that nobody knows."""
+        out, code, functions = set(), self.code, self.functions
+        for t in code.jumps[pc][0] if pc in code.jumps else ():
+            if t in functions.of or t not in code.insns:
+                out.add(t)
+                continue
+            if (t, back) not in self.through:
+                found, todo, seen = set(), [t], {t}
+                while todo:
+                    at = todo.pop()
+                    if at in functions.of:
+                        found.add(at)
+                        continue
+                    if at not in code.insns:
+                        continue
+                    call = at in functions.calls
+                    to = code.jumps[at][0] if at in code.jumps else ()
+                    if (call or at in code.jumps) and not to and kind(code, at) in ("call", "away", "lost") and not (code.elf.plt and code.elf.plt <= at < code.elf.plt + 32 + 16 * (code.elf.dynamic.get(2, 0) // 8)):
+                        found.add(None)
+                    a = functions.after(at) if not call or back or self.maybe(at) else None
+                    for x in (*to, *((a,) if a is not None else ())):
+                        if x not in seen:
+                            seen.add(x)
+                            todo.append(x)
+                self.through[t, back] = found
+            out |= {x for x in self.through[t, back] if not self.by_hand(x)}  # code by hand gets such numbers only from its own kind
+        return out or {None}
+
+    def by_hand(self, t):
+        """A function that takes numbers in d8 to d31, or has instructions for encryption, was written by hand."""
+        return self.takes.get(t, 0) & ~VOLATILE or t in self.functions.of and self.functions.of[t].why == "unknown instruction"
+
     def lost_by(self, pc):
-        """Which of d0 to d7 have other values behind the call at pc."""
+        """Which of d0 to d7 have other values behind the call at pc. A compiler expects nothing of them there, but people who write assembler know which ones their own functions leave alone."""
         targets = [t for t in (self.code.jumps[pc][0] if pc in self.code.jumps else ()) if t in self.code.insns]
-        if not targets or self.maybe(pc):
-            return 0 if targets or self.maybe(pc) else VOLATILE
+        if self.maybe(pc):
+            return 0
+        if not targets or not self.by_hand(targets[0]):
+            return VOLATILE
         t = targets[0]
         if t not in self.lost:
             f = Functions.__new__(Functions)
@@ -529,7 +589,7 @@ class Program:
     def taken_by(self, pc):
         """The registers with numbers that the function works with to which the call or the last jump at pc leads: only d0, except in assembler."""
         out = 0
-        for t in self.code.jumps[pc][0] if pc in self.code.jumps else ():
+        for t in self.targets(pc):
             out |= self.takes.get(t, 0)
         return out
 
@@ -537,14 +597,30 @@ class Program:
         """Does the function read a number from d0 behind a call, without a sign of who has put it there? Then a function whose address nobody knows did it."""
         own = None
         for pc in f.calls if f.why != "unknown instruction" else ():
-            if f.strict.behind(pc) & FIRST and not any((f.strict.given[pc] | self.gives.get(t, 0)) & FIRST for t in (self.code.jumps[pc][0] if pc in self.code.jumps else ())):
+            targets = self.targets(pc, True)
+            if f.strict.behind(pc) & FIRST and self.opaque(targets) and not any((f.strict.given[pc] | self.gives.get(t, 0)) & FIRST for t in targets if t):
                 own = own or Flow(self, f, True, True, f.pieces)
                 if own.behind(pc) & FIRST:
                     return True
         return False
 
+    def opaque(self, targets):
+        """Can one of these functions have a number from one that nobody knows?"""
+        seen, todo = set(), list(targets)
+        while todo:
+            t = todo.pop()
+            if t is None:
+                return True
+            f = self.functions.of.get(t)
+            if f and f not in seen:
+                seen.add(f)
+                for pc in f.calls + [pc for pc, _ in f.tails]:
+                    todo += self.targets(pc, True)
+        return False
+
     def wanted_behind(self, f, pc, given):
-        return self.results.get(f, 0) | (given[pc] & VOLATILE if self.hard else 0) | SAVED
+        """What a caller can want at the end pc of f: only what somebody has written. What a call has left there is no result, unless a known caller reads it."""
+        return self.results.get(f, 0) & given[pc] | (given[pc] >> 64 & VOLATILE if self.hard else 0) | SAVED
 
     def contracts(self):
         """Values that go from one function to another in these registers. A C compiler does that between the functions of one file that nobody else can call, and in functions that are marked for it. People who write
@@ -553,7 +629,7 @@ class Program:
         self.called, users = {t for pc, (ts, _) in jumps.items() for t in ts}, collections.defaultdict(set)
         for f in functions.all:
             for pc in f.calls + [pc for pc, _ in f.tails]:
-                for t in jumps[pc][0] if pc in jumps else ():
+                for t in self.targets(pc) | self.targets(pc, True):
                     users[t].add(f)
         todo, self.passes, self.hard = list(functions.all), False, False
         for f in todo:
@@ -567,14 +643,14 @@ class Program:
                     for pc in f.pieces:
                         if pc not in jumps:
                             continue
-                        targets = [t for t in jumps[pc][0] if t not in f.places or pc in functions.calls]
+                        targets = [t for t in self.targets(pc) if t and (t not in f.places or pc in functions.calls)]
                         for t in targets:
-                            if given[pc] & ~self.brings.get(t, 0):
-                                self.brings[t] = self.brings.get(t, 0) | given[pc]
+                            if given[pc] & ALL & ~self.brings.get(t, 0):
+                                self.brings[t] = self.brings.get(t, 0) | given[pc] & ALL
                                 again |= users[t] | ({functions.of[t]} if t in functions.of else set())
-                        if pc not in functions.calls and (targets or not jumps[pc][0]):
-                            out |= given[pc]
-                            for t in targets:
+                        if pc not in functions.calls and (not jumps[pc][0] or any(t not in f.places for t in jumps[pc][0])):
+                            out |= given[pc] & ALL
+                            for t in self.targets(pc, True):
                                 out |= self.gives.get(t, 0)
                     for pc in f.places & functions.entries:
                         if out & ~self.gives.get(pc, 0):
@@ -601,7 +677,7 @@ class Program:
                 for v, pc in back:
                     if not v:
                         continue
-                    for t in jumps[pc][0] if pc in jumps else ():
+                    for t in self.targets(pc, True):
                         g = functions.of.get(t)
                         here = v & (flow.given[pc] | self.gives.get(t, 0))
                         if g and here & ~self.results.get(g, 0):

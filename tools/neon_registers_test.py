@@ -155,7 +155,7 @@ class Machine:
         if not self.why and pc != END:
             self.why = "stopped"
         sp = uc.reg_read(UC_ARM_REG_SP)
-        memory = {page: bytes(uc.mem_read(page, 0x1000)) for page in self.extra}
+        memory = {page: bytes(uc.mem_read(page, 0x1000)) for page in self.extra if not STACK - (64 << 20) < page < STACK}  # there it is what lay below the stack of a function with much on it
         memory[HEAP] = bytes(uc.mem_read(HEAP, HEAP_SIZE))
         memory[STACK] = bytes(uc.mem_read(sp, STACK + 0x1000 - sp)) if STACK - STACK_SIZE < sp <= STACK else b""
         for at, data in self.writable:
@@ -196,11 +196,19 @@ def main():
             functions.append(last)
     if not functions:
         sys.exit("no function was changed")
+    # Who calls these, or calls their callers, too: a number that a function gives back in d0 is only looked at there
+    around, group = set(functions), set(functions)
+    for _ in range(2):
+        group = {order[bisect.bisect(order, pc) - 1] for pc, (ts, _) in code.jumps.items() if nr.kind(code, pc) == "call" and any(t in group for t in ts) and bisect.bisect(order, pc)} - around
+        around |= group
+    outer = sorted(around - set(functions))
     machines = [[Machine(d, calls, ends, own) for d in (original, translated)] for own in (True, False)]
     rng, good, bad, short, kernel, past, why = random.Random(seed), 0, 0, 0, 0, set(), {}
     for n in range(runs):
         f = functions[n % len(functions)] if n < len(functions) * 2 else rng.choice(functions)
         a, b = machines[n % 2 if n >= len(functions) else 0]
+        if n % 4 == 3 and outer and n >= len(functions):
+            f, (a, b) = rng.choice(outer), machines[1]
         s = rng.getrandbits(40)
         start = f | starts[f]
         wanted = set()

@@ -225,7 +225,7 @@ class Code:
     def __init__(self, elf):
         self.elf, self.d = elf, elf.data
         self.inside = []  # where the walk came to the middle of an instruction
-        self.insns, self.leaders, self.literals, self.unknown = {}, set(), set(), 0  # address -> (state, word or None, in an IT block)
+        self.insns, self.leaders, self.literals, self.unknown = {}, set(), set(), 0  # address -> (state, word or None, does it depend on a condition)
         self.jumps = {}  # address -> (targets, does it leave for good), for those that do not only go on
         self.lost = set()  # tables of branches whose size is not known
         self.conditions = {}  # address -> the condition of an instruction in an IT block
@@ -295,7 +295,7 @@ class Code:
                 if self.half(pc) == 0xd4d4 or self.half(pc) == 0 and self.half(pc + 2 if self.elf.in_text(pc + 2) else pc) == 0:
                     break  # what the linker fills gaps with, and zeros, which are data
                 size, word, goes, stops, block = (self.thumb if thumb else self.arm)(pc)
-                self.insns[pc] = (thumb, word, conditional > 0)
+                self.insns[pc] = (thumb, word, conditional > 0 or not thumb and word >> 28 < 14)
                 if conditional:
                     self.conditions[pc] = then.pop(0)
                 if block:  # what the instruction IT says: a condition, and for each instruction behind the first one its lowest bit
@@ -309,7 +309,7 @@ class Code:
                         stops = True
                 if goes or stops:
                     self.jumps[pc] = [t for t, _ in goes], stops
-                if stops and not conditional:
+                if stops and not self.insns[pc][2]:
                     break
                 conditional = block or max(conditional - 1, 0)
                 pc += size
@@ -395,7 +395,7 @@ class Code:
         stops = w & 0x0ffffff0 == 0x012fff10 or w & 0x0c10f000 == 0x0410f000 or w & 0x0e108000 == 0x08108000 or w & 0x0ff000f0 == 0x07f000f0
         if w & 0x0c00f000 == 0x0000f000 and w & 0x01800000 != 0x01000000 and not (w & 0x02000090 == 0x90):
             stops = True
-        return 4, w, [], stops and always, 0
+        return 4, w, [], stops, 0
 
 
 def from_thumb(w):
