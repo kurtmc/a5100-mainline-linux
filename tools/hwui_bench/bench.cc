@@ -1,4 +1,4 @@
-// Draws trees of views with the functions of a libhwui.so, without Android around it: hwui_bench scroll|fuzz|ripple raster|chip COUNT [PICTURE.ppm]. See hwui_bench.sh.
+// Draws trees of views with the functions of a libhwui.so, without Android around it: hwui_bench scroll|fuzz|ripple raster|chip COUNT [PICTURE.ppm]. See bench.py.
 // scroll: a list like that of Settings moves by some points for each picture. fuzz: trees with everything that a view can have. raster: draws into memory and prints a sum of each picture.
 // ripple: each picture is a tap, which translates the program of Android's ripple (ripple.sksl) and draws one with it.
 // chip: draws with Skia's part for graphics chips on a driver that does nothing, to count the work of the painting thread.
