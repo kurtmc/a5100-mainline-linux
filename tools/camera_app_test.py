@@ -52,6 +52,8 @@ ORDER = [
     ("showAll", "Auto P A S M"),
     ("showNothing", "Auto P A S M"),
     ("showHistogram", "Auto P A S M"),
+    ("volume", "Auto P A S M"),
+    ("signals", "Auto P A S M"),
     ("powerSave", "Auto P A S M"),
     ("key1", "Auto P A S M"),  # the custom keys: down, left, right, centre, ?
     ("key2", "Auto P A S M"),
