@@ -8,7 +8,7 @@ import hashlib, json, re, socket, subprocess, tempfile, threading, time
 import numpy as np
 import android_shell as a
 
-FOLDER = "/data/media/0/Movies"
+CARD = "/data/a5100/card"  # the memory card's folder DCIM, which Android's photo list calls DCIM/Card. Only this path is the same inside and outside of Android
 W, H = 640, 360
 
 
@@ -38,7 +38,7 @@ def pull(m, path):
 
 
 def begin(m, *keys):
-    m.android(f"logcat -c; rm -f {FOLDER}/A5100_*")
+    m.android(f"logcat -c; rm -f {CARD}/*MSDCF/*.MP4")
     m.start([*keys, "BACK"] if keys else ["BACK", "BACK"])
     time.sleep(1.5)
     m.shell("input keyevent KEYCODE_MEDIA_RECORD")
@@ -52,14 +52,14 @@ def end(m, seconds=90):
             raise Wrong("no movie was saved: " + log[-300:])
         time.sleep(1)
         log = m.android("logcat -d -s a5100 a5100-camera")
-    row = re.search(r"_display_name=(A5100_\w+\.mp4), duration=(\d+), mime_type=video/mp4, is_pending=0", user(m, f"content query --uri {re.findall(r'content:\S+', log)[-1]} --projection _display_name:duration:mime_type:is_pending"))
+    row = re.search(r"_display_name=(DSC\d{5}\.MP4), relative_path=DCIM/Card/(\S+), duration=(\d+), mime_type=video/mp4, is_pending=0", user(m, f"content query --uri {re.findall(r'content:\S+', log)[-1]} --projection _display_name:relative_path:duration:mime_type:is_pending"))
     if not row:
         raise Wrong("it is not in Android's collection")
-    data = pull(m, f"{FOLDER}/{row[1]}")
+    data = pull(m, f"{CARD}/{row[2]}{row[1]}")
     if not data:
         raise Wrong("the file did not arrive whole")
     open(a.ROOT + "/../movie_test.mp4", "wb").write(data)  # the last one, to look at if something is wrong
-    return *look(data, int(row[2])), int(re.findall(r"movie ends after (\d+) ms", log)[-1]) / 1000, int(re.findall(r"(\d+) missed", log)[-1])
+    return *look(data, int(row[3])), int(re.findall(r"movie ends after (\d+) ms", log)[-1]) / 1000, int(re.findall(r"(\d+) missed", log)[-1])
 
 
 class Wrong(Exception):
@@ -155,15 +155,15 @@ def movie_left(m):
 
 
 def movie_full(m):
-    free = lambda: int(m.beside("df -m /data | tail -1").split()[3])
-    m.beside(f"fallocate -l {free() - 110}M /data/fill1; sync")
+    free = lambda: int(m.beside(f"df -m {CARD} | tail -1").split()[3])
+    m.beside(f"truncate -s {free() - 110}M {CARD}/fill1; sync")
     try:
         begin(m)
         time.sleep(4)
-        m.beside(f"fallocate -l {free() - 20}M /data/fill2; sync")
+        m.beside(f"truncate -s {free() - 20}M {CARD}/fill2; sync")
         got = end(m)  # nobody presses the button again
     finally:
-        m.beside("rm -f /data/fill1 /data/fill2")
+        m.beside(f"rm -f {CARD}/fill1 {CARD}/fill2")
     return check("movie_full", got)
 
 

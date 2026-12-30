@@ -13,9 +13,7 @@ import android.media.MediaMuxer;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.net.Uri;
-import android.os.Environment;
 import android.os.ParcelFileDescriptor;
-import android.os.StatFs;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.util.Size;
@@ -25,10 +23,8 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.Arrays;
-import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -86,7 +82,7 @@ final class Movie extends View {
 
     /** megabits: for a second. Returns whether it began. */
     boolean start(int megabits, boolean sound) {
-        if (free() < 2 * KEEP_FREE) return false;
+        if (Names.free() < 2 * KEEP_FREE) return false;
         now = new Film(megabits, sound);
         since = System.nanoTime();
         Log.i(CameraActivity.TAG, "movie begins");
@@ -112,7 +108,7 @@ final class Movie extends View {
         if (now == null) return;
         invalidate();
         if (seconds() >= LONGEST) stopped(now, "29 minutes");
-        else if (free() < KEEP_FREE) stopped(now, "card full");
+        else if (Names.free() < KEEP_FREE) stopped(now, "card full");
         else postDelayed(this::tick, 1000 - (System.nanoTime() - since) / 1000000 % 1000);
     }
 
@@ -120,10 +116,6 @@ final class Movie extends View {
         if (now != film) return;
         stop();
         owner.movieStopped(why);
-    }
-
-    private static long free() {
-        return new StatFs(Environment.getExternalStorageDirectory().getPath()).getAvailableBytes();
     }
 
     @Override
@@ -203,12 +195,13 @@ final class Movie extends View {
                 Part head;
                 do head = parts.take(); while (head.isSound);
                 if (head == END) return;
+                Names names = Names.next(getContext());
                 ContentValues v = new ContentValues();
-                v.put(MediaStore.Video.Media.DISPLAY_NAME, "A5100_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4");
+                v.put(MediaStore.Video.Media.DISPLAY_NAME, names.file + ".MP4");
                 v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-                v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES);
+                v.put(MediaStore.Video.Media.RELATIVE_PATH, names.folder);
                 v.put(MediaStore.Video.Media.IS_PENDING, 1);
-                uri = files.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+                uri = Names.insert(files, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
                 ArrayDeque<Part> early = new ArrayDeque<>(); // until it is clear whether there is sound
                 Part picture = null; // the first one, where the movie's time begins
                 boolean heard = false;
@@ -249,6 +242,7 @@ final class Movie extends View {
                     done.put(MediaStore.Video.Media.IS_PENDING, 0);
                     files.update(uri, done, null, null);
                     Log.i(CameraActivity.TAG, "saved a movie of " + count + " pictures" + (heard ? " with sound" : "") + " as " + uri);
+                    Names.flush(files, uri);
                     owner.movieSaved(uri, small(files, uri));
                     return;
                 }

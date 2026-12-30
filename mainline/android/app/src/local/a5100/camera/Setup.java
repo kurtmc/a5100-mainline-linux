@@ -26,6 +26,7 @@ final class Setup {
                 new Setting("Wi-Fi", "", page(a, Settings.ACTION_WIFI_SETTINGS)).on(Setting.SETUP, 2, 1),
                 new Setting("Language", "", page(a, Settings.ACTION_LOCALE_SETTINGS)).on(Setting.SETUP, 2, 2),
                 new Setting("Date/Time Setup", "", page(a, Settings.ACTION_DATE_SETTINGS)).on(Setting.SETUP, 2, 3),
+                new Setting("Photos to Card", "", () -> a.startActivity(new Intent(a, ToCardActivity.class))).on(Setting.SETUP, 2, 5),
                 new Setting("Version", "Android " + Build.VERSION.RELEASE + ", Linux " + System.getProperty("os.version").split("-")[0], () -> {}).on(Setting.SETUP, 2, 6),
                 reset.on(Setting.SETUP, 2, 7));
     }

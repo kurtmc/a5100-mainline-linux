@@ -8,9 +8,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.os.BatteryManager;
-import android.os.Environment;
 import android.os.Handler;
-import android.os.StatFs;
 import android.view.View;
 
 /** The battery, how many photos still fit on the card, the focal length of the zoom, and whether the flash is ready, in the upper left corner of the picture. */
@@ -65,7 +63,7 @@ final class Status extends View {
     private void ask() {
         Intent b = getContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)); // the last one stays there to be read
         int level = b == null || !b.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) ? -1 : b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) * 100 / Math.max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
-        int left = (int) (new StatFs(Environment.getDataDirectory().getPath()).getAvailableBytes() / (expected() * real)); // the photos lie there, too
+        int left = (int) (Names.free() / (expected() * real));
         main.post(() -> {
             if (level == battery && left == photos) return;
             battery = level;

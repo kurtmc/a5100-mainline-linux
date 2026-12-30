@@ -28,6 +28,7 @@ UPPER, QUARTER, SEED = 0xA0000000, 0x08000000, 0x5EED
 PICTURE, PICTURE_SIZE = 0xA9800000, 0x02E00000  # as in tools/build_reload.sh
 LISTS, LIST_FILES = P + "/build/fullphoto", ("capture.ops", "shutter.ops", "develop.ops", "back.ops", "table.bin")
 ANDROID = "/mnt/A5100/ANDROID"
+CARD = "noatime,uid=1023,gid=1023,fmask=0117,dmask=0002"  # Android's group for shared storage may write, apps may only read the names (Names.java)
 
 
 def say(*a):
@@ -134,13 +135,19 @@ class Session:
         verdict("android" in self.run("uname -r"), "kernel for Android")
 
     def card(self):
-        if "/mnt " in self.run("cat /proc/mounts"):
+        mounted = self.run("grep ' /mnt ' /proc/mounts")
+        if mounted and "uid=1023" not in mounted:
+            self.run("umount /mnt")  # mounted by an older version of this program: Android could not write its photos
+            mounted = self.run("grep ' /mnt ' /proc/mounts")
+        if mounted:
             return
         disk = next((n for n in self.run("ls --color=never /sys/class/block").split() if re.fullmatch(r"mmcblk\d+", n)), None)
         verdict(disk, f"memory card {disk}")
-        out = self.run(f"mkdir -p /mnt; p=/dev/{disk}p1; [ -e $p ] || p=/dev/{disk}; mount -t exfat -o noatime $p /mnt || mount -t vfat -o noatime $p /mnt; mkdir -p {ANDROID}; df -m /mnt | tail -1; ls -la /mnt {ANDROID}", 60)
+        out = self.run(f"mkdir -p /mnt; p=/dev/{disk}p1; [ -e $p ] || p=/dev/{disk}; mount -t exfat -o {CARD} $p /mnt || mount -t vfat -o {CARD} $p /mnt; mkdir -p {ANDROID}; df -m /mnt | tail -1; ls -la /mnt {ANDROID}; dmesg | grep exFAT-fs | tail -n 1", 60)
         say(out)
         verdict("/mnt " in self.run("cat /proc/mounts"), "card mounted")
+        if "not properly unmounted" in out:
+            say("NOTE the card was not switched off properly at some time. All works, but let a computer check it (its owner has to want that). Nothing here repairs it")
 
     def files(self, folder=P + "/build/android/card", *names):
         names = names or ("card.sh", "boot.sh", "watch.sh", "android.prop", "host.erofs", "vendor.erofs", "system.erofs", "gpu.erofs", "wifi.erofs", "sound.erofs")

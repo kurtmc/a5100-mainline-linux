@@ -22,7 +22,6 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
@@ -44,12 +43,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
-import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.Arrays;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * The camera. Live view has the size that the camera service delivers, so nothing has to scale it. The buttons do what they do in Sony's software:
@@ -666,14 +662,14 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             int raw = noted ? jpeg.get(end + 3) - '0' : 0;
             byte[] bytes = new byte[noted ? end : end + 5];
             jpeg.get(bytes);
-            String name = "A5100_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+            Names names = Names.next(this);
             long size = raw == Settings.RAW_ALONE ? 0 : bytes.length;
-            if (raw != Settings.RAW_ALONE) lastPhoto = keep(name + ".jpg", "image/jpeg", new ByteArrayInputStream(bytes));
+            if (raw != Settings.RAW_ALONE) lastPhoto = keep(names, ".JPG", "image/jpeg", new ByteArrayInputStream(bytes));
             if (raw != 0) {
                 File file = new File(RAW_FILES, jpeg.get(end + 4) - '0' + ".dng");
                 try {
                     size += file.length();
-                    Uri uri = keep(name + ".dng", "image/x-adobe-dng", new FileInputStream(file));
+                    Uri uri = keep(names, ".DNG", "image/x-adobe-dng", new FileInputStream(file));
                     if (raw == Settings.RAW_ALONE) lastPhoto = uri;
                 } catch (IOException | RuntimeException e) {
                     if (raw == Settings.RAW_ALONE) throw e;
@@ -692,15 +688,15 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     }
 
     /** One file for the collection. Nobody sees it before it is complete, and nothing is left of it if that fails. */
-    private Uri keep(String name, String type, InputStream from) throws IOException {
+    private Uri keep(Names names, String end, String type, InputStream from) throws IOException {
         ContentValues v = new ContentValues();
-        v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+        v.put(MediaStore.Images.Media.DISPLAY_NAME, names.file + end);
         v.put(MediaStore.Images.Media.MIME_TYPE, type);
-        v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/Camera");
+        v.put(MediaStore.Images.Media.RELATIVE_PATH, names.folder);
         v.put(MediaStore.Images.Media.IS_PENDING, 1);
         Uri uri = null;
         try (InputStream in = from) {
-            uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            uri = Names.insert(getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
             long size = 0;
             try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                 byte[] part = new byte[1 << 16];
@@ -710,6 +706,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             done.put(MediaStore.Images.Media.IS_PENDING, 0);
             getContentResolver().update(uri, done, null, null);
             Log.i(TAG, "saved " + size + " bytes as " + uri);
+            Names.flush(getContentResolver(), uri);
             return uri;
         } catch (IOException | RuntimeException e) {
             if (uri != null) getContentResolver().delete(uri, null, null);

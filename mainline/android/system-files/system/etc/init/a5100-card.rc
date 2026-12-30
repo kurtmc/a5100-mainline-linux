@@ -1,0 +1,18 @@
+# The DCIM folder of the memory card (/data/a5100/card, from card.sh) becomes the folder DCIM/Card of Android's shared storage. Without a card the last line fails and does no harm.
+# vold shows /data/media to the program that serves shared storage (tools/android_fixes.py makes it take along what is mounted inside). It takes that away and does it again when Android restarts.
+# As a private mount of its own /data/media keeps the card then.
+on post-fs-data
+    mkdir /data/media/0 0770 media_rw media_rw
+    mkdir /data/media/0/DCIM 0770 media_rw media_rw
+    mkdir /data/media/0/DCIM/Card 0770 media_rw media_rw
+    mount none /data/media /data/media bind
+    mount none none /data/media private
+    mount none /data/a5100/card /data/media/0/DCIM/Card bind
+
+# mainline/initramfs/usb.sh makes MTP for the USB cable, so nothing is left to do when Android wants it.
+on property:sys.usb.config=mtp
+    setprop sys.usb.state mtp
+
+on property:sys.usb.config=mtp,adb
+    start adbd
+    setprop sys.usb.state mtp,adb

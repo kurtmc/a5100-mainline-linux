@@ -318,7 +318,7 @@ class Machine:
         a.shell(self.name, f"echo {words} > /dev/a5100/new-scene; mv /dev/a5100/new-scene /dev/a5100/scene")
 
     def saved(self):
-        return int(self.android("ls /data/media/0/DCIM/Camera | wc -l").split()[-1])
+        return int(self.android("ls /data/media/0/DCIM/Camera /data/media/0/DCIM/Card/*MSDCF 2> /dev/null | grep -ci jpg").split()[-1])
 
     def hold(self, enough):
         """The shutter button stays down until there are enough photos. "volumedown" is the one that both QEMU and the app know."""
@@ -847,7 +847,7 @@ class Machine:
 
     def pictures(self):
         """The files in the photo folder. One that is not complete is hidden."""
-        return set(re.findall(r"\S+\.(?:jpg|dng)", self.android("ls /data/media/0/DCIM/Camera")))
+        return set(re.findall(r"\S+\.(?:JPG|DNG)", self.android("ls /data/media/0/DCIM/Card/*MSDCF")))
 
     def types(self):
         """What Android's list of photos says about them: {name: type}. Out of a copy: a second program that opens the list itself takes the newest changes away from Android, which then can delete nothing."""
@@ -869,7 +869,7 @@ class Machine:
     def with_raw(self, case, quality, ends, photos=1):
         """Each photo becomes files with these ends. Playback shows them as one photo, enlarges it, and deletes all of them."""
         begin, before, faults = len(self.log()), self.pictures(), []
-        types = {".dng": "image/x-adobe-dng", ".jpg": "image/jpeg"}
+        types = {".DNG": "image/x-adobe-dng", ".JPG": "image/jpeg"}
         fresh = lambda: self.pictures() - before
         a.shell(self.name, "echo > /dev/a5100/raw/9.dng; chmod 666 /dev/a5100/raw/9.dng")  # as if the app had been ended before it saved a photo
         self.first(quality=quality)
@@ -886,21 +886,21 @@ class Machine:
             return self.say(case, faults + [f"files {sorted(new)}"])
         if not self.soon(lambda: {(k, types[k[-4:]]) for k in new} <= set(self.types().items()), 15):
             faults.append(f"Android's list has {self.types()}")
-        sums = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/(\S+)", self.android(f"cd /data/media/0/DCIM/Camera; md5sum {' '.join('$PWD/' + k for k in new)}"))}
-        given = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
+        sums = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/(\S+)", self.android(f"md5sum {' '.join('/data/media/0/DCIM/Card/*MSDCF/' + k for k in new)}"))}
+        given = {k.upper(): s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
         if wrong := [k for k in new if sums.get(k) != given[k[-4:]]]:
             faults.append(f"changed on the way: {wrong}")
         if left := self.android("ls /dev/a5100/raw").split():
             faults.append(f"still in memory: {left}")
         # The picture in test.dng is a chart, with yellow where test.jpg is green
-        want = (lambda c: min(c[:2]) > 200 > 160 > c[2]) if ".jpg" not in ends else lambda c: c[1] > 200 > 60 > max(c[0], c[2])
+        want = (lambda c: min(c[:2]) > 200 > 160 > c[2]) if ".JPG" not in ends else lambda c: c[1] > 200 > 60 > max(c[0], c[2])
         self.android(f"rm -f /data/data/{APP}/shared_prefs/playback.xml")
         self.shell(f"am start -W -n {APP}/.PhotosActivity > /dev/null")
         for what, keys, at in ("", "sleep 1", (150, 90)), (", enlarged", "input keyevent KEYCODE_ZOOM_IN KEYCODE_DPAD_LEFT KEYCODE_DPAD_UP; sleep 2", None):
             self.shell(keys)
             if at and not self.soon(lambda: want(self.shown(*at)), 30):
                 faults.append(f"Playback shows {self.shown(*at)}{what}")
-        if case == "raw" and not self.soon(lambda: re.search(r"part of \S+\.dng in quarters", self.android("logcat -d -s a5100")), 20):
+        if case == "raw" and not self.soon(lambda: re.search(r"part of \S+\.DNG in quarters", self.android("logcat -d -s a5100")), 20):
             faults.append("it is not enlarged out of the JPEG file in the DNG file")
         for i in range(photos):
             if i:
@@ -913,13 +913,13 @@ class Machine:
         return self.say(case, faults)
 
     def raw(self):
-        return self.with_raw("raw", 301, [".dng"])
+        return self.with_raw("raw", 301, [".DNG"])
 
     def rawjpeg(self):
-        return self.with_raw("rawjpeg", 302, [".dng", ".jpg"])
+        return self.with_raw("rawjpeg", 302, [".DNG", ".JPG"])
 
     def rawrow(self):
-        return self.with_raw("rawrow", 302, [".dng", ".jpg"], 3)
+        return self.with_raw("rawrow", 302, [".DNG", ".JPG"], 3)
 
     def run(self, case):
         keys, want, *more = CASES[case]
