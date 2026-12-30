@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureFailure;
@@ -89,13 +90,14 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private Menu menu;
     private Scales scales;
     private Movie movie;
-    private String id;
+    private static String id;
+    private static CameraCharacteristics can; // the same as long as Android runs
     private CameraDevice camera;
     private CameraCaptureSession session;
     private Order preview, still; // live view, and a photo
     private ImageReader photos;
     private Uri lastPhoto;
-    private boolean surfaceReady, resumed, opening;
+    private boolean surfaceReady, resumed, opening, looks; // opening: the camera is asked for. looks: live view is asked for
 
     // What is going on
     private final Runnable allAgain = () -> look(1);
@@ -157,10 +159,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         if (isDestroyed() || settings != null) return;
         try {
             CameraManager manager = getSystemService(CameraManager.class);
-            String[] ids = manager.getCameraIdList();
-            if (ids.length > 0) {
-                id = ids[0];
-                settings = new Settings(this, manager.getCameraCharacteristics(id));
+            String[] ids = can != null ? null : manager.getCameraIdList();
+            if (ids != null && ids.length > 0) can = manager.getCameraCharacteristics(id = ids[0]);
+            if (can != null) {
+                open();
+                settings = new Settings(this, can);
             }
         } catch (CameraAccessException | RuntimeException e) {
             Log.w(TAG, "the camera service is not ready", e);
@@ -321,15 +324,30 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     /** Opens the camera once everything it needs is there. */
     private void start() {
-        if (!resumed || !surfaceReady || opening || camera != null || playing()) return;
+        if (!resumed || !surfaceReady || opening || leaving || looks || session != null || playing()) return;
+        if (camera == null) open();
+        else look();
+    }
+
+    /** Android takes its time to open the camera. Another thread waits for it, while this one makes the screen. */
+    private void open() {
+        if (opening || camera != null) return;
+        opening = true;
+        background.post(this::openNow);
+    }
+
+    private void openNow() {
         try {
-            opening = true;
+            if (photos == null) {
+                photos = ImageReader.newInstance(PHOTO_WIDTH, PHOTO_HEIGHT, ImageFormat.JPEG, 2);
+                photos.setOnImageAvailableListener(this::save, background);
+            }
             getSystemService(CameraManager.class).openCamera(id, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice device) {
                     opening = false;
                     camera = device;
-                    if (resumed && surfaceReady) look();
+                    if (resumed) start();
                     else stop();
                 }
 
@@ -348,11 +366,13 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
                     column.say("camera error " + error);
                 }
             }, main);
-        } catch (CameraAccessException | IllegalArgumentException e) {
-            opening = false;
+        } catch (CameraAccessException | RuntimeException e) {
             Log.e(TAG, "cannot open the camera", e);
-            column.say("no camera");
-            main.postDelayed(this::start, 1500); // the camera service may still be starting
+            main.post(() -> {
+                opening = false;
+                if (column != null) column.say("no camera");
+                main.postDelayed(this::start, 1500); // the camera service may still be starting
+            });
         }
     }
 
@@ -392,9 +412,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     private void shut() {
         session = null;
-        lives = false;
+        lives = looks = false;
         preview = still = null;
-        if (camera != null) camera.close();
+        if (camera != null && !background.post(camera::close)) camera.close(); // nobody has to wait for it. The next time it is opened comes behind this
         camera = null;
         leaving = false;
         sent = taken = unsaved = 0;
@@ -405,16 +425,14 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     @SuppressWarnings("deprecation") // as above
     private void look() {
-        if (photos == null) {
-            photos = ImageReader.newInstance(PHOTO_WIDTH, PHOTO_HEIGHT, ImageFormat.JPEG, 2);
-            photos.setOnImageAvailableListener(this::save, background);
-        }
+        looks = true;
         CameraDevice device = camera;
         try {
             device.createCaptureSession(Arrays.asList(live.getHolder().getSurface(), photos.getSurface()), new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
                     if (camera != device) return;
+                    looks = false;
                     try {
                         preview = new Order(device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW), live.getHolder().getSurface());
                         session = s;
@@ -437,19 +455,6 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         }
     }
 
-    /** The camera does not take live view's surface. If the camera service has ended before, the surface still belongs to the dead one, and never gets free. A new one calls start() by itself. */
-    private void renew(CameraDevice device) {
-        if (camera != device) return;
-        column.say("no live view");
-        shut(); // no photo is lost: without live view none was asked for, and a file that is being saved needs no camera
-        main.postDelayed(() -> {
-            if (!resumed || camera != null || opening) return;
-            live.setVisibility(View.GONE);
-            column.say("");
-            main.post(() -> live.setVisibility(View.VISIBLE));
-        }, 1500);
-    }
-
     /** What does not depend on the photo is done before somebody presses the button. */
     private void prepareStill() {
         if (session == null) return;
@@ -464,6 +469,19 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         if (still == null) still = new Order(camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE), photos.getSurface());
         photo.into(still, settings);
         return still.build();
+    }
+
+    /** The camera does not take live view's surface. If the camera service has ended before, the surface still belongs to the dead one, and never gets free. A new one calls start() by itself. */
+    private void renew(CameraDevice device) {
+        if (camera != device) return;
+        column.say("no live view");
+        shut(); // no photo is lost: without live view none was asked for, and a file that is being saved needs no camera
+        main.postDelayed(() -> {
+            if (!resumed || camera != null || opening) return;
+            live.setVisibility(View.GONE);
+            column.say("");
+            main.post(() -> live.setVisibility(View.VISIBLE));
+        }, 1500);
     }
 
     /** Live view follows the settings from now on. The camera hears it after the screen was drawn, because Android takes some ms for it, and only once if more presses wait. */
