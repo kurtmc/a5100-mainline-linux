@@ -638,7 +638,11 @@ class Machine:
         want("the exposure held", held="true")
         time.sleep(3)
         want("and let go", held="false")
-        if (holds := re.findall(r"controls: hold (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())[-2:]) != ["1", "0"]:
+        for _ in range(round(10 * PATIENCE)):  # its lines come later than the app's answer
+            if (holds := re.findall(r"controls: hold (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())[-2:]) == ["1", "0"]:
+                break
+            time.sleep(0.5)
+        else:
             faults.append(f"the camera program heard hold {holds}")
         return self.say("buttons", faults)
 
