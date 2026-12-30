@@ -161,7 +161,7 @@ public class PhotosActivity extends Activity {
         private List<Shot> all = new ArrayList<>(); // the oldest first
         private int[] rows = {0}; // the first of each row in the index, and how many there are at the end. A day begins with a new row
         private VelocityTracker speed;
-        private volatile Uri wanted, soon; // the one on the whole screen, and the one that comes next if it goes on like this
+        private volatile Uri wanted, soon, other; // the one on the whole screen, the one that comes next if it goes on like this, and its other neighbour
         private volatile int from, to; // the first and the last one on the screen
         private int open = -1, chosen, way = 1, scroll, began, dragged;
         private float downX, downY;
@@ -208,6 +208,7 @@ public class PhotosActivity extends Activity {
         /** The photo that somebody asks for, or the last one. Android needs some time to say what is there. Until then its small picture is on the screen, if somebody has it already. */
         void open(Uri photo, Bitmap picture) {
             stop();
+            open = -1;
             if (photo != null && picture != null) small.put(photo, picture);
             if (loaded && !stale && (photo == null || find(photo) >= 0)) {
                 show(photo == null ? last() : find(photo));
@@ -288,16 +289,18 @@ public class PhotosActivity extends Activity {
 
         /** The same, enlarged like the one before. */
         private void go(int i) {
+            boolean opens = open < 0;
             open = i < all.size() ? i : -1;
             if (larger == 1) held = null;
             dragged = 0;
             part = null;
             partOf = "";
             if (open >= 0) {
-                way = open == Math.floorMod(chosen - 1, all.size()) && all.size() > 2 ? -1 : 1;
+                way = all.size() > 2 && (opens ? open == last() : open == Math.floorMod(chosen - 1, all.size())) ? -1 : 1; // from the last photo most people go back
                 chosen = open;
                 if (now().movie) larger = 1;
                 soon = all.get(Math.floorMod(open + way, all.size())).uri;
+                other = all.get(Math.floorMod(open - way, all.size())).uri;
             } else {
                 larger = 1;
                 bar = false;
@@ -727,7 +730,7 @@ public class PhotosActivity extends Activity {
             int width = getWidth(), height = getHeight();
             if (s.movie || big.get(uri) != null || broken.contains(key) || !asked.add(key)) return;
             bigWork.execute(() -> {
-                if (uri.equals(wanted) || uri.equals(soon)) { // not if it is off the screen already
+                if (uri.equals(wanted) || uri.equals(soon) || uri.equals(other)) { // not if it is off the screen already
                     int turned = s.turned;
                     Bitmap got = readBig(s, turned, width, height);
                     if (got == null) broken.add(key);
@@ -981,7 +984,7 @@ public class PhotosActivity extends Activity {
             one(c, open, dragged);
             if (dragged < 0) one(c, Math.floorMod(open + 1, n), dragged + getWidth());
             if (dragged > 0) one(c, Math.floorMod(open - 1, n), dragged - getWidth());
-            if (big.get(s.uri) != null || s.movie) askBig(all.get(Math.floorMod(open + way, n))); // the next one, so that it is there when somebody wants to see it
+            if (big.get(s.uri) != null || s.movie) for (int by : new int[] {way, -way}) askBig(all.get(Math.floorMod(open + by, n))); // the next ones, so that they are there when somebody wants to see them
             for (int i = 1; i < 3; i++) small(small, Math.floorMod(open + i * way, n));
             if (dragged != 0) return;
             if (s.movie && !running) {
