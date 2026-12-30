@@ -341,8 +341,9 @@ static const uint8_t z_order[8] = { 0, 1, 4, 5, 16, 17, 20, 21 };
 
 /*
  * Tile by tile. A whole tile is put together in the processor's cache and goes
- * to or from the memory in pieces of 32 bytes: that memory is not cached, and
- * each access costs a way to the memory chip, for a byte as for 32.
+ * to or from the memory from its first byte to its last, several words at a
+ * time: that memory is not cached, and single points in the order of the lines
+ * would each go their own way to the memory chip.
  */
 #define TILES(type) \
    for (unsigned ty = box->y, end = box->y + box->height; ty < end; ty = (ty | 7) + 1) { \
