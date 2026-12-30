@@ -25,7 +25,6 @@ COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("w
 PRICES = ["instruction", "near", "far", "store_near", "store_far", "ahead", "walk", "divide", "clock"]
 LATER = ["code_near", "code_far", "wrong", "indirect", "trap", "small", "pack"]  # prices that came with model 3
 MODELS = {0x74736F63: 1, 0x32736F63: 2, 0x33736F63: 3}  # what a result file begins with
-KERNEL = 0xC0000000
 
 
 class Machine:
@@ -269,7 +268,7 @@ def analyse(m, path, tables):
     names = ["kernel", "(not mapped any more)"]
     index = {n: i for i, n in enumerate(names)}
     pc = c["pc"].astype(np.int64)
-    kernel = pc >= 0xBF000000
+    kernel = pc >= (int(m.switch, 16) & 0xF0000000) - 0x1000000  # its modules lie in the 16 MB before it. It begins at 0xb0000000 with CONFIG_VMSPLIT_3G_OPT
     library[kernel] = 0
     offset[kernel] = pc[kernel]
     for g in map(int, np.unique(tgid)):
@@ -529,6 +528,7 @@ def boot(name, label, rows, only, disk):
             os.remove(f)
     start = subprocess.Popen(["bash", f"{ROOT}/build/emu.sh", "start"], env=env, stdout=subprocess.DEVNULL)
     m = Machine(name)
+    m.switch = "0x" + switch
     while not (os.path.exists(CONTROL + ".ctl") and os.path.exists(f"{android_shell.ROOT}/{name}.sh")):
         if start.poll() is not None:
             sys.exit("no machine")

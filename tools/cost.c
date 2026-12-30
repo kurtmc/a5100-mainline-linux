@@ -75,7 +75,8 @@ static qemu_plugin_id_t me;
 static qemu_plugin_u64 total;
 static int out, listener;
 static atomic_int wanted, counting;	/* 1 = count. A processor that sees a difference changes over */
-static u32 switch_to, l2[L2_SETS][L2_WAYS], origin_known;
+static u32 switch_to, kernel = 0xc0000000, l2[L2_SETS][L2_WAYS], origin_known;
+	/* kernel: where the kernel's own memory begins, 0xb0000000 with CONFIG_VMSPLIT_3G_OPT. Its modules lie in the 16 MB before */
 static unsigned char l2_next[L2_SETS];
 static u64 origin;	/* host address of physical address 0 */
 static struct qemu_plugin_register *registers[CPUS][16];
@@ -198,7 +199,7 @@ static void find_ancestor(u32 task)
 	if (t && !find_places(t, task, size / 4)) for (u32 k = 3; k + 7 < size / 4 && !where.comm; k++) {
 		u32 at = t[k], before = task;
 		if (t[k + 1] != at) continue;
-		for (int depth = 0; depth < 40 && at >= 0xc0000000 && !(at & 31) && at != before; depth++) {
+		for (int depth = 0; depth < 40 && at >= kernel && !(at & 31) && at != before; depth++) {
 			if (!(up = read_task(at, b, &other)) || other < (k + 7) * 4 || find_places(up, at, other / 4)) break;
 			before = at; at = up[k];
 		}
@@ -291,9 +292,10 @@ static int below(u32 line, int store)
 	return r;
 }
 
-static int first(struct cpu *c, u32 *cache, int ways, u32 line)
+/* place: which address decides where it lies. The A5's cache for data goes by the physical one, that for code by the virtual one ("VIPT aliasing instruction cache" in the kernel's log) */
+static int first(struct cpu *c, u32 *cache, int ways, u32 line, u32 place)
 {
-	u32 *s = cache + line % (L1_LINES / ways) * ways;
+	u32 *s = cache + place % (L1_LINES / ways) * ways;
 
 	for (int w = 0; w < ways; w++) if (s[w] == line) return 1;
 	c->random = c->random * 6364136223846793005ull + 1442695040888963407ull;
@@ -309,8 +311,8 @@ static u32 mix(u32 a, u32 b) { a = (a ^ b * 40503u) * 2654435761u; return a ^ a 
  */
 static u32 look_up(struct cpu *c, struct count *n, u32 address, int code)
 {
-	int piece = address >= 0xc0000000 && address < 0xe0000000;
-	u32 space = address < 0xbf000000 ? c->space : 0, key = (address >> 12 & (piece ? ~0xffu : ~0u)) ^ space << 20, *w = &c->walk[(address >> (piece ? 20 : 12)) % (WALKS / 2) * 2], ns = price.small;
+	int piece = address >= kernel && address < kernel + 0x2f800000;
+	u32 space = address < kernel - 0x1000000 ? c->space : 0, key = (address >> 12 & (piece ? ~0xffu : ~0u)) ^ space << 20, *w = &c->walk[(address >> (piece ? 20 : 12)) % (WALKS / 2) * 2], ns = price.small;
 
 	for (int k = 0; k < 10; k++) if (c->small[code][k] == key) return 0;
 	c->small[code][c->oldest[code]++ % 10] = key;
@@ -321,7 +323,7 @@ static u32 look_up(struct cpu *c, struct count *n, u32 address, int code)
 	n->walks++; n->code_walks += code; ns += price.walk;
 	for (int level = 0; level < 2 - piece; level++) {
 		u32 line = level ? 0x20000000 + (mix(space, address >> 21) & 0xfffff) * 128 + 64 + (address >> 15) % 64 : 0x10000000 + (mix(space, 0) & 0x3ffff) * 512 + (address >> 23);
-		if (first(c, c->data, 4, line)) continue;
+		if (first(c, c->data, 4, line, line)) continue;
 		switch (below(line, 0)) {
 		case 0: n->near++; ns += price.near; break;
 		case 1: n->ahead++; ns += price.ahead; break;
@@ -333,13 +335,13 @@ end:
 	return ns;
 }
 
-static inline void fetch(struct cpu *c, struct count *n, u32 line)
+static inline void fetch(struct cpu *c, struct count *n, u32 line, u32 place)
 {
 	u32 ns;
 
 	if (line == c->code_line) return;
 	c->code_line = line;
-	if (first(c, c->code, 2, line)) return;
+	if (first(c, c->code, 2, line, place)) return;
 	switch (below(line, 0)) {
 	case 0: n->code_near++; ns = price.code_near; break;
 	case 1: n->ahead++; n->code_ahead++; ns = price.ahead; break;
@@ -381,7 +383,7 @@ static void run(unsigned v, void *data)
 
 	if (!n || s->thread != c->thread) {
 		/* The same code lies at different addresses in different processes, and QEMU translates it only once. */
-		u32 pc = b->pc >= 0xc0000000 ? b->pc : (reg(v, 15) & ~0xfffu) | (b->pc & 0xfff);
+		u32 pc = b->pc >= kernel ? b->pc : (reg(v, 15) & ~0xfffu) | (b->pc & 0xfff);
 		n = s->count = new_count(c, c->thread, pc, b); s->thread = c->thread;
 	}
 	if (c->last) jump(c, b);
@@ -393,16 +395,16 @@ static void run(unsigned v, void *data)
 	if (price.pack && b->pc < 0xffff0000) {
 		for (u32 k = 0; k < b->lines + b->lines2; k++) {
 			u32 l = (k < b->lines ? b->line + k : b->line2 + k - b->lines) & (PACKED - 1), at = packed[l];
-			if (!at) { u32 none = 0; at = b->pc < 0xbf000000 ? atomic_fetch_add(&n_packed, 1) + 1 : PACKED / 2 + atomic_fetch_add(&n_packed_kernel, 1); if (!atomic_compare_exchange_strong(&packed[l], &none, at)) at = none; }
-			if (at >> 7 != c->code_page) { c->code_page = at >> 7; c->straight += look_up(c, n, at < PACKED / 2 ? 0x40000000 + (c->code_page << 12) : 0xc0000000, 1); }
-			fetch(c, n, 0x30000000 + at);
+			if (!at) { u32 none = 0; at = b->pc < kernel - 0x1000000 ? atomic_fetch_add(&n_packed, 1) + 1 : PACKED / 2 + atomic_fetch_add(&n_packed_kernel, 1); if (!atomic_compare_exchange_strong(&packed[l], &none, at)) at = none; }
+			if (at >> 7 != c->code_page) { c->code_page = at >> 7; c->straight += look_up(c, n, at < PACKED / 2 ? 0x40000000 + (c->code_page << 12) : kernel, 1); }
+			fetch(c, n, 0x30000000 + at, at);
 		}
 		return;
 	}
 	if (n->pc >> 12 != c->code_page) { c->code_page = n->pc >> 12; c->straight += look_up(c, n, n->pc, 1); }
-	for (u32 k = 0; k < b->lines; k++) fetch(c, n, b->line + k);
+	for (u32 k = 0; k < b->lines; k++) fetch(c, n, b->line + k, (n->pc >> 5) + k);
 	if (b->lines2) { c->code_page++; c->straight += look_up(c, n, c->code_page << 12, 1); }
-	for (u32 k = 0; k < b->lines2; k++) fetch(c, n, b->line2 + k);
+	for (u32 k = 0; k < b->lines2; k++) fetch(c, n, b->line2 + k, (c->code_page << 7) + k);
 }
 
 static void touch(unsigned v, qemu_plugin_meminfo_t info, u64 address, void *none)
@@ -419,7 +421,7 @@ static void touch(unsigned v, qemu_plugin_meminfo_t info, u64 address, void *non
 	if (!h || qemu_plugin_hwaddr_is_io(h)) return;
 	line = qemu_plugin_hwaddr_phys_addr(h) >> 5;
 	if (address >> 12 != c->page) { c->page = address >> 12; look_up(c, n, address, 0); }
-	if (first(c, c->data, 4, line)) return;
+	if (first(c, c->data, 4, line, line)) return;
 	if (store) {
 		int next = line - c->written < 3;	/* one line after the other, as memset does it */
 		int r = below(line, 1);
@@ -737,6 +739,7 @@ static void answer(int s)
 	if (!strcmp(w, "start") && !counting) {
 		price = usual; w = strtok_r(NULL, " \n", &more);
 		switch_to = w ? strtoul(w, 0, 0) & ~1 : 0;
+		if (switch_to) kernel = switch_to & 0xf0000000;
 		while ((w = strtok_r(NULL, " \n", &more))) for (size_t k = 0; k < G_N_ELEMENTS(names); k++) {
 			size_t l = strlen(names[k].name);
 			if (!strncmp(w, names[k].name, l) && w[l] == '=') *(u32 *)((char *)&price + names[k].at) = strtoul(w + l + 1, 0, 0);
@@ -777,7 +780,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
 	me = id; price = usual;
 	threads = calloc(THREADS, sizeof *threads); n_threads = 1; strcpy(threads[0].name, "(not known)");
 	total = qemu_plugin_scoreboard_u64(qemu_plugin_scoreboard_new(sizeof(u64)));
-	if (getenv("COST_START")) { switch_to = strtoul(getenv("COST_START"), 0, 0) & ~1; wanted = 1; }
+	if (getenv("COST_START")) { switch_to = strtoul(getenv("COST_START"), 0, 0) & ~1; kernel = switch_to & 0xf0000000; wanted = 1; }
 	change(NULL);
 	if (clock_gettime == dlsym(RTLD_DEFAULT, "clock_gettime")) { struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now); pace.machine = now.tv_sec * 1000000000ull + now.tv_nsec; pace.host = host_ns(); pthread_create(&t, NULL, keep_pace, NULL); }
 	else fprintf(stderr, "cost.so: without LD_PRELOAD the machine's clock goes on as usual\n");
