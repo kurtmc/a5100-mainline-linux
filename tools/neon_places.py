@@ -32,13 +32,8 @@ LOCAL = KEPT | CORE(0, 3) | D(0, 7)  # what a compiled function can get from or 
 
 
 INSIDE = "inside an IT block"
-_BLOCK = (INSIDE, "All instructions of the block have the same condition, and the first three behind the jump do not change the flags: whether the processor takes the rest of the block along or forgets it, the same instructions run. "
-          "Only the translator from before 5351dfd makes these.")
-_ROOT = ("d18 d19", "x * (1 / root of x) for a number too small for NEON: 1 / root is infinite there, or no number in the translation. The next instruction but one multiplies it by that x, which is 0 for NEON: no number in both. "
-         "No register differs behind it in 1500 of 1500 runs, 290 of them with the difference.")
 # What the check finds and what is right all the same: file -> address -> (what it finds, why it does no harm). A new line needs a proof, not a guess: somebody has to have run the code up to where the difference is gone.
-HARMLESS = {"/system/lib/libhwui.so": {0x1a28aa: _ROOT, **dict.fromkeys((0x183baa, 0x24c764, 0x251ce2, 0x251ce6, 0x251d16, 0x251d1a, 0x25c57e, 0x29fcb4), _BLOCK)},
-            "/system/bin/surfaceflinger": {0x1e8eda: _ROOT}}
+HARMLESS = {}
 
 
 def said(names):
