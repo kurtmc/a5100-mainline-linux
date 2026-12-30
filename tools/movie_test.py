@@ -4,7 +4,7 @@ The stand-in for the camera moves a white bar 16 points to the right with every 
 movie        a movie with a photo in between, which must be refused, and exposure compensation, which must be seen. The focus follows, although it is set to AF-S
 movie_slow   the encoder takes 300 ms longer for each picture. The movie has fewer pictures, with the right times
 movie_left   the app leaves the screen, movie_full the card gets full: in both cases the movie ends and is whole"""
-import base64, hashlib, json, re, subprocess, tempfile, time
+import hashlib, json, re, socket, subprocess, tempfile, threading, time
 import numpy as np
 
 FOLDER = "/data/media/0/Movies"  # as the system around Android sees it
@@ -12,14 +12,21 @@ W, H = 640, 360
 
 
 def pull(m, path):
-    """The console gives lines of at most 4096 characters, so the file comes as many of them, and the checksum tells whether one was lost."""
-    want, data, size = m.beside(f"md5sum {path}")[:32], b"", 192000
-    while len(data) % size == 0:
-        part = b"".join(base64.b64decode(x) for x in m.beside(f"dd if={path} bs={size} skip={len(data) // size} count=1 2>/dev/null | base64 | tr -d '\\n' | fold -w 3200; echo", 60).splitlines() if re.fullmatch(r"[A-Za-z0-9+/]{4,}=*", x))
-        if not part:
-            break
-        data += part
-    return data if hashlib.md5(data).hexdigest() == want else None
+    """The machine sees this computer as 10.0.2.2."""
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        s.settimeout(60)
+        got = []
+
+        def take():
+            c = s.accept()[0]
+            with c, c.makefile("rb") as f:
+                got.append(f.read())
+
+        t = threading.Thread(target=take, daemon=True)
+        t.start()
+        want = re.search(r"^[0-9a-f]{32}", m.beside(f"md5sum {path}; nc 10.0.2.2 {s.getsockname()[1]} < {path}", 90), re.M)
+        t.join(10)
+    return got[0] if want and got and hashlib.md5(got[0]).hexdigest() == want[0] else None
 
 
 def begin(m, *keys):
