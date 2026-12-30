@@ -3,7 +3,7 @@
 
 state.py save NAME FILE     stops the machine NAME (android_card.sh try) for a moment and writes FILE.memory, FILE.disk and what else belongs to it. The machine then goes on
     --end                   ends the machine instead, and its disk becomes FILE.disk
-state.py load NAME FILE     a machine from it, in the background, for LIFE=SECONDS (2400), in PLACE=NAME (one of 1 to 7). --plugin=cost.so: with this plugin. --keep: with a disk of its own, for another "save". Else its changes are lost at the end
+state.py load NAME FILE     a machine from it, in the background, for LIFE=SECONDS (20000), in the place PLACE=NAME (that of the workspace, or 1 to 7). --plugin=cost.so: with this plugin. --keep: with a disk of its own, for another "save". Else its changes are lost at the end
 FILE is complete: kernel, start files, card and the chip's stand-in are those of the machine that was saved, so any workspace can load it (its QEMU is used where it is). FILE.about says what it was made from.
 Not for changes to the kernel, to files on the card (system, vendor, host, boot.sh) or to the start itself: these need a real start."""
 import json, os, re, shutil, signal, socket, subprocess, sys, time
@@ -78,6 +78,11 @@ def save(name, to, end):
         if os.path.realpath(path) != os.path.realpath(f"{to}.{end_}"):
             shutil.copy(path, f"{to}.{end_}")
     about(name, to)
+    # Whoever lets machines take turns would start this one again in the middle. They use its other monitor, which listens to one at a time: as long as this holds it, they get no answer and leave the machine as it is
+    line = socket.socket(socket.AF_UNIX)
+    line.settimeout(20)
+    line.connect(f"{AT}/{name}.mon")
+    line.recv(100)
     ask("stop")
     try:
         ask("migrate", uri=f"file:{to}.memory")
@@ -98,14 +103,14 @@ def save(name, to, end):
         os.remove(f"{AT}/{name}.img")
     elif ran:
         ask("cont")
+    line.close()
 
 
 def load(name, of, plugin, keep):
     if running(name):
         sys.exit(f"a machine {name} runs in this workspace already: stop it first")
     words = json.load(open(f"{of}.words"))
-    old = os.path.dirname(re.search(r"file:(.*)\.log", " ".join(words))[1])
-    before = re.search(r"file:.*/(\w+)\.log", " ".join(words))[1]
+    old, before = os.path.split(after(words, "-serial")[len("file:"):-len(".log")])
     words = [w.replace(f"{old}/{before}.", f"{AT}/{name}.").replace(f"{old}/{before}-", f"{AT}/{name}-") for w in words]
     ram = next((m[1] for w in words if (m := re.search(r"mem-path=([^,]+)", w))), None)
     gpu = os.path.dirname(ram)
@@ -133,9 +138,10 @@ def load(name, of, plugin, keep):
         words += ["-plugin", f"{plugin},out={shared}/instructions"]
         env["LD_PRELOAD"] = plugin
     open(f"{AT}/{name}.log", "w").close()
-    life = int(os.environ.get("LIFE", 2400))
+    life = int(os.environ.get("LIFE", 20000))
     slots = f"{os.path.dirname(ROOT)}/slots"  # the places that all machines on this computer share
-    places = os.environ.get("PLACE", "4 5 1 2 3 7")
+    own = os.path.basename(ROOT)
+    places = os.environ.get("PLACE", own if os.path.exists(f"{slots}/{own}") else "1 2 3 4 5 7")
     chip = f"'{of}.chip' '{ram}' 0x40000000 {registers} > '{AT}/{name}-chip.log' 2>&1 & h=$!; trap 'kill $h; rm -f \"{ram}\"' EXIT"
     script = f"""got=; for t in $(seq 900); do for s in {places}; do exec 8> {slots}/$s; flock -n 8 && got=$s && break 2; done; sleep 2; done; [ -n "$got" ] || {{ echo "no place became free"; exit 1; }}; {chip}; echo running; timeout {life} "$@" """
     p = subprocess.Popen(["bash", "-c", script, "state"] + words + ["-incoming", f"file:{of}.memory"], env=env, start_new_session=True, stdout=open(f"{AT}/{name}-try.out", "w"), stderr=subprocess.STDOUT)
