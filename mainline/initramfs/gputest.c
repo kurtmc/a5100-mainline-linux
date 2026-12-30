@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Does the graphics chip do what mainline/drivers/sugilite believes? gputest fills and copies memory with it and compares every byte with what the processor gets. Prints GOOD or BAD for each test, and the speed.
+ * Does the graphics chip do what mainline/drivers/sugilite believes? gputest fills and copies memory with it and compares every byte with what the processor gets. Prints GOOD or BAD for each test, and the speed. Its words are in tests[], tools/gpu/words_test.sh tries them.
  */
 #include "divide.h"
 #include "../drivers/sugilite/sugilite_drm.h"
@@ -665,10 +665,53 @@ static void refuses(void)
 	sleep(1);
 }
 
+static void harmless(void)
+{
+	copies(64, 32);
+	copies(640, 368);
+	newer();
+	window();
+	plain();
+	speed();
+}
+static void all(void)
+{
+	harmless();
+	hang();
+}
+static void busy(void)
+{
+	unsigned int worst, usual = while_busy(&worst);
+
+	printf("     6 steps while all processors are busy: %u us, at worst %u\n", usual, worst);
+	result("the chip does not wait for busy processors", worst > 5000, 0, 0, 0);
+}
+
+/* A chip that hangs costs a battery pull on the camera. So a word counts only if it is written out in full, and whatever is not in this list ends before the chip is touched. */
+static const struct { const char *word, *does; void (*test)(void); } tests[] = {
+	{ "", "without a word: fills, copies and jobs of several steps. For the camera, too", harmless },
+	{ "fill", "only the fills", NULL },
+	{ "pictures", "how long 200 pictures take with one job each and with many", pictures },
+	{ "busy", "does the chip wait for busy processors? Only where the clock counts instructions, see tools/gpu_test.sh", busy },
+	{ "sensor", "does the driver keep who follows the sensor from its work? The same", follow },
+	{ "refuses", "NOT ON THE CAMERA: jobs that the driver has to refuse", refuses },
+	{ "hang", "NOT ON THE CAMERA: like without a word, and then jobs that hang the chip", all },
+};
+
 int main(int argc, char **argv)
 {
+	enum { TESTS = sizeof(tests) / sizeof(tests[0]) };
 	char name[] = "/dev/dri/renderD128";
+	int which = 0;
 
+	if (argc > 1)
+		for (which = 1; which < TESTS && strcmp(argv[1], tests[which].word); which++) ;
+	if (argc > 2 || which == TESTS) {
+		printf("gputest [WORD], and WORD is one of these:\n");
+		for (int i = 0; i < TESTS; i++)
+			printf("  %s%s%s\n", tests[i].word, i ? ": " : "", tests[i].does);
+		return 2;
+	}
 	fd = open(name, O_RDWR);
 	if (fd < 0)
 		return printf("no %s, error %d\n", name, errno), 1;
@@ -679,36 +722,8 @@ int main(int argc, char **argv)
 		return printf("no mapping, error %d\n", errno), 1;
 	printf("8 MB at %08x\n", memory.address);
 	fills();
-	if (argc > 1 && argv[1][0] == 'f')	/* gputest fill: only the first step. gputest hang: all, and a job that hangs */
-		goto end;
-	if (argc > 1 && argv[1][0] == 'r') {
-		refuses();
-		goto end;
-	}
-	if (argc > 1 && argv[1][0] == 'p') {	/* gputest pictures: only that */
-		pictures();
-		goto end;
-	}
-	if (argc > 1 && argv[1][0] == 'b') {	/* gputest busy: only that, and only where the clock counts instructions, see tools/gpu_test.sh */
-		unsigned int worst, usual = while_busy(&worst);
-
-		printf("     6 steps while all processors are busy: %u us, at worst %u\n", usual, worst);
-		result("the chip does not wait for busy processors", worst > 5000, 0, 0, 0);
-		goto end;
-	}
-	if (argc > 1 && argv[1][0] == 's') {	/* gputest sensor: the same */
-		follow();
-		goto end;
-	}
-	copies(64, 32);
-	copies(640, 368);
-	newer();
-	window();
-	plain();
-	speed();
-	if (argc > 1)
-		hang();
-end:
+	if (tests[which].test)
+		tests[which].test();
 	printf("%d good, %d bad\n", good, bad);
 	return !!bad;
 }
