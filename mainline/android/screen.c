@@ -33,6 +33,7 @@ static struct {
 	uint32_t *at;
 	struct layer layers[LAYERS], *order[LAYERS];
 	int count, all, off;		/* all: draw the whole screen */
+	int checked;			/* the order of the layers and who draws which is known */
 	const struct buffer *target;
 	int target_fresh, target_fence;
 	struct region dirty;
@@ -41,7 +42,7 @@ static struct {
 	int vsync_on;
 	pthread_mutex_t calling;	/* held during a call, so that SurfaceFlinger can end it for good */
 	pthread_cond_t vsync_wake;
-	unsigned int pictures, with_client, pixels;
+	unsigned int pictures, validated, with_client, pixels;
 	uint64_t ns, work_ns;	/* in present(): all, most of which is waiting for the screen, and only the processor's time */
 	int64_t since;
 } s = { .target_fence = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .calling = PTHREAD_MUTEX_INITIALIZER, .vsync_wake = PTHREAD_COND_INITIALIZER };
@@ -247,14 +248,14 @@ SETTER(layer_buffer, buffer_handle_t buffer, int32_t fence)
 SETTER(layer_damage, hwc_region_t damage) { LAYER; l->damaged = !damage.numRects; l->damage = region_of(damage); return 0; }
 SETTER(layer_blend, int32_t mode) { LAYER; CHANGE(blend, mode); return 0; }
 SETTER(layer_color, hwc_color_t c) { LAYER; CHANGE(color, faded(c.r | c.g << 8 | c.b << 16, c.a + (c.a >> 7)) | (uint32_t)c.a << 24); return 0; }
-SETTER(layer_type, int32_t type) { LAYER; l->asked = type; return 0; }	/* validate looks whether this changes anything */
+SETTER(layer_type, int32_t type) { LAYER; if (type != l->asked) { l->asked = type; s.checked = 0; } return 0; }	/* validate looks whether this changes anything */
 SETTER(layer_dataspace, int32_t dataspace) { LAYER; CHANGE(dataspace, dataspace); return 0; }
 SETTER(layer_frame, hwc_rect_t f) { LAYER; CHANGE(frame, ((struct rect){ f.left, f.top, f.right, f.bottom })); return 0; }
 SETTER(layer_alpha, float alpha) { LAYER; CHANGE(alpha, alpha); return 0; }
 SETTER(layer_crop, hwc_frect_t crop) { LAYER; CHANGE(crop, crop); return 0; }
 SETTER(layer_transform, int32_t transform) { LAYER; CHANGE(transform, transform); return 0; }
 SETTER(layer_visible, hwc_region_t visible) { LAYER; CHANGE(visible, region_of(visible)); return 0; }
-SETTER(layer_z, uint32_t z) { LAYER; CHANGE(z, (int)z); return 0; }
+SETTER(layer_z, uint32_t z) { LAYER; if (l->z != (int)z) s.checked = 0; CHANGE(z, (int)z); return 0; }
 SETTER(cursor, int32_t x, int32_t y) { return HWC2_ERROR_BAD_LAYER; }
 
 static int32_t create_layer(dev *device, display which, handle *out)
@@ -263,7 +264,7 @@ static int32_t create_layer(dev *device, display which, handle *out)
 	for (int i = 0; i < LAYERS; i++)
 		if (!s.layers[i].used) {
 			s.layers[i] = (struct layer){ .used = 1, .alpha = 1, .asked = HWC2_COMPOSITION_CLIENT, .blend = HWC2_BLEND_MODE_NONE, .damaged = 1, .fence = -1 };
-			s.all = 1;
+			s.all = 1; s.checked = 0;
 			*out = i + 1;
 			return 0;
 		}
@@ -276,7 +277,7 @@ static int32_t destroy_layer(dev *device, display which, handle h)
 	take(&l->fence, -1);
 	l->used = 0;
 	s.count = 0;	/* the order is made again before anything is drawn */
-	s.all = 1;
+	s.all = 1; s.checked = 0;
 	return 0;
 }
 
@@ -313,6 +314,7 @@ static int32_t validate(dev *device, display which, uint32_t *types, uint32_t *r
 	for (int i = 0; i < s.count; i++)
 		if (!easy(s.order[i])) { low = least(low, i); high = i; }
 	*types = *requests = 0;
+	s.checked = 1; s.validated++;
 	for (int i = 0; i < s.count; i++) {
 		struct layer *l = s.order[i];
 		int type = i >= low && i <= high ? HWC2_COMPOSITION_CLIENT : l->asked == HWC2_COMPOSITION_SOLID_COLOR ? HWC2_COMPOSITION_SOLID_COLOR : HWC2_COMPOSITION_DEVICE;
@@ -362,12 +364,15 @@ static int32_t present(dev *device, display which, int32_t *fence)
 	*fence = -1;
 	if (s.off)
 		return 0;
+	if (!s.checked)
+		return HWC2_ERROR_NOT_VALIDATED;
+	for (int i = 0; i < s.count; i++)
+		if (s.order[i]->type == HWC2_COMPOSITION_DEVICE && !easy(s.order[i]))
+			return HWC2_ERROR_NOT_VALIDATED;
 	for (int i = 0; i < s.count; i++) {
 		const struct layer *l = s.order[i];
 
 		client |= l->type == HWC2_COMPOSITION_CLIENT;
-		if (l->type == HWC2_COMPOSITION_DEVICE && !usable(l->buffer))
-			return HWC2_ERROR_NOT_VALIDATED;
 		if (s.all || l->type == HWC2_COMPOSITION_SOLID_COLOR)
 			continue;
 		if (l->damaged || l->transform || l->crop.right - l->crop.left != l->frame.x2 - l->frame.x1 || l->crop.bottom - l->crop.top != l->frame.y2 - l->frame.y1) {
@@ -525,7 +530,7 @@ static void log_numbers(void)
 {
 	int64_t t = now();
 
-	SAY("%u pictures in %u ms, %u with parts from SurfaceFlinger, each %u us of work, %u us with waiting, %u pixels", s.pictures, (unsigned int)((t - s.since) / 1000000), s.with_client,
+	SAY("%u pictures in %u ms, %u with parts from SurfaceFlinger, %u after a question, each %u us of work, %u us with waiting, %u pixels", s.pictures, (unsigned int)((t - s.since) / 1000000), s.with_client, s.validated,
 	    (unsigned int)(s.work_ns / 1000 / s.pictures), (unsigned int)(s.ns / 1000 / s.pictures), s.pixels / s.pictures);
 	s.since = t;
 	for (int i = 0; i < s.count; i++) {
@@ -534,7 +539,7 @@ static void log_numbers(void)
 		SAY("  type %d blend %d alpha %.2f transform %d frame %d,%d-%d,%d crop %.1f,%.1f-%.1f,%.1f format %x, %d visible parts", l->type, l->blend, l->alpha, l->transform, l->frame.x1, l->frame.y1,
 		    l->frame.x2, l->frame.y2, l->crop.left, l->crop.top, l->crop.right, l->crop.bottom, usable(l->buffer) ? l->buffer->format : 0, l->visible.n);
 	}
-	s.pictures = s.with_client = s.pixels = s.ns = s.work_ns = 0;
+	s.pictures = s.with_client = s.validated = s.pixels = s.ns = s.work_ns = 0;
 }
 
 static hwc2_function_pointer_t function(dev *device, int32_t which)
@@ -555,7 +560,15 @@ static hwc2_function_pointer_t function(dev *device, int32_t which)
 	return NULL;
 }
 
-static void capabilities(dev *device, uint32_t *n, int32_t *out) { *n = 0; }
+/* SurfaceFlinger may ask for a picture at once, without a call of validate before, as long as the windows and their order stay. present() refuses if one of them cannot be drawn as before. That is one conversation less between two programs for each picture. */
+static void capabilities(dev *device, uint32_t *n, int32_t *out)
+{
+	char off[PROP_VALUE_MAX] = "";
+
+	__system_property_get("ro.a5100.validate", off);	/* 1: ask each time, as before */
+	if (out && *n) *out = HWC2_CAPABILITY_SKIP_VALIDATE;
+	*n = atoi(off) != 1;
+}
 
 /* The mode with square pixels if there is one (cxd90014_drm.c), or else the first one. */
 static int find_mode(uint32_t *crtc, uint32_t *connector, struct drm_mode_modeinfo *mode, struct drm_mode_modeinfo *full)	/* full: with all lines of the screen, if square pixels hide some */
