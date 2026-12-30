@@ -39,6 +39,7 @@ forget(struct sug_context *ctx, struct hash_entry *e)
    struct sug_linked *l = e->data;
    if (ctx->batch.linked == l)
       ctx->batch.linked = NULL;
+   ctx->dirty |= SUG_DIRTY_PROGRAM;
    sug_bo_reference(&l->bo, NULL);
    _mesa_hash_table_remove(ctx->linked, e);
    ralloc_free(l);
@@ -116,6 +117,8 @@ make(struct sug_context *ctx, struct sug_program *vs, struct sug_program *fs)
    }
 
    util_dynarray_init(&list, l);
+   if (!sug_room(&list, 4 * length + 2 * SUG_TABLE + 6 * SUG_CONSTANTS + 100))
+      return l;
    for (unsigned at = 0; at < length; at += 255) sug_after(&list, 0x458, at, code[at], 2 * MIN2(length - at, 255));
    sug_after(&list, 0x460, 0, table, entries);
    for (unsigned s = 0; s < 2; s++) {
@@ -159,6 +162,9 @@ sug_link(struct sug_context *ctx)
    struct hash_entry *e;
    struct sug_linked *l;
 
+   if (!(ctx->dirty & SUG_DIRTY_PROGRAM))
+      return ctx->now;
+   ctx->now = NULL;
    if (!ctx->vs || !ctx->fs)
       return NULL;
    for (int u = 0; u < SUG_UNITS; u++) {
@@ -184,7 +190,11 @@ sug_link(struct sug_context *ctx)
       *key = pair;
       _mesa_hash_table_insert(ctx->linked, key, l);
    }
-   return l->entries ? l : NULL;
+   if (l->entries) {
+      ctx->now = l;
+      ctx->dirty &= ~SUG_DIRTY_PROGRAM;
+   }
+   return ctx->now;
 }
 
 void

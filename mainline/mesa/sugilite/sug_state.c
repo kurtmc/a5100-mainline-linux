@@ -132,10 +132,17 @@ set_views(struct pipe_context *pctx, mesa_shader_stage stage, unsigned start, un
    struct sug_context *ctx = sug_context(pctx);
    if (stage != MESA_SHADER_FRAGMENT)
       return;
-   for (unsigned i = 0; i < count + unbind && start + i < SUG_UNITS; i++) pipe_sampler_view_reference(&ctx->views[start + i], v && i < count ? v[i] : NULL);
+   for (unsigned i = 0; i < count + unbind && start + i < SUG_UNITS; i++) {
+      struct pipe_sampler_view **old = &ctx->views[start + i], *new = v && i < count ? v[i] : NULL;
+      if (*old == new) continue;
+      /* a program is made for the order of the colours in the picture */
+      if (!*old || !new || (*old)->format != new->format || (*old)->swizzle_r != new->swizzle_r || (*old)->swizzle_g != new->swizzle_g || (*old)->swizzle_b != new->swizzle_b || (*old)->swizzle_a != new->swizzle_a)
+         ctx->dirty |= SUG_DIRTY_PROGRAM;
+      pipe_sampler_view_reference(old, new);
+      ctx->dirty |= SUG_DIRTY_TEX;
+   }
    ctx->num_views = 0;
    for (unsigned i = 0; i < SUG_UNITS; i++) if (ctx->views[i]) ctx->num_views = i + 1;
-   ctx->dirty |= SUG_DIRTY_TEX | SUG_DIRTY_PROGRAM;
 }
 
 void

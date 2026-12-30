@@ -34,6 +34,7 @@ struct sug_bo {
    struct sug_screen *screen;
    struct list_head link;       /* in the screen's list of unused ones */
    uint32_t handle, address, size;
+   uint32_t batch;              /* the number of the last batch that got it */
    uint64_t offset;
    uint8_t *map;
    bool shared;
@@ -194,6 +195,13 @@ struct sug_linked {
 struct sug_vertex_elements {
    unsigned count;
    struct pipe_vertex_element e[SUG_IO];
+   /* What vertex_streams() made of them last. The next draw often has the same with other addresses. */
+   struct {
+      unsigned inputs, streams; /* inputs is 0 if there is nothing */
+      uint32_t away[SUG_IO];    /* the address of each input less that of the first one */
+      uint8_t first[SUG_IO];    /* the input that each stream starts with */
+      uint32_t words[36];       /* registers 0x204 to 0x215 */
+   } layout;
 };
 
 /* Jobs are collected and go to the kernel together */
@@ -201,14 +209,15 @@ struct sug_batch {
    struct util_dynarray steps;  /* struct drm_sugilite_step */
    struct util_dynarray list;   /* of the draws after them. uint32_t pairs */
    struct set *bos;
-   struct pipe_framebuffer_state fb;
+   uint32_t number;             /* no other batch in the program has it */
    const struct sug_linked *linked;     /* the programs that are loaded at this point of the list */
    unsigned draws;
 };
 
 enum {
    SUG_DIRTY_FB = 1 << 0, SUG_DIRTY_VIEW = 1 << 1, SUG_DIRTY_RAST = 1 << 2, SUG_DIRTY_BLEND = 1 << 3, SUG_DIRTY_DSA = 1 << 4,
-   SUG_DIRTY_TEX = 1 << 5, SUG_DIRTY_VS_CONST = 1 << 6, SUG_DIRTY_FS_CONST = 1 << 7, SUG_DIRTY_PROGRAM = 1 << 8, SUG_DIRTY_ALL = ~0u,
+   SUG_DIRTY_TEX = 1 << 5, SUG_DIRTY_VS_CONST = 1 << 6, SUG_DIRTY_FS_CONST = 1 << 7, SUG_DIRTY_PROGRAM = 1 << 8,
+   SUG_DIRTY_LIST = SUG_DIRTY_PROGRAM - 1,      /* what a new list has to say */
 };
 
 struct sug_context {
@@ -236,6 +245,7 @@ struct sug_context {
    unsigned num_samplers, num_views;
    struct sug_shader *vs, *fs;
    struct hash_table *linked;
+   struct sug_linked *now;      /* what sug_link() found, as long as SUG_DIRTY_PROGRAM is not set */
 
    struct set *seen_by_others;  /* resources with lines that this context used since the last flush */
    struct sug_batch batch;

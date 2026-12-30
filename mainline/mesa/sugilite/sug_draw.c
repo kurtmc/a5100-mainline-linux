@@ -21,14 +21,20 @@
 #include "util/u_surface.h"
 #include "util/u_upload_mgr.h"
 
-enum { STREAM = 256 << 10 };
+enum { STREAM = 256 << 10, ROOM = 6 * SUG_CONSTANTS + 500 };     /* words of the list for one draw and the end */
 
 /* --- Jobs --- */
+
+static uint32_t batches;
 
 void
 sug_use(struct sug_context *ctx, struct sug_bo *bo)
 {
    bool found;
+
+   if (bo->batch == ctx->batch.number)
+      return;
+   bo->batch = ctx->batch.number;
    _mesa_set_search_or_add(ctx->batch.bos, bo, &found);
    if (!found)
       p_atomic_inc(&bo->reference.count);
@@ -111,7 +117,7 @@ sug_end_list(struct sug_context *ctx)
    util_dynarray_clear(&b->list);
    b->draws = 0;
    b->linked = NULL;
-   ctx->dirty = SUG_DIRTY_ALL;
+   ctx->dirty |= SUG_DIRTY_LIST;
 }
 
 void
@@ -144,6 +150,7 @@ sug_flush(struct sug_context *ctx)
       sug_bo_reference(&bo, NULL);
    }
    _mesa_set_clear(b->bos, NULL);
+   b->number = p_atomic_inc_return(&batches);
    util_dynarray_clear(&b->steps);
    if (fence)
       sug_fence_reference(&ctx->screen->base, &fence, NULL);
@@ -358,23 +365,48 @@ write_state(struct sug_context *ctx, const struct sug_linked *linked)
    if (dirty & SUG_DIRTY_VS_CONST) write_constants(ctx, l, 0, linked->vs, 0);
    if (dirty & SUG_DIRTY_FS_CONST) write_constants(ctx, l, 1, linked->fs, linked->fs_constants);
    if (dirty & SUG_DIRTY_TEX) write_textures(ctx, l, linked->fs->units);
-   ctx->dirty = 0;
+   ctx->dirty &= ~SUG_DIRTY_LIST;
 }
 
 /* --- Vertices --- */
 
 struct stream { uint32_t address; unsigned stride, count, element[SUG_IO], offset[SUG_IO]; };
 
+/* The usual case: all inputs come from buffers, at the same distances as for the draw before */
+static bool
+same_streams(struct sug_context *ctx, const struct sug_vertex_elements *e, unsigned inputs, int first)
+{
+   struct util_dynarray *l = &ctx->batch.list;
+   uint32_t at[SUG_IO];
+
+   if (e->layout.inputs != inputs)
+      return false;
+   for (unsigned i = 0; i < inputs; i++) {
+      const struct pipe_vertex_buffer *vb = &ctx->vb[e->e[i].vertex_buffer_index];
+      if (!vb->buffer.resource) return false;
+      at[i] = sug_resource(vb->buffer.resource)->bo->address + vb->buffer_offset + e->e[i].src_offset + first * (int)e->e[i].src_stride;
+      if (at[i] - at[0] != e->layout.away[i]) return false;
+   }
+   for (unsigned i = 0; i < inputs; i++) sug_use(ctx, sug_resource(ctx->vb[e->e[i].vertex_buffer_index].buffer.resource)->bo);
+   memcpy(sug_words(l, ARRAY_SIZE(e->layout.words)), e->layout.words, sizeof e->layout.words);
+   for (unsigned k = 0; k < e->layout.streams; k++) sug_reg(l, 0x216 + k, at[e->layout.first[k]]);
+   return true;
+}
+
 static bool
 vertex_streams(struct sug_context *ctx, const struct sug_linked *linked, int first, unsigned min, unsigned max)
 {
    struct util_dynarray *l = &ctx->batch.list;
-   const struct sug_vertex_elements *e = ctx->elements;
+   struct sug_vertex_elements *e = ctx->elements;
    struct stream s[SUG_IO + 1];
    unsigned streams = 0, inputs = MAX2(linked->vs->inputs, 1), number = 0, same = 0;
    uint32_t to[2] = { 0 }, type[2] = { 0 }, size = 0, offset[4] = { 0 }, many[2] = { 0 }, start[2] = { 0 }, stride[4] = { 0 };
-   uint8_t fixed[SUG_IO * 16] = { 0 };
+   uint8_t fixed[SUG_IO * 16];
+   bool usual = linked->vs->inputs == inputs && inputs <= e->count;     /* all inputs come from buffers */
+   uint32_t from[SUG_IO];
 
+   if (same_streams(ctx, e, inputs, first))
+      return true;
    for (unsigned i = 0; i < inputs; i++) {
       static const struct pipe_vertex_element nothing = { .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT };
       const struct pipe_vertex_element *x = i < linked->vs->inputs && i < e->count ? &e->e[i] : &nothing;
@@ -390,12 +422,14 @@ vertex_streams(struct sug_context *ctx, const struct sug_linked *linked, int fir
             /* farther apart than the chip can go */
             uint32_t address;
             uint8_t *copy = sug_stream(ctx, (max - min + 1) * align(bytes, 4), 16, &address);
-            const uint8_t *from = sug_bo_map(r->bo) + vb->buffer_offset + x->src_offset;
-            if (!copy || !from) return false;
-            for (unsigned v = min; v <= max; v++) memcpy(copy + (v - min) * align(bytes, 4), from + (first + (int)v) * (int64_t)step, bytes);
+            const uint8_t *there = sug_bo_map(r->bo) + vb->buffer_offset + x->src_offset;
+            if (!copy || !there) return false;
+            for (unsigned v = min; v <= max; v++) memcpy(copy + (v - min) * align(bytes, 4), there + (first + (int)v) * (int64_t)step, bytes);
             step = align(bytes, 4);
             at = address - min * step;
+            usual = false;
          }
+         from[i] = at;
          for (k = 0; k < streams; k++)
             if (s[k].stride == step && at >= s[k].address && at + bytes <= s[k].address + step) break;
          if (k == streams) s[streams++] = (struct stream){ .address = at, .stride = step };
@@ -404,6 +438,8 @@ vertex_streams(struct sug_context *ctx, const struct sug_linked *linked, int fir
          continue;
       }
       /* one value for all vertices */
+      usual = false;
+      memset(fixed + same, 0, 16);
       if (!same) s[SUG_IO] = (struct stream){ 0 };
       if (r) memcpy(fixed + same, sug_bo_map(r->bo) + vb->buffer_offset + x->src_offset, bytes);
       s[SUG_IO].element[s[SUG_IO].count] = i;
@@ -433,6 +469,7 @@ vertex_streams(struct sug_context *ctx, const struct sug_linked *linked, int fir
          offset[number / 4] |= s[k].offset[j] << number % 4 * 8;
       }
    }
+   e->layout.inputs = usual ? inputs : 0;
    for (int k = 0; k < 2; k++) sug_reg(l, 0x204 + k, to[k]);
    for (int k = 0; k < 2; k++) sug_reg(l, 0x206 + k, type[k]);
    sug_reg(l, 0x208, size);
@@ -441,6 +478,12 @@ vertex_streams(struct sug_context *ctx, const struct sug_linked *linked, int fir
    for (int k = 0; k < 2; k++) sug_reg(l, 0x20e + k, many[k]);
    for (int k = 0; k < 2; k++) sug_reg(l, 0x210 + k, start[k]);
    for (int k = 0; k < 4; k++) sug_reg(l, 0x212 + k, stride[k]);
+   if (usual) {
+      e->layout.streams = streams;
+      for (unsigned i = 0; i < inputs; i++) e->layout.away[i] = from[i] - from[0];
+      for (unsigned k = 0; k < streams; k++) e->layout.first[k] = s[k].element[0];
+      memcpy(e->layout.words, (const uint32_t *)util_dynarray_end(l) - ARRAY_SIZE(e->layout.words), sizeof e->layout.words);
+   }
    for (unsigned k = 0; k < streams; k++) sug_reg(l, 0x216 + k, s[k].address);
    return true;
 }
@@ -517,6 +560,7 @@ draw_one(struct sug_context *ctx, const struct pipe_draw_info *info, const struc
    if (ctx->fb.nr_cbufs && ctx->fb.cbufs[0].texture ? !sug_resource_tiles(ctx, sug_resource(ctx->fb.cbufs[0].texture), y0, y1, true) : !use_depth) return;
    if (use_depth && !sug_resource_tiles(ctx, sug_resource(ctx->fb.zsbuf.texture), 0, ~0, true)) { skip(ctx, "no memory"); return; }
 
+   if (!sug_room(l, ROOM)) { skip(ctx, "no memory"); return; }
    write_state(ctx, linked);
    for (unsigned i = 0; i < ctx->elements->count; i++) bounds |= ctx->elements->e[i].src_stride > 256;
    if (info->index_size) {
@@ -632,7 +676,7 @@ sug_context_create(struct pipe_screen *screen, void *priv, unsigned flags)
 
    ctx->screen = sug_screen(screen);
    ctx->in_fence = -1;
-   ctx->dirty = SUG_DIRTY_ALL;
+   ctx->dirty = SUG_DIRTY_LIST | SUG_DIRTY_PROGRAM;
    p->screen = screen;
    p->priv = priv;
    p->destroy = destroy;
@@ -646,6 +690,7 @@ sug_context_create(struct pipe_screen *screen, void *priv, unsigned flags)
    util_dynarray_init(&ctx->batch.steps, NULL);
    util_dynarray_init(&ctx->batch.list, NULL);
    ctx->batch.bos = _mesa_pointer_set_create(NULL);
+   ctx->batch.number = p_atomic_inc_return(&batches);
    ctx->seen_by_others = _mesa_pointer_set_create(NULL);
    slab_create_child(&ctx->transfers, &ctx->screen->transfers);
    sug_state_init(ctx);
