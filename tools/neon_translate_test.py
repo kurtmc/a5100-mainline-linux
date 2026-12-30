@@ -86,7 +86,8 @@ runs, at = [], 0
 while at < len(words) and len(runs) < count:
     n = rng.choice([1, 1, 2, 3, 5, 8])
     run = words[at:at + n]
-    if any(w & 0x0e000f00 == 0x0c000b00 for w in run):  # the VFP loads need an address that is a multiple of 4
+    # The VFP loads need an address that is a multiple of 4, and those of 32 and 64 bits become VFP loads: a compiler takes .8 or .16 for other addresses.
+    if any(w & 0x0e000f00 == 0x0c000b00 or not HAND and w >> 24 == 0xf4 and (w >> 10 & 3 if w >> 23 & 1 and w >> 10 & 3 != 3 else w >> 6 & 3) >= 2 for w in run):
         run = [w for w in run if w >> 24 != 0xf4 or w & 15 == 15]
     if run:
         runs.append(run)
