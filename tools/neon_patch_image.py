@@ -96,53 +96,59 @@ def work(job):
     return path, target if result else None, notes[-1] if notes and result else ""
 
 
-def main():
-    source, out = sys.argv[1:3]
-    prefix, profiles = (sys.argv[3], sys.argv[4:]) if len(sys.argv) > 3 else ("", [])
+def unpacked(source, folder, prefix, profiles):
+    """Takes all files of an image into folder, with the changes that belong to a single file, and says what work() has to do."""
     seeds = collections.defaultdict(set)
     for p in profiles:
         for line in open(p):
             f = line.split()
             if len(f) == 6 and f[5].startswith(prefix + "/"):
                 seeds[f[5][len(prefix):]].add((int(f[2], 16), int(f[3] == "t")))
+    os.mkdir(f"{folder}/tree")
+    os.mkdir(f"{folder}/new")
+    debugfs(source, [f"rdump / {folder}/tree"])
+    for path, hooks in HOOKS.items():
+        if os.path.exists(folder + "/tree" + path):
+            with open(folder + "/tree" + path, "rb") as f:
+                data = android_hooks.hooked(f.read(), f"{neon_translate.PROJECT}/mainline/android/{hooks}")
+            with open(folder + "/tree" + path, "wb") as f:
+                f.write(data)
+    for path, fix in android_fixes.FIXES.items():
+        if os.path.exists(folder + "/tree" + path):
+            with open(folder + "/tree" + path, "rb") as f:
+                data = fix(f.read())
+            with open(folder + "/tree" + path, "wb") as f:
+                f.write(data)
+    for path in C_LIBRARIES:
+        if os.path.exists(folder + "/tree" + path):
+            with open(folder + "/tree" + path, "rb") as f:
+                data = android_memory.patched(f.read())
+            with open(folder + "/tree" + path, "wb") as f:
+                f.write(data)
+    others = shared(source)
+    jobs = []
+    for d, _, files in os.walk(f"{folder}/tree"):
+        for name in files:
+            p = os.path.join(d, name)
+            if os.path.islink(p) or name.endswith((".art", ".vdex")):
+                continue
+            with open(p, "rb") as f:
+                head = f.read(20)
+            if head[:6] == b"\x7fELF\x01\x01" and head[18:20] == b"\x28\x00" and head[16] in (2, 3) or name.endswith((".odex", ".oat")):
+                path = p[len(f"{folder}/tree"):]
+                # Where the system image has a link to the directory of an APEX, the profile has another name for the same file.
+                jobs.append((path, p, f"{folder}/new/{len(jobs)}", sorted(seeds.get(path.removeprefix("/system") if path.startswith("/system/apex/") else path, ()))))
+    jobs.sort(key=lambda j: -os.path.getsize(j[1]))
+    return jobs, others
+
+
+def main():
+    source, out = sys.argv[1:3]
+    prefix, profiles = (sys.argv[3], sys.argv[4:]) if len(sys.argv) > 3 else ("", [])
     start = time.time()
     os.makedirs(CACHE, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="patch", dir=os.path.dirname(os.path.abspath(out))) as folder:
-        os.mkdir(f"{folder}/tree")
-        os.mkdir(f"{folder}/new")
-        debugfs(source, [f"rdump / {folder}/tree"])
-        for path, hooks in HOOKS.items():
-            if os.path.exists(folder + "/tree" + path):
-                with open(folder + "/tree" + path, "rb") as f:
-                    data = android_hooks.hooked(f.read(), f"{neon_translate.PROJECT}/mainline/android/{hooks}")
-                with open(folder + "/tree" + path, "wb") as f:
-                    f.write(data)
-        for path, fix in android_fixes.FIXES.items():
-            if os.path.exists(folder + "/tree" + path):
-                with open(folder + "/tree" + path, "rb") as f:
-                    data = fix(f.read())
-                with open(folder + "/tree" + path, "wb") as f:
-                    f.write(data)
-        for path in C_LIBRARIES:
-            if os.path.exists(folder + "/tree" + path):
-                with open(folder + "/tree" + path, "rb") as f:
-                    data = android_memory.patched(f.read())
-                with open(folder + "/tree" + path, "wb") as f:
-                    f.write(data)
-        others = shared(source)
-        jobs = []
-        for d, _, files in os.walk(f"{folder}/tree"):
-            for name in files:
-                p = os.path.join(d, name)
-                if os.path.islink(p) or name.endswith((".art", ".vdex")):
-                    continue
-                with open(p, "rb") as f:
-                    head = f.read(20)
-                if head[:6] == b"\x7fELF\x01\x01" and head[18:20] == b"\x28\x00" and head[16] in (2, 3) or name.endswith((".odex", ".oat")):
-                    path = p[len(f"{folder}/tree"):]
-                    # Where the system image has a link to the directory of an APEX, the profile has another name for the same file.
-                    jobs.append((path, p, f"{folder}/new/{len(jobs)}", sorted(seeds.get(path.removeprefix("/system") if path.startswith("/system/apex/") else path, ()))))
-        jobs.sort(key=lambda j: -os.path.getsize(j[1]))
+        jobs, others = unpacked(source, folder, prefix, profiles)
         done, failed, grown = [], [], 0
         with ProcessPoolExecutor(int(os.environ.get("JOBS", 14)), initializer=globals().update, initargs=({"OTHERS": others},)) as pool:
             for r in as_completed([pool.submit(work, j) for j in jobs]):
