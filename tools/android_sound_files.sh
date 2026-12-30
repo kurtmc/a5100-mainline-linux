@@ -8,5 +8,6 @@ cat > "$d/load.sh" <<'S'
 # Some may be loaded already. Whatever fails, Android starts, then without sound.
 for m in soundcore snd snd-timer snd-pcm sound-cxd90014; do [ -d /sys/module/$(echo $m | tr - _) ] || insmod /sound/$m.ko; done
 [ -c /dev/snd/controlC0 ] && /sound/beep volume "$1"
+chown 0:1005 /dev/snd/* 2> /dev/null; chmod 660 /dev/snd/* 2> /dev/null  # boot.sh does that, too, but this may run later
 S
 PATH=$p/vendor/hosttools/root/usr/bin:$PATH mkfs.erofs --quiet --all-root -zlz4hc,12 "$out" "$d"; ls -l "$out"

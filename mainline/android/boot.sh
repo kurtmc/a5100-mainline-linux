@@ -32,8 +32,9 @@ for n in /dev/dma_heap/*; do [ -e "$n" ] && { touch $r$n; mount --bind $n $r$n; 
 for d in tmp var run mnt_extra; do mount -t tmpfs -o mode=755 $d $r/$d; done
 # Android draws straight to the display driver (screen.c) and reads the touch panel and the buttons itself. 1004 is its group for input devices.
 for n in dri input; do [ -d /dev/$n ] && { mkdir $r/dev/$n; mount --bind /dev/$n $r/dev/$n; }; done
-# Sound (mainline/android/sound.c). If the card's driver is loaded later, its files appear in this folder, and their rights have to be set then. 1005 is Android's group for sound.
-mkdir -p /dev/snd $r/dev/snd; mount --bind /dev/snd $r/dev/snd; chown 0:1005 /dev/snd/* 2> /dev/null; chmod 660 /dev/snd/* 2> /dev/null
+# Sound (mainline/android/sound.c). If the card's driver is loaded later, its files appear in this folder, and their rights have to be set then. 1005 is Android's group for sound. The file "stays" keeps the kernel from
+# removing the folder with the driver: Android would not see the new one.
+mkdir -p /dev/snd $r/dev/snd; touch /dev/snd/stays; mount --bind /dev/snd $r/dev/snd; chown 0:1005 /dev/snd/* 2> /dev/null; chmod 660 /dev/snd/* 2> /dev/null
 chmod 666 /dev/dri/card0; chown 0:1004 /dev/input/event*; chmod 660 /dev/input/event*
 # Android remembers what is in each app and looks only whether a file is newer, but all files of the image have the same date. So it has to forget everything when the image is a new one (it has another UUID).
 id=$(dd if="$(arg system)" bs=16 skip=67 count=1 2> /dev/null | od -An -tx1 | tr -d ' ')
