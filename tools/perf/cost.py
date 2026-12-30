@@ -23,7 +23,7 @@ TURNS = f"{os.path.dirname(ROOT)}/TURNS"  # who runs now, if several machines on
 THREAD = np.dtype([("tid", "<u4"), ("tgid", "<u4"), ("name", "S16")])
 COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("waits", "<i2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "stream", "jumps")])
 PRICES = ["instruction", "near", "far", "store_near", "store_far", "ahead", "walk", "divide", "clock"]
-LATER = ["code_near", "code_far", "wrong", "indirect"]  # prices that came with model 3
+LATER = ["code_near", "code_far", "wrong", "indirect", "trap"]  # prices that came with model 3
 MODELS = {0x74736F63: 1, 0x32736F63: 2, 0x33736F63: 3}  # what a result file begins with
 KERNEL = 0xC0000000
 
@@ -231,7 +231,7 @@ def read(path):
     return t, np.frombuffer(data, COUNT, counts, at + t.nbytes), price
 
 
-COLUMNS = ["ms", "code", "instr", "near", "far", "ahead", "store", "walks", "divides", "calls", "waits", "jumps"]  # part of ms: waits for results (model 2: of floating point only. 3: less what starts together with the instruction before), and jumps, what the processor has nothing to do after a branch
+COLUMNS = ["ms", "code", "instr", "near", "far", "ahead", "store", "walks", "divides", "calls", "waits", "jumps"]  # part of ms: waits for results (model 2: of floating point only. 3: less what starts together with the instruction before), and jumps, what a branch or an entry into the kernel costs beyond its instructions
 
 
 def columns(c, p):

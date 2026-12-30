@@ -37,12 +37,13 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 
 /* What one costs in ns: an instruction, or each word of those that move several; a line from the second cache, from memory, and one that was fetched ahead; writing to a line that is not in the first cache (the write buffer hides most of it, and all of it if line follows line); a page that the TLB does not know; a division that the A5 has to do in software;
- * the same lines for code; a branch that goes the other way than the last times; a jump to an address in a register, which the A5 does not know before.
+ * the same lines for code; a branch that goes the other way than the last times;  a jump to an address in a register, which the A5 does not know before;
+ * a system call, interrupt or fault: getpid takes 635 ns on the camera and its instructions explain 337. The emulated processor is an A15, for which the kernel runs a loop at each entry against Spectre-BHB that the A5 does not need: 90 ns of the missing 298 are that loop.
  * Measured on the camera with tools/cost_loops.c (its table: tools/cost_loops.txt): all but store_near, store_far, walk alone and divide, which are guessed. That writing line after line costs nothing more: mainline/initramfs/speed.c. */
-static struct { u32 instruction, near, far, store_near, store_far, ahead, walk, divide, clock, code_near, code_far, wrong, indirect; } price, usual = { 2, 41, 215, 20, 100, 49, 30, 80, 1, 46, 222, 14, 12 };
+static struct { u32 instruction, near, far, store_near, store_far, ahead, walk, divide, clock, code_near, code_far, wrong, indirect, trap; } price, usual = { 2, 41, 215, 20, 100, 49, 30, 80, 1, 46, 222, 14, 12, 208 };
 static const struct { const char *name; size_t at; } names[] = {
 #define P(x) { #x, offsetof(typeof(price), x) }
-	P(instruction), P(near), P(far), P(store_near), P(store_far), P(ahead), P(walk), P(divide), P(clock), P(code_near), P(code_far), P(wrong), P(indirect)
+	P(instruction), P(near), P(far), P(store_near), P(store_far), P(ahead), P(walk), P(divide), P(clock), P(code_near), P(code_far), P(wrong), P(indirect), P(trap)
 };
 
 struct count { u32 thread, pc; unsigned short instructions, words, divides; short waits; u64 runs; u32 code_near, code_far, near, far, store_near, store_far, ahead, walks, stream, jumps; };	/* one piece of code in one thread. cost.py reads it */
@@ -350,6 +351,7 @@ static void run(unsigned v, void *data)
 	if (c->last) jump(c, b);
 	c->last = b; c->fetched += b->fetches;
 	c->now = n;
+	if (b->pc >> 5 == 0xffff0000 >> 5) { c->ns += price.trap; n->jumps += price.trap; }	/* the vectors */
 	n->runs++;
 	c->ns += (b->instructions + b->words + b->waits) * price.instruction + b->divides * price.divide;
 	for (u32 k = 0; k < b->lines; k++) fetch(c, n, b->line + k);
@@ -392,7 +394,7 @@ static void touch(unsigned v, qemu_plugin_meminfo_t info, u64 address, void *non
 /* What an instruction does besides one step: a division, or moving more than one word */
 /*
  * Floating point: the A5 starts one instruction each cycle, but a result cannot be used at once. How long that takes was measured on the camera (tools/cost_loops.txt),
- * and what is not in that table is from GCC's description of the A5 (gcc/config/arm/cortex-a5.md): double division, double multiply and add. ARM's manual of the unit does not say it. What an instruction waits for is
+ * and what is not in that table is from GCC's description of the A5 (gcc/config/arm/cortex-a5.md): double multiply and add, and double division, with the 4 cycles added that single division takes longer on the camera than there. ARM's manual of the unit does not say it. What an instruction waits for is
  * worked out within a block only, so a loop that needs the results of its round before seems too cheap.
  */
 /* The cycle from which on something can be used: a register of floating point, one of the processor in an addition, shifted or multiplied, as an address. single: the last instruction took one cycle, a branch can start with it */
@@ -529,7 +531,7 @@ static void integers(const char *text, u32 words, int is_float, u32 w, struct bl
 	case MULTIPLY: for (int k = strlen(base) > 4 && base[3] == 'l' && base[4] == 'l' ? 2 : 1; k < n; k++) WAIT(t->shifted[out[k]]); break;
 	case SHIFT: for (int k = parts > 1 || n > 1; k < n; k++) WAIT(t->shifted[out[k]]); break;
 	default:
-		if (starts(base, "dmb") || starts(base, "dsb")) { if (t->loaded) WAIT(t->loaded + 5); break; }
+		if (starts(base, "dmb") || starts(base, "dsb")) { if (t->loaded) WAIT(t->loaded + 4); break; }
 		for (int k = what != COMPARE && what != BRANCH && !starts(base, "cb") && (parts > 1 || starts(base, "mov") || starts(base, "mvn") || starts(base, "mr")) && !starts(base, "movt"); k < n; k++) WAIT(out[k] == bent_one && k == n - 1 ? t->shifted[out[k]] : t->plain[out[k]]);
 	}
 	b->waits += start - t->now + later;
@@ -537,8 +539,8 @@ static void integers(const char *text, u32 words, int is_float, u32 w, struct bl
 #define READY(r, x, y, z) do { t->plain[r] = x; t->shifted[r] = y; t->address[r] = z; } while (0)
 	if (what == LOAD) {
 		for (int k = first; k < n; k++) { u32 at = start + (n - first > 1 ? k - first : 0); READY(out[k], at + 2, at + 3, at + 3); }
-		t->loaded = end - 1 ? end - 1 : 1;
-	} else if (starts(base, "strex")) { READY(out[0], end, end + 1, end + 2); t->loaded = start + 6; }
+		t->loaded = end;
+	} else if (starts(base, "strex")) { READY(out[0], end, end + 1, end + 2); t->loaded = start + 7; }
 	else if (what == MULTIPLY) for (int k = 0; k < (strlen(base) > 4 && base[4] == 'l' ? 2 : 1) && k < n; k++) READY(out[k], start + 2, start + 3, start + 4);
 	else if (what != STORE && what != COMPARE && what != BRANCH && n && !starts(base, "cb") && !starts(base, "mcr")) READY(out[0], end, end + 1, end + 2);
 	if (back && n_address) READY(address[0], end, end + 1, end + 2);
