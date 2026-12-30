@@ -3,13 +3,13 @@
 
 LIBRARIES is a folder with libEGL_mesa.so, libGLESv1_CM_mesa.so, libGLESv2_mesa.so and libgallium_dri.so (mainline/mesa/README.md). mainline/android/boot.sh lays the files over those of the
 system and vendor images when the driver of the chip is there. libhwui.so and surfaceflinger are the ones of LineageOS, translated to code without NEON but without the functions of
-mainline/android/hwui_cpu.cc and renderengine_cpu.cc, which draw with the processor, and with those of hwui_matrix.cc. libjpeg.so is only newer than in the system image: the profile of a run with the chip found more NEON in it."""
+mainline/android/hwui_cpu.cc and renderengine_cpu.cc, which draw with the processor, and with those of hwui_matrix.cc and hwui_tree.cc. libjpeg.so is only newer than in the system image: the profile of a run with the chip found more NEON in it."""
 import collections, os, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_fixes, android_hooks, neon_translate, neon_patch_image as image
 
 SYSTEM = ("/system/lib/libhwui.so", "/system/bin/surfaceflinger", "/system/lib/libjpeg.so")
-SKIA = SYSTEM[:2]  # both have a copy of Skia
+SKIA = {SYSTEM[0]: ["hwui_matrix.cc", "hwui_tree.cc", "hwui_ripple.cc", "hwui_queue.cc"], SYSTEM[1]: ["hwui_matrix.cc"]}  # both have a copy of Skia
 
 
 def main():
@@ -26,7 +26,7 @@ def main():
             image.debugfs(f"{p}/vendor/android/img/system.img", [f"dump {path} {to}"])
             data = open(to, "rb").read()
             if path in android_fixes.FIXES: data = android_fixes.FIXES[path](data)
-            if path in SKIA: data = android_hooks.hooked(data, f"{p}/mainline/android/hwui_matrix.cc")
+            if path in SKIA: data = android_hooks.hooked(data, *(f"{p}/mainline/android/{x}" for x in SKIA[path]))
             open(to, "wb").write(data)
             _, target, note = image.work((path, to, f"{folder}/new", sorted(seeds.get(path, ()))))
             if not target: sys.exit(f"{path}: {note}")

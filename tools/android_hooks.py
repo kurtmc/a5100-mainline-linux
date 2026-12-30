@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Put C++ functions into an Android library in place of its own ones: android_hooks.py IN.so SOURCE.cc OUT.so
+"""Put C++ functions into an Android library in place of its own ones: android_hooks.py IN.so SOURCE.cc... OUT.so
 
 The source says by the names of its functions what they replace: see mainline/android/hwui_cpu.cc. The library must have a .gnu_debugdata section, where Android keeps the names of the local functions."""
 import lzma, os, re, struct, subprocess, sys, tempfile
@@ -9,7 +9,13 @@ import neon_translate as nt
 NDK = os.environ.get("NDK", os.path.expanduser("~/Android/Sdk/ndk/28.2.13676358")) + "/toolchains/llvm/prebuilt/linux-x86_64/bin"
 SOURCES = f"{nt.PROJECT}/vendor/android/src/lineage"
 FLAGS = ["--target=armv7a-linux-androideabi33", "-mcpu=cortex-a5", "-mfpu=vfpv4-d16", "-mfloat-abi=softfp", "-mthumb", "-O2", "-fpic", "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-stack-protector",
-         "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-jump-tables", "-fno-threadsafe-statics", "-DSK_BUILD_FOR_ANDROID", "-DNDEBUG", "-mllvm", "-post-RA-scheduler=0", f"-I{SOURCES}/skia", f"-I{SOURCES}/skia/android", f"-I{SOURCES}/skia/include/config", "-Wall", "-Wno-unused-parameter"]
+         "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-jump-tables", "-fno-threadsafe-statics", "-DSK_BUILD_FOR_ANDROID", "-DNDEBUG", "-mllvm", "-post-RA-scheduler=0", f"-I{SOURCES}/skia", f"-I{SOURCES}/skia/android", f"-I{SOURCES}/skia/include/config", "-Wall", "-Wno-unused-parameter", "-Wno-inconsistent-missing-override"]
+# Sources that use hwui's own headers. hwui_headers/ stands in for headers whose real ones want half of Android or don't compile with the C++ library of the NDK.
+HWUI = ["-std=c++20", "-DLOG_TAG=\"hwui\"", "-fvisibility=hidden", f"-I{nt.PROJECT}/mainline/android/hwui_headers", *(f"-I{SOURCES}/{x}" for x in (
+    "base/libs/hwui", *(f"skia/{y}" for y in ("include/core", "include/private", "include/gpu", "include/effects", "include/utils", "include/android", "include/pathops", "src/core")),
+    "native/libs/ui/include", "native/libs/math/include", "native/libs/arect/include", "native/libs/nativebase/include", "native/libs/nativewindow/include")),
+    *(f"-I{nt.PROJECT}/vendor/android/src/aosp/{x}/include" for x in ("core/libutils", "core/libcutils", "core/libsystem", "libbase"))]
+EXTRA = {"hwui_tree.cc": HWUI, "hwui_ripple.cc": HWUI, "hwui_queue.cc": HWUI}
 
 
 def names(elf):
@@ -39,16 +45,18 @@ def names(elf):
     return found
 
 
-def hooked(data, source, report=print):
+def hooked(data, *sources, report=print):
     elf = nt.Elf(data)
     known = names(elf)
     loads = [k for k, h in enumerate(elf.ph) if h[0] == 1]
     writable = elf.ph[loads[-1]]
     variables = writable[2] + writable[5] + 15 & ~15  # behind the variables of the library
     with tempfile.TemporaryDirectory(prefix="hooks") as folder:
-        subprocess.run([f"{NDK}/clang++", *FLAGS, *os.environ.get("HOOK_FLAGS", "").split(), "-c", source, "-o", f"{folder}/hooks.o"], check=True)
-        said = [x.split() for x in subprocess.run(["llvm-nm", f"{folder}/hooks.o"], capture_output=True, text=True, check=True).stdout.splitlines()]
-        missing = [x[1] for x in said if x[0] == "U"]
+        objects = [f"{folder}/{k}.o" for k in range(len(sources))]
+        for source, to in zip(sources, objects):
+            subprocess.run([f"{NDK}/clang++", *FLAGS, *EXTRA.get(os.path.basename(source), ()), *os.environ.get("HOOK_FLAGS", "").split(), "-c", source, "-o", to], check=True)
+        said = [x.split() for x in subprocess.run(["llvm-nm", *objects], capture_output=True, text=True, check=True).stdout.splitlines()]
+        missing = sorted({x[1] for x in said if x and x[0] == "U"})
         ours = [x[2] for x in said if len(x) == 3 and re.match("(hook|virtual|calls)__", x[2])]
         base = max(variables + 4096, len(data)) + 0xfff & ~0xfff
         header = 32 * (elf.phnum + 1)
@@ -61,7 +69,7 @@ def hooked(data, source, report=print):
             subprocess.run([f"{NDK}/clang", "--target=armv7a-linux-androideabi33", "-c", f"{folder}/names.s", "-o", f"{folder}/names.o"], check=True)
             with open(f"{folder}/link.ld", "w") as f:
                 f.write(f"SECTIONS {{ . = 0x{base + header + moved:x}; .text : {{ *(.text .text.*) *(.rodata .rodata.*) *(.got .got.*) }} . = 0x{variables + moved:x}; .bss (NOLOAD) : {{ *(.bss .bss.*) }} /DISCARD/ : {{ *(.ARM.*) *(.comment) *(.note*) }} }}")
-            subprocess.run(["ld.lld", "--pic-veneer", "-T", f"{folder}/link.ld", "-e", "0", "--no-warn-mismatch", "-o", f"{folder}/all.elf", f"{folder}/hooks.o", f"{folder}/names.o", builtins], check=True)
+            subprocess.run(["ld.lld", "--pic-veneer", "-T", f"{folder}/link.ld", "-e", "0", "--no-warn-mismatch", "-o", f"{folder}/all.elf", *objects, f"{folder}/names.o", builtins], check=True)
             subprocess.run(["llvm-objcopy", "-O", "binary", "-j", ".text", f"{folder}/all.elf", f"{folder}/all.bin"], check=True)
             with open(f"{folder}/all.bin", "rb") as f:
                 return f.read()
@@ -127,6 +135,6 @@ def call(at, to):
 
 
 if __name__ == "__main__":
-    result = hooked(open(sys.argv[1], "rb").read(), sys.argv[2])
-    with open(sys.argv[3], "wb") as f:
+    result = hooked(open(sys.argv[1], "rb").read(), *sys.argv[2:-1])
+    with open(sys.argv[-1], "wb") as f:
         f.write(result)

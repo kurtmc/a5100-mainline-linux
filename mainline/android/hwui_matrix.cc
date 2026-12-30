@@ -1,14 +1,20 @@
 // Skia's arithmetic with 4x4 matrices for a processor without NEON.
 //
 // In libhwui.so these functions are NEON code. tools/neon_translate.py translates that instruction by instruction, which is right but slow: scrolling through Settings spent 4.5 ms of each picture in
-// the four functions here. They give the same results as the originals, except that a
+// the first four functions here, and the others came next. They give the same results as the originals, except that a
 // zero can be -0 instead of 0, and that numbers below 1.2e-38 are not taken for 0 (tools/hwui_matrix_test.sh compares them).
 // tools/android_hooks.py puts them into the library. The names say what they replace, see hwui_cpu.cc.
 #include "include/core/SkM44.h"
 #include "include/core/SkPath.h"
 #include "include/private/SkVx.h"
 #include "src/core/SkMatrixPriv.h"
+#include "src/core/SkMatrixInvert.h"
 #include "src/core/SkPathPriv.h"
+#define private public
+#define protected public
+#include "src/core/SkDevice.h"
+#undef private
+#undef protected
 
 #pragma STDC FP_CONTRACT OFF  // NEON's vmla rounds twice
 
@@ -134,4 +140,36 @@ extern "C" bool hook___ZNK8SkMatrix7mapRectEP6SkRectRKS0_22SkApplyPerspectiveCli
     m->mapPoints(quad, quad, 4);
     to->setBoundsNoCheck(quad, 4);
     return m->rectStaysRect();
+}
+
+// Nearly everything in a window is only moved. Of numbers that are not finite the original makes a matrix that cannot be inverted.
+extern "C" float calls___Z17SkInvert4x4MatrixPKfPf(const float* m, float* to) {
+    if (!to || !flat(m) || (bits(m)[0] ^ ONE) | bits(m)[1] | bits(m)[4] | (bits(m)[5] ^ ONE) || !finite(m[12] + m[13])) return SkInvert4x4Matrix(m, to);
+    float x = 0.f - m[12], y = 0.f - m[13];
+    for (int k = 0; k < 16; k++) to[k] = k % 5 ? 0.f : 1.f;
+    to[12] = x; to[13] = y;
+    return 1;
+}
+
+extern "C" bool hook___ZN6SkRect9intersectERKS_(SkRect* a, const SkRect& b) {
+    float l = most(b.fLeft, a->fLeft), t = most(b.fTop, a->fTop), r = least(b.fRight, a->fRight), e = least(b.fBottom, a->fBottom);
+    if (!(l < r && t < e)) return false;
+    a->setLTRB(l, t, r, e);
+    return true;
+}
+
+static inline uint32_t byte(float part) {
+    float x = part * 255.f + .5f;
+    return x >= 255.f ? 255 : x > 0 ? (uint32_t)x : 0;
+}
+
+extern "C" uint32_t hook___ZNK8SkRGBA4fIL11SkAlphaType3EE12toBytes_RGBAEv(const float* c) { return byte(c[0]) | byte(c[1]) << 8 | byte(c[2]) << 16 | byte(c[3]) << 24; }
+extern "C" uint32_t hook___ZNK8SkRGBA4fIL11SkAlphaType3EE9toSkColorEv(const float* c) { return byte(c[2]) | byte(c[1]) << 8 | byte(c[0]) << 16 | byte(c[3]) << 24; }
+
+extern "C" void hook___ZN12SkBaseDevice12setGlobalCTMERK5SkM44(SkBaseDevice* d, const SkM44& ctm) {
+    float *to = reinterpret_cast<float*>(&d->fLocalToDevice), *own = reinterpret_cast<float*>(&d->fGlobalToDevice);
+    memcpy(to, &ctm, sizeof(ctm));
+    if (!flat(to)) d->fLocalToDevice.normalizePerspective();
+    if (!flat(to) || !flat(own) || (bits(own)[0] ^ ONE) | bits(own)[1] | bits(own)[4] | (bits(own)[5] ^ ONE) | bits(own)[12] | bits(own)[13]) hook___ZN5SkM449setConcatERKS_S1_(to, own, to);
+    d->fLocalToDevice33 = d->fLocalToDevice.asM33();
 }
