@@ -27,9 +27,9 @@ class Workload:
         pass
 
     def settle(self, m, busy=30, seconds=90):
-        """Waits until the processors were busy for less than so many percent of 2 s. A fixed time is not enough: while nothing is counted, the emulated machine is much slower than its clock"""
+        """Waits until the processors were busy for less than so many percent of 2 s. A fixed time is not enough: while nothing is counted, the emulated machine is much slower than its clock. Live view never lets it be quiet: there 12 s have to do"""
         out = m.root(f"""i=0; while [ $i -lt {seconds // 2} ]; do set -- $(grep '^cpu ' /proc/stat); a=$(($2+$3+$4+$7+$8)); b=$(($5+$6)); sleep 2; set -- $(grep '^cpu ' /proc/stat); a=$(($2+$3+$4+$7+$8-a)); b=$(($5+$6-b)); [ $((100*a)) -lt $(({busy}*(a+b+1))) ] && break; i=$((i+1)); done; echo settled after $i""", seconds + 30)
-        if number(out) >= seconds // 2:
+        if number(out) >= seconds // 2 and seconds > 12:
             print(f"   the machine was still more than {busy}% busy after {seconds} s", flush=True)
 
     def app(self, m, **settings):
@@ -39,7 +39,7 @@ class Workload:
         m.user(f"am force-stop {APP}")
         m.inside(f"mkdir -p {d}/shared_prefs; echo '<?xml version=\"1.0\" encoding=\"utf-8\"?><map>{lines}</map>' > {d}/shared_prefs/settings.xml; chown -R $(stat -c %u:%g {d}) {d}/shared_prefs; chmod 771 {d}/shared_prefs; chmod 660 {d}/shared_prefs/settings.xml")
         m.user(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; for i in $(seq 60); do dumpsys activity {APP}/.CameraActivity | grep -q 'a5100 ready: true' && break; sleep 0.5; done", 90)
-        self.settle(m, 60)
+        self.settle(m, 60, 12)
 
     def state(self, m):
         return dict(re.findall(r"a5100 (\w+): ([^\r\n]*)", m.user(f"dumpsys activity {APP}/.CameraActivity")))
@@ -114,6 +114,13 @@ class Flick(Workload):
                       ["Settings drew only %d pictures" % drawn if drawn < 5 * 2 * self.FLICKS else "", "the list of Settings is not in front any more: it was a tap" if not self.look(m) else ""])
 
 
+class Drag(Flick):
+    """The list of Settings, pulled up and down four times with a slow finger: the same steps as in the camera's profile of 29 Dec"""
+
+    def flick(self, m, times):
+        m.user(f"for i in $(seq {4 if times > 1 else 1}); do cmd input swipe 320 270 320 90 900; cmd input swipe 320 90 320 270 900; done", 90)
+
+
 class Live(Workload):
     """The a5100 app shows live view, and nobody touches anything. Cost per second"""
 
@@ -122,7 +129,7 @@ class Live(Workload):
 
     def ready(self, m):
         m.user(f"am start -W -n {APP}/.CameraActivity > /dev/null")
-        self.settle(m, 60)
+        self.settle(m, 60, 12)
 
     def go(self, m, seconds=6):
         newest = f"{UPTIME}; od -An -tu4 -j60 -N4 /dev/a5100/live"
@@ -146,7 +153,7 @@ class Menu(Workload):
 
     def ready(self, m):
         m.user(f"am start -W -n {APP}/.CameraActivity > /dev/null")
-        self.settle(m, 60)
+        self.settle(m, 60, 12)
         m.inside("logcat -c")  # as root: the user shell here is not in the group that may read what others log
 
     def go(self, m):
@@ -171,7 +178,7 @@ class Photo(Workload):
 
     def ready(self, m):
         m.user(f"am start -W -n {APP}/.CameraActivity > /dev/null")
-        self.settle(m, 60)
+        self.settle(m, 60, 12)
         self.before = number(m.inside(f"{self.FILES}; echo $#"))
 
     def go(self, m):
@@ -187,4 +194,4 @@ class Photo(Workload):
                       ["no photo" if after <= self.before or self.before < 0 else "", "the file is empty" if not re.search(r"\s[1-9]\d{4,}\s", size) else ""])
 
 
-ALL = {"idle": Idle(), "settings": Start(f"{SETTINGS}/.Settings"), "app": Start(f"{APP}/.CameraActivity"), "flick": Flick(), "live": Live(), "menu": Menu(), "photo": Photo()}
+ALL = {"idle": Idle(), "settings": Start(f"{SETTINGS}/.Settings"), "app": Start(f"{APP}/.CameraActivity"), "flick": Flick(), "drag": Drag(), "live": Live(), "menu": Menu(), "photo": Photo()}

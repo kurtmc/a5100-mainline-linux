@@ -7,7 +7,7 @@ cost.py boot                     starts a machine and counts from the kernel on 
 cost.py show FILE [FILE]         the tables of a saved result again, or of two results the difference
 Results are saved in build/cost/WORKLOAD[-LABEL].json.
 
-The columns: ms = what a Cortex-A5 with 504 MHz would need: 2 ns for each instruction and each further word of those that move several, 43 ns for a line from the second cache, 185 ns from memory, 53 ns if it was fetched ahead, and so on (cost.c). The sum is only a guide: compare it with itself.
+The columns: ms = what a Cortex-A5 with 504 MHz would need: 2 ns for each instruction and each further word of those that move several, 43 ns for a line from the second cache, 185 ns from memory, 53 ns if it was fetched ahead, and so on (cost.c), and what floating point waits for its own results (waits, also in ms). The sum is only a guide: compare it with itself.
 M instr = million instructions. near, far, ahead = thousands of lines from the second cache, from memory, from memory but fetched ahead. "code": how much of the ms is waiting for code. calls = how often the function began."""
 import collections, glob, hashlib, json, os, re, socket, statistics, subprocess, sys, time
 import numpy as np
@@ -21,7 +21,7 @@ SAVED, FILES = f"{ROOT}/build/cost", "/dev/shm/a5100-cost-files"  # the names of
 CONTROL = os.environ.get("COST", f"/dev/shm/a5100-swarm-{os.path.basename(ROOT)}/instructions")
 TURNS = f"{os.path.dirname(ROOT)}/TURNS"  # who runs now, if several machines on this computer take turns. The others stand still, with their clock
 THREAD = np.dtype([("tid", "<u4"), ("tgid", "<u4"), ("name", "S16")])
-COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("none", "<u2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "stream", "none2")])
+COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("waits", "<u2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "stream", "none2")])
 PRICES = ["instruction", "near", "far", "store_near", "store_far", "ahead", "walk", "divide", "clock"]
 KERNEL = 0xC0000000
 
@@ -218,26 +218,27 @@ class Machine:
 def read(path):
     data = open(path, "rb").read()
     magic, threads, counts, size = np.frombuffer(data, "<u4", 4)
-    if magic != 0x74736F63 or size != COUNT.itemsize:
+    if magic not in (0x74736F63, 0x32736F63) or size != COUNT.itemsize:
         sys.exit(f"{path} comes from another version of cost.c")
     at = 16
     price = dict(zip(PRICES, map(int, np.frombuffer(data, "<u4", len(PRICES), at))))
     at += 4 * len(PRICES)
+    price["model"] = 2 if magic == 0x32736F63 else 1
     t = np.frombuffer(data, THREAD, threads, at)
     return t, np.frombuffer(data, COUNT, counts, at + t.nbytes), price
 
 
-COLUMNS = ["ms", "code", "instr", "near", "far", "ahead", "store", "walks", "divides"]
+COLUMNS = ["ms", "code", "instr", "near", "far", "ahead", "store", "walks", "divides", "calls", "waits"]  # waits: ms in which floating point waits for its own results, part of ms
 
 
 def columns(c, p):
     """For each piece of code: ms, ms that go into waiting for code, million instructions, thousand lines and pages"""
     runs = c["runs"].astype(float)
     code = c["code_near"] * float(p["near"]) + c["code_far"] * float(p["far"])
-    ns = runs * ((c["instructions"].astype(float) + c["words"]) * p["instruction"] + c["divides"].astype(float) * p["divide"]) + code + c["near"] * float(p["near"]) + c["far"] * float(p["far"]) \
+    ns = runs * ((c["instructions"].astype(float) + c["words"] + c["waits"]) * p["instruction"] + c["divides"].astype(float) * p["divide"]) + code + c["near"] * float(p["near"]) + c["far"] * float(p["far"]) \
         + c["store_near"] * float(p["store_near"]) + c["store_far"] * float(p["store_far"]) + c["ahead"] * float(p["ahead"]) + c["walks"] * float(p["walk"])
     k = lambda *names: sum(c[n].astype(float) for n in names) / 1e3
-    return np.stack([ns / 1e6, code / 1e6, runs * c["instructions"] / 1e6, k("near", "code_near"), k("far", "code_far"), k("ahead"), k("store_near", "store_far"), k("walks"), runs * c["divides"] / 1e3], 1)
+    return np.stack([ns / 1e6, code / 1e6, runs * c["instructions"] / 1e6, k("near", "code_near"), k("far", "code_far"), k("ahead"), k("store_near", "store_far"), k("walks"), runs * c["divides"] / 1e3, 0 * runs, runs * c["waits"] * p["instruction"] / 1e6], 1)
 
 
 def short(name):
@@ -309,32 +310,34 @@ def analyse(m, path, tables):
         label[rows] = np.array([len(labels) + k for k in range(len(used))])[inverse]
         labels += [f"{short(names[i])}\t{t.names[u] if u >= 0 else '?'}" for u in used]
         calls[rows] = np.where(begins, c["runs"][rows], 0)
+    v[:, COLUMNS.index("calls")] = calls
     total = v.sum(0)
 
     def group(key, text, extra=None):
-        out = collections.defaultdict(lambda: np.zeros(len(COLUMNS) + 1))
+        out = collections.defaultdict(lambda: np.zeros(len(COLUMNS)))
         for k in np.unique(key):
             rows = key == k
-            out[text(int(k))] += np.append(v[rows].sum(0), calls[rows].sum())
+            out[text(int(k))] += v[rows].sum(0)
         return {k: list(map(float, x)) for k, x in out.items()}
     # np.unique in a loop is slow for functions: sort them once
     def fast(key, text):
         order = np.argsort(key, kind="stable")
         ks, first = np.unique(key[order], return_index=True)
-        sums = np.add.reduceat(np.column_stack([v, calls])[order], first, axis=0) if len(ks) else []
-        out = collections.defaultdict(lambda: np.zeros(len(COLUMNS) + 1))
+        sums = np.add.reduceat(v[order], first, axis=0) if len(ks) else []
+        out = collections.defaultdict(lambda: np.zeros(len(COLUMNS)))
         for k, s in zip(ks, sums):
             out[text(int(k))] += s
         return {k: list(map(float, x)) for k, x in out.items()}
     process = lambda t: process_of[int(threads["tgid"][t])]
     both = c["thread"].astype(np.int64)
     return dict(total=list(map(float, total)), process=fast(tgid.astype(np.int64), lambda g: process_of[g]), thread=fast(both, lambda t: f"{process(t)}\t{comm[t]}"),
+                both=fast(both * 4096 + library, lambda k: f"{process(k // 4096)}\t{comm[k // 4096]}\t{short(names[k % 4096])}"),
                 library=fast(both * 4096 + library, lambda k: f"{process(k // 4096)}\t{short(names[k % 4096])}"), function=fast(both * (1 << 32) + label + 1, lambda k: f"{process(k >> 32)}\t{labels[(k & 0xFFFFFFFF) - 1] if k & 0xFFFFFFFF else 'rest' + chr(9) + '?'}"), price=price)
 
 
 def merged(table, process=None):
     """Without the first word, the process, or only for this one"""
-    out = collections.defaultdict(lambda: np.zeros(len(COLUMNS) + 1))
+    out = collections.defaultdict(lambda: np.zeros(len(COLUMNS)))
     for k, x in table.items():
         p, _, rest = k.partition("\t")
         if process is None or p == process:
@@ -343,13 +346,13 @@ def merged(table, process=None):
 
 
 def show(title, table, total, per, rows, calls=False):
-    print(f"\n{title:46.46}   share       ms  M instr    near     far   ahead   store   walks" + ("    calls" if calls else ""))
+    print(f"\n{title:46.46}   share       ms  M instr    near     far   ahead   store   walks   waits" + ("    calls" if calls else ""))
     top = sorted(table.items(), key=lambda t: -t[1][0])
     for name, x in top[:rows]:
         if x[0] < total * 0.001:
             break
         x = np.array(x) / per
-        print(f"{name.replace(chr(9), '  '):46.46} {100 * x[0] * per / total:6.1f}% {x[0]:8.2f} {x[2]:8.2f} " + " ".join(f"{x[i]:7.1f}" for i in (3, 4, 5, 6, 7)) + (f" {x[9]:8.1f}" if calls else ""))
+        print(f"{name.replace(chr(9), '  '):46.46} {100 * x[0] * per / total:6.1f}% {x[0]:8.2f} {x[2]:8.2f} " + " ".join(f"{x[i]:7.1f}" for i in (3, 4, 5, 6, 7)) + f" {x[10]:7.2f}" + (f" {x[9]:8.1f}" if calls else ""))
 
 
 # Programs that a workload, android_shell.py and watch.sh start. They cost a fixed amount per run, so per picture they grow when fewer pictures come
@@ -358,12 +361,12 @@ COMMANDS = {f"[{n}]" for n in "sh sleep cmd am input grep cut pidof seq sed awk 
 
 def parts(r):
     """What is not Android's work on the camera, and the rest: {idle, test, emulator, Android}"""
-    zero = np.zeros(len(COLUMNS) + 1)
+    zero = np.zeros(len(COLUMNS))
     some = lambda names: sum((np.array(r["process"][n]) for n in names if n in r["process"]), zero)
     out = dict(idle=some(["idle"]), test=some([] if "marks" in r else COMMANDS))  # while Android starts, its own scripts run such programs, too
     # They play the chip and the camera. The display module (screen.c, copy()) copies the finished picture for the emulated screen, the camera's shows the chip's memory
     out["emulator"] = some(["fake_gpu", "stand_in"]) + sum((np.array(x) for k, x in r["library"].items() if k.endswith("hw/hwcomposer.waydroid.so")), zero)
-    out["Android"] = np.append(r["total"], 0)[:len(zero)] - sum(out.values())
+    out["Android"] = np.array(r["total"]) - sum(out.values())
     return out
 
 
@@ -402,13 +405,35 @@ def report(runs, rows=25, only=None):
         show("process", r["process"], total, per, rows)
     show("thread", {k: x for k, x in r["thread"].items() if only in (None, k.split("\t")[0])}, total, per, rows)
     show(f"library{' of ' + only if only else ''}", merged(r["library"], only), total, per, rows)
+    if only and r.get("both"):
+        show(f"thread and library of {only}", merged(r["both"], only), total, per, rows)
     f = merged(r["function"], only)
     keys = list(f)
     clean = symbols.readable([k.partition("\t")[2] for k in keys])
-    named = collections.defaultdict(lambda: np.zeros(len(COLUMNS) + 1))
+    named = collections.defaultdict(lambda: np.zeros(len(COLUMNS)))
     for k, n in zip(keys, clean):
         named[f"{n}  [{k.partition(chr(9))[0]}]"] += f[k]
     show(f"function{' of ' + only if only else ''}", named, total, per, rows * 2, True)
+
+
+def load(name):
+    """Saved runs. Those from before the waits of floating point were counted get the missing columns"""
+    runs = json.load(open(name if os.path.exists(name) else f"{SAVED}/{name}.json"))
+    for r in runs:
+        for x in [r["total"], *(x for key in ("process", "thread", "library", "function", "both") for x in r.get(key, {}).values())]:
+            x += [0] * (len(COLUMNS) - len(x))
+    return runs
+
+
+def model(runs):
+    """By which version of cost.c the runs were priced. 1: no waits of floating point, and a vmov between two registers of the processor and a double counted as up to 32 words"""
+    return 2 if any(r["price"].get("model", 1) == 2 or r["total"][COLUMNS.index("waits")] for r in runs) else 1
+
+
+def without_waits(runs):
+    for r in runs:
+        for x in [r["total"], *(x for key in ("process", "thread", "library", "function", "both") for x in r.get(key, {}).values())]:
+            x[0] -= x[-1]
 
 
 def compare(a, b, rows=25, only=None):
@@ -416,6 +441,10 @@ def compare(a, b, rows=25, only=None):
     def middle(runs):
         good = [r for r in runs if not r["faults"]]
         return sorted(good, key=lambda r: r["total"][0] / r["work"])[len(good) // 2], good
+    if model(a) != model(b):
+        print("WARNING: the two sides were priced differently. The waits of floating point are taken out of the newer one, but the older one also charged too much for vmov between a double and two registers,\n"
+              "         and that cannot be taken out: code with doubles looks faster in the newer one than it became. Measure the older side again with the same cost.so before you decide by this")
+        without_waits(a if model(a) == 2 else b)
     (x, gx), (y, gy) = middle(a), middle(b)
     for which, runs in ("before", a), ("after", b):
         if runs[0].get("error", "?"):
@@ -429,7 +458,7 @@ def compare(a, b, rows=25, only=None):
         print(f"{name:46.46} {mx:9.2f} ({min(vx):.2f} to {max(vx):.2f})  ->  {my:9.2f} ({min(vy):.2f} to {max(vy):.2f})   {100 * (my - mx) / max(mx, 1e-9):+.1f}%{'' if apart else '   the runs overlap: no difference shown'}")
     for title, key in ("process", "process"), ("library", "library"), ("function", "function"):
         tx, ty = ((merged(t[key], only) if key != "process" else t[key]) for t in (x, y))
-        d = {k: (np.array(ty.get(k, [0] * 10)) / y["work"] - np.array(tx.get(k, [0] * 10)) / x["work"], np.array(tx.get(k, [0] * 10)) / x["work"]) for k in {*tx, *ty}}
+        d = {k: (np.array(ty.get(k, [0] * len(COLUMNS))) / y["work"] - np.array(tx.get(k, [0] * len(COLUMNS))) / x["work"], np.array(tx.get(k, [0] * len(COLUMNS))) / x["work"]) for k in {*tx, *ty}}
         print(f"\n{title:60}  before ms  more ms  more M instr  more k far  more calls")
         keys = sorted(d, key=lambda k: -abs(d[k][0][0]))[:rows]
         for k, n in zip(keys, symbols.readable([k.replace("\t", "  ") for k in keys])):
@@ -536,7 +565,7 @@ if __name__ == "__main__":
         sys.exit(__doc__)
     rows, only = int(options.get("rows", 25)), options.get("only")
     if words[0] == "show":
-        sets = [json.load(open(p if os.path.exists(p) else f"{SAVED}/{p}.json")) for p in words[1:]]
+        sets = [load(p) for p in words[1:]]
         sys.exit(compare(*sets, rows, only) if len(sets) == 2 else report(sets[0], rows, only))
     m = Machine(options.get("name", "app"))
     m.price = options.get("price", "").replace(",", " ")

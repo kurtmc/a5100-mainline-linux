@@ -44,9 +44,9 @@ static const struct { const char *name; size_t at; } names[] = {
 	P(instruction), P(near), P(far), P(store_near), P(store_far), P(ahead), P(walk), P(divide), P(clock)
 };
 
-struct count { u32 thread, pc; unsigned short instructions, words, divides, none; u64 runs; u32 code_near, code_far, near, far, store_near, store_far, ahead, walks, stream, none2; };	/* one piece of code in one thread. cost.py reads it */
+struct count { u32 thread, pc; unsigned short instructions, words, divides, waits; u64 runs; u32 code_near, code_far, near, far, store_near, store_far, ahead, walks, stream, none2; };	/* one piece of code in one thread. cost.py reads it */
 struct thread { u32 tid, tgid; char name[16]; };
-struct block { u32 number, line, line2, pc; unsigned short lines, lines2, instructions, words, divides; };	/* words: those that the instructions move beyond one each */
+struct block { u32 number, line, line2, pc; unsigned short lines, lines2, instructions, words, divides, waits; };	/* words: those that the instructions move beyond one each */
 struct seen { struct count *count; u32 thread; };
 struct piece { struct piece *next; u32 used; struct count c[1 << 14]; };
 
@@ -254,7 +254,7 @@ static struct count *new_count(struct cpu *c, u32 thread, u32 pc, const struct b
 		if (n->pc == pc && n->thread == thread && n->instructions == b->instructions) return n;
 	if (!p || p->used == G_N_ELEMENTS(p->c)) { p = calloc(1, sizeof *p); p->next = c->pieces; c->pieces = p; }
 	n = c->table[at] = &p->c[p->used++]; c->filled++;
-	n->thread = thread; n->pc = pc; n->instructions = b->instructions; n->words = b->words; n->divides = b->divides;
+	n->thread = thread; n->pc = pc; n->instructions = b->instructions; n->words = b->words; n->divides = b->divides; n->waits = b->waits;
 	return n;
 }
 
@@ -318,7 +318,7 @@ static void run(unsigned v, void *data)
 	}
 	c->now = n;
 	n->runs++;
-	c->ns += (b->instructions + b->words) * price.instruction + b->divides * price.divide;
+	c->ns += (b->instructions + b->words + b->waits) * price.instruction + b->divides * price.divide;
 	for (u32 k = 0; k < b->lines; k++) fetch(c, n, b->line + k);
 	for (u32 k = 0; k < b->lines2; k++) fetch(c, n, b->line2 + k);
 }
@@ -357,7 +357,60 @@ static void touch(unsigned v, qemu_plugin_meminfo_t info, u64 address, void *non
 }
 
 /* What an instruction does besides one step: a division, or moving more than one word */
-static void look(const struct qemu_plugin_insn *i, int arm, struct block *b)
+/*
+ * Floating point: the A5 starts one instruction each cycle, but a result cannot be used at once. How long that takes is from GCC's description of the A5 (gcc/config/arm/cortex-a5.md), ARM's
+ * manual of the unit does not say it. What an instruction waits for is worked out within a block only, so a loop that needs the results of its round before seems too cheap.
+ */
+struct wait { u32 now, reg[64], flags, multiply, divide; };	/* the cycle from which on something can be used */
+
+static void floats(u32 w, struct block *b, struct wait *t)
+{
+	int twice = w >> 8 & 1, op = w >> 20 & 11, op2 = w >> 16 & 15, op3 = w >> 6 & 3, d, n, m, use_d = 0, use_n = 1, use_m = 1, set = 1, late = 4, wide_d = twice, wide_m = twice;
+	u32 start = t->now;
+
+#define REG(v, x, wide) ((wide) ? ((w >> (x) & 1) << 4 | (w >> (v) & 15)) * 2 & 63 : (w >> (v) & 15) << 1 | (w >> (x) & 1))
+#define NEED(r, wide) do { if (t->reg[r] > start) start = t->reg[r]; if ((wide) && t->reg[((r) + 1) & 63] > start) start = t->reg[((r) + 1) & 63]; } while (0)
+	if ((w & 0x0f000e10) == 0x0e000a00) {	/* calculates */
+		switch (op) {
+		case 0: case 1: case 9: case 10: use_d = 1; late = twice ? 11 : 8; if (t->multiply > start) start = t->multiply; break;	/* multiply and add */
+		case 2: late = twice ? 7 : 4; if (t->multiply > start) start = t->multiply; break;
+		case 3: break;
+		case 8: late = twice ? 29 : 14; if (t->divide > start) start = t->divide; break;
+		default:
+			use_n = 0;
+			if (!(op3 & 1)) { use_m = 0; late = 3; }	/* a constant */
+			else if (op2 == 1 && op3 == 3) { late = twice ? 29 : 14; if (t->divide > start) start = t->divide; }	/* root */
+			else if (op2 == 4 || op2 == 5) { set = 0; use_d = 1; use_m = op2 == 4; }	/* compares */
+			else if (op2 == 7) wide_d = !twice;	/* between single and double */
+			else if (op2 == 8) wide_m = 0;	/* from an integer */
+			else if (op2 >= 12) wide_d = 0;	/* to an integer */
+		}
+		d = REG(12, 22, wide_d); n = REG(16, 7, twice); m = REG(0, 5, wide_m);
+		if (use_n) NEED(n, twice);
+		if (use_m) NEED(m, wide_m);
+		if (use_d) NEED(d, wide_d);
+		if (set) { t->reg[d] = start + late; if (wide_d) t->reg[d + 1] = start + late; }
+		else t->flags = start + late;
+		if (late == 14 || late == 29) t->divide = start + late;
+		if (twice && (op < 3 || op == 9 || op == 10)) t->multiply = start + 4;	/* no other multiplication in the middle of a double one */
+	} else if ((w & 0x0f000f10) == 0x0e000a10) {	/* one register from or to the processor */
+		n = REG(16, 7, 0);
+		if ((w & 0x00f00000) == 0x00f00000) { if (t->flags > start) start = t->flags; }	/* the flags of a comparison */
+		else if (w & 0x00100000) NEED(n, 0);
+		else if (!(w & 0x00e00000)) t->reg[n] = start + 4;
+	} else if ((w & 0x0fe00000) == 0x0c400000) {	/* two registers from or to the processor */
+		m = REG(0, 5, twice);
+		if (w & 0x00100000) NEED(m, 1); else t->reg[m] = t->reg[(m + 1) & 63] = start + 4;
+	} else if ((w & 0x0f200e00) == 0x0d000a00) {	/* loads or stores one */
+		d = REG(12, 22, twice);
+		if (w & 0x00100000) { t->reg[d] = start + 2 + twice; if (twice) t->reg[d + 1] = start + 3; }
+		else NEED(d, twice);
+	}
+	b->waits += start - t->now;
+	t->now = start;
+}
+
+static void look(const struct qemu_plugin_insn *i, int arm, struct block *b, struct wait *t)
 {
 	unsigned char d[4];
 	u32 w, words = 0, one = 0;
@@ -380,14 +433,17 @@ static void look(const struct qemu_plugin_insn *i, int arm, struct block *b)
 		else if ((w & 0xfe400000) == 0xe8400000 && w & 0x01200000) words = 2;
 		else one = (w & 0xfe000e00) == 0xec000a00;
 	}
-	if (one) words = (w & 0x01200000) == 0x01000000 ? (w >> 8 & 1) + 1 : w & 0xff;	/* the floating point registers: one, or several */
+	if (one) words = (w & 0x0fe00000) == 0x0c400000 ? 1 /* two registers from or to the processor */ : (w & 0x01200000) == 0x01000000 ? (w >> 8 & 1) + 1 : w & 0xff;	/* the floating point registers: one, or several */
 	if (words > 1) b->words += words - 1;
+	if (n == 4 && (w & 0x0c000e00) == 0x0c000a00 && (arm ? w >> 28 < 15 : w >> 28 == 14)) floats(w, b, t);
+	t->now += words > 1 ? words : 1;
 }
 
 static void translate(struct qemu_plugin_tb *tb, void *none)
 {
 	size_t n = qemu_plugin_tb_n_insns(tb);
 	struct block *b;
+	struct wait t = { 0 };
 	int arm = 0;
 
 	qemu_plugin_register_vcpu_tb_exec_inline_per_vcpu(tb, QEMU_PLUGIN_INLINE_ADD_U64, total, n);
@@ -417,7 +473,7 @@ static void translate(struct qemu_plugin_tb *tb, void *none)
 			else if (!b->lines2) { b->line2 = from; b->lines2 = to - from + 1; }
 			else if (to >= b->line2 + b->lines2) b->lines2 = to - b->line2 + 1;
 		}
-		look(i, arm, b);
+		look(i, arm, b, &t);
 		qemu_plugin_register_vcpu_mem_cb(i, touch, QEMU_PLUGIN_CB_NO_REGS, QEMU_PLUGIN_MEM_RW, NULL);
 	}
 	qemu_plugin_register_vcpu_tb_exec_cb(tb, run, QEMU_PLUGIN_CB_R_REGS, b);
@@ -466,11 +522,11 @@ static void change(void *none)
 	qemu_plugin_register_vcpu_resume_cb(me, resume, NULL);
 }
 
-/* Head: "cost2", number of threads, number of counts, the prices. Then the threads, then the counts. */
+/* Head: "cos" and the version of what costs how much (2: with `waits`, and vmov of two registers is one word), number of threads, number of counts, the prices. Then the threads, then the counts. */
 static int save(const char *path)
 {
 	FILE *f = fopen(path, "wb");
-	u32 head[4] = { 0x74736f63, n_threads, 0, sizeof(struct count) };
+	u32 head[4] = { 0x32736f63, n_threads, 0, sizeof(struct count) };
 
 	if (!f) return -1;
 	for (int v = 0; v < CPUS; v++) for (struct piece *p = cpus[v].pieces; p; p = p->next) head[2] += p->used;
