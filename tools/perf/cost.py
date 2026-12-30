@@ -19,24 +19,11 @@ ROOT = os.getcwd() if os.path.exists("tools/android_card.sh") else os.path.dirna
 android_shell.ROOT = f"{ROOT}/build/android"
 SAVED, FILES = f"{ROOT}/build/cost", "/dev/shm/a5100-cost-files"  # the names of functions, for all machines on this computer
 CONTROL = os.environ.get("COST", f"/dev/shm/a5100-swarm-{os.path.basename(ROOT)}/instructions")
+TURNS = f"{os.path.dirname(ROOT)}/TURNS"  # who runs now, if several machines on this computer take turns. The others stand still, with their clock
 THREAD = np.dtype([("tid", "<u4"), ("tgid", "<u4"), ("name", "S16")])
 COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("none", "<u2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "stream", "none2")])
 PRICES = ["instruction", "near", "far", "store_near", "store_far", "ahead", "walk", "divide", "clock"]
 KERNEL = 0xC0000000
-
-
-def ask(words, seconds=60):
-    s = socket.socket(socket.AF_UNIX)
-    s.settimeout(seconds)
-    try:
-        s.connect(CONTROL + ".ctl")
-        s.sendall(words.encode() + b"\n")
-        got = s.recv(4096).decode().strip()
-    except OSError as e:
-        sys.exit(f"no answer from the plugin at {CONTROL}.ctl ({e}). The machine has to be started with it: see tools/cost.c")
-    if got.startswith("ERROR"):
-        sys.exit(f"the plugin says: {got}")
-    return got
 
 
 class Machine:
@@ -44,11 +31,60 @@ class Machine:
 
     def __init__(self, name):
         self.name, self.slow, self.counting = name, 30, False
-        self.price = ""
+        self.price, self.stood = "", 0
+
+    def paused(self):
+        try:
+            if "/" in self.name or time.time() - os.path.getmtime(TURNS) > 60:  # nobody writes it any more
+                return False
+            text = open(TURNS).read() or (time.sleep(0.2), open(TURNS).read())[1]  # it was just being written
+            return f" {os.path.basename(ROOT)}:paused" in text
+        except OSError:
+            return False
+
+    def turn(self):
+        """Waits until the machine runs, and says for how many seconds it did not"""
+        begin = time.time()
+        if not self.paused():
+            return 0
+        print(f"{time.strftime('%T')} the machine is paused, others have their turn: waiting", flush=True)
+        while self.paused():
+            time.sleep(2)
+        time.sleep(1)
+        print(f"{time.strftime('%T')} it runs", flush=True)
+        self.stood += time.time() - begin
+        return time.time() - begin
+
+    def patient(self, s, call, seconds):
+        """call(), which waits for the socket s, for so many seconds in which the machine runs"""
+        s.settimeout(2)
+        while True:
+            try:
+                return call()
+            except TimeoutError:
+                self.turn()
+                seconds -= 2
+                if seconds <= 0:
+                    raise
+
+    def ask(self, words, seconds=60):
+        """An order to the plugin. It carries them out when the machine's processors run"""
+        self.turn()
+        with socket.socket(socket.AF_UNIX) as s:
+            try:
+                s.connect(CONTROL + ".ctl")
+                s.sendall(words.encode() + b"\n")
+                got = self.patient(s, lambda: s.recv(4096), seconds).decode().strip()
+            except OSError as e:
+                sys.exit(f"no answer from the plugin at {CONTROL}.ctl ({e}). The machine has to be started with it: see tools/cost.c")
+        if got.startswith("ERROR"):
+            sys.exit(f"the plugin says: {got}")
+        return got
 
     def root(self, command, seconds=30):
         """As android_shell.shell, which is slow with megabytes"""
         mark, got, tail = f"end{time.time_ns()}", [], b""
+        self.turn()
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(f"{android_shell.ROOT}/{self.name}.sh")
             s.settimeout(1)
@@ -58,7 +94,10 @@ class Machine:
                 try:
                     part = s.recv(1 << 16)
                 except TimeoutError:
-                    s.sendall(b"\n")
+                    waited = self.turn()
+                    stop += waited
+                    if not waited:
+                        s.sendall(b"\n")
                     continue
                 if not part:
                     break
@@ -72,12 +111,10 @@ class Machine:
     def get(self, command, seconds=60):
         """What a command outside Android prints, as bytes, through the machine's network: its console passes only 20 kB a second"""
         with socket.create_server(("127.0.0.1", 0)) as server:
-            server.settimeout(seconds)
             self.root(f"n=eth0; ip link set $n up; ip rule | grep -q ^1: || ip rule add pref 1 to 10.0.2.0/24 lookup main; ip addr show $n | grep -q 10.0.2.15 || ip addr add 10.0.2.15/24 dev $n; ({command}) 2> /dev/null | nc 10.0.2.2 {server.getsockname()[1]} > /dev/null 2>&1 &", 10)
             try:
-                s, got = server.accept()[0], []
-                s.settimeout(seconds)
-                while part := s.recv(1 << 20):
+                s, got = self.patient(server, server.accept, seconds)[0], []
+                while part := self.patient(s, lambda: s.recv(1 << 20), seconds):
                     got.append(part)
                 return b"".join(got)
             except TimeoutError:
@@ -111,14 +148,15 @@ class Machine:
     def count(self):
         if not getattr(self, "switch", None):
             self.switch = "0x" + self.root("grep -w __switch_to /proc/kallsyms").split()[0]
-        ask(f"start {self.switch} {self.price}")
+        self.ask(f"start {self.switch} {self.price}")
+        self.stood = 0
         self.counting = True
 
     def pause(self):
         """The end of what counts"""
         if self.counting:
             self.counting = False
-            self.answer = ask(f"stop {CONTROL}.result", 300)
+            self.answer = self.ask(f"stop {CONTROL}.result", 300)
 
     def maps(self):
         """{process: [(first, last, offset, file)]} of the code that is mapped now, and the names of the processes"""
@@ -391,6 +429,8 @@ def run(m, name, w, times, label="", rows=25, only=None):
         finally:
             m.pause()
         took = time.time() - start
+        if m.stood:
+            r["notes"].append(f"the machine was paused for {m.stood:.0f} s meanwhile, with its clock")
         r |= analyse(m, CONTROL + ".result", tables)
         r["error"] = wrong
         runs.append(r)

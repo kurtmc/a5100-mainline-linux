@@ -52,20 +52,25 @@ def save(name, to, end):
     if not words:
         sys.exit(f"{name} does not run")
     ask = qmp(name)
+    ran = ask("query-status")["running"]  # else it stands still because other machines have their turn
     ask("stop")
     try:
         ask("migrate", uri=f"file:{to}.memory")
         migrated(ask)
         if not end:
             copy(f"{AT}/{name}.img", f"{to}.disk")
+        if ask("query-status")["running"]:  # whoever lets machines take turns has let this one go on: its disk is already newer than its memory
+            os.remove(f"{to}.memory")
+            sys.exit("the machine was started again meanwhile. Nothing is saved, try again")
     except BaseException:
-        ask("cont")
+        if ran:
+            ask("cont")
         raise
     if end:
         ask("quit")
         time.sleep(2)
         os.rename(f"{AT}/{name}.img", f"{to}.disk")
-    else:
+    elif ran:
         ask("cont")
     json.dump(words, open(f"{to}.words", "w"))
 
@@ -116,6 +121,9 @@ def load(name, of, plugin, keep):
             time.sleep(0.5)
     while ask("query-status")["status"] in ("inmigrate", "prelaunch"):
         time.sleep(0.2)
+    turns = f"{os.path.dirname(ROOT)}/TURNS"
+    if os.path.exists(turns) and time.time() - os.path.getmtime(turns) < 60:
+        return print(f"loaded. It goes on when its turn comes, see {turns}")
     if ask("query-status")["status"] != "running":
         ask("cont")
     print("running")
