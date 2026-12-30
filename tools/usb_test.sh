@@ -41,6 +41,8 @@ is "a new photo after putting the card in again" "\$(md5sum < /pc/DCIM/101MSDCF/
 (timeout 20 md5sum /pc/DCIM/101MSDCF/* > /tmp/sums) & second " while the computer reads"
 /usb.sh eject; is "taken out while the computer has it open" "\$(cat /sys/kernel/config/usb_gadget/a5100/functions/mass_storage.0/lun.0/file)" ""; umount /pc; dd if=/dev/sda of=/dev/null count=1 2> /dev/null && bad "the computer still reads the card"
 prompt " after that"
+echo "/usb.sh mtp" > /dev/ttyACM0; i=0; while [ \$i -lt 20 ] && [ -e /dev/ttyACM0 ]; do sleep 0.2; i=\$((i+1)); done; [ \$i -lt 20 ] && good "MTP takes USB away"  # there is no Android here, so MTP can't start
+until_there /dev/ttyACM1; sleep 1; stty -F /dev/ttyACM0 raw -echo; stty -F /dev/ttyACM1 raw -echo; prompt " when MTP did not start"; second " when MTP did not start"
 dmesg | grep -iE "bug:|oops|stall" | head
 echo THE END
 S

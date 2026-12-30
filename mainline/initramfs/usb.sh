@@ -3,7 +3,7 @@
 # usb.sh start             for init.sh. If it does not work, the kernel's g_serial does its part
 # usb.sh photos [DISK]     put the memory card into the card reader. The computer can only read. Again, when there are new photos: a computer that has the card open does not see them
 # usb.sh eject             take it out
-# usb.sh mtp               offer Android's photos with MTP as well. Android's MTP server has to run (docs). All of USB goes away for a second
+# usb.sh mtp               offer Android's photos with MTP as well, when Android was told to (svc usb setFunctions mtp). All of USB goes away for a second
 # Endpoints: 3 for each serial port, 2 for the card reader, MTP 3. That is all 11 that the camera's controller has.
 g=/sys/kernel/config/usb_gadget/a5100
 put() { echo "$2" > "$g/$1"; }
@@ -28,7 +28,11 @@ photos)
 	[ -n "$disk" ] && "$0" eject && sync && echo 1 > /proc/sys/vm/drop_caches && put functions/mass_storage.0/lun.0/file "$disk";;
 eject) [ -z "$(cat $g/functions/mass_storage.0/lun.0/file)" ] || put functions/mass_storage.0/lun.0/forced_eject 1;;
 mtp)
-	[ -L $g/configs/c.1/ffs.mtp ] && exit; udc=$(cat $g/UDC); put UDC ""
-	ln -s $g/functions/ffs.mtp $g/configs/c.1/ffs.mtp && put UDC "$udc" || { rm $g/configs/c.1/ffs.mtp; put UDC "$udc"; exit 1; };;
+	[ -L $g/configs/c.1/ffs.mtp ] && exit
+	(	# Not in front: this may have been typed into one of the ports that go away
+		trap '' HUP; sleep 1; udc=$(cat $g/UDC); put UDC ""
+		ln -s $g/functions/ffs.mtp $g/configs/c.1/ffs.mtp && put UDC "$udc" || { rm $g/configs/c.1/ffs.mtp; put UDC "$udc"; exit; }
+		for s in CONNECTED CONFIGURED; do sleep 1; echo $s > /sys/class/android_usb/android0/state; done	# now Android starts its MTP server
+	) > /dev/null 2>&1 < /dev/null &;;
 *) sed -n 2,7p "$0"; exit 1;;
 esac
