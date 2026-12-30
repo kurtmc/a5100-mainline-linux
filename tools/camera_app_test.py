@@ -200,7 +200,7 @@ CASES = {
     "medium": (pick("P", size=1), [photo(20005, 510, 350, 0, half=2)]),
     "small": (pick("P", size=2, quality=1), [photo(20005, 510, 350, 0, quality=85, half=1)]),
     "touch": (["TAP 100 300"], [photo(20005, None, 350, 0, lines=0, x=156, y=833)]),  # comes back in thousandths of live view, by way of Android's pixels of the photo
-    "far": (pick("P", focus=MF) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)]),
+    "far": (pick("P", focus=MF) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)], 1, "8000 0 0 1000"),  # the subject is somewhere else
 }
 
 # What the camera is told about the focus. Case: keys, what has to be true of the photo's line "photo N focus: .."
