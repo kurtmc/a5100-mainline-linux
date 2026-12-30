@@ -43,6 +43,7 @@ ORDER = [
     ("amber", "P A S M"),
     ("green", "P A S M"),
     ("flash", "Auto P A S M"),
+    ("flashMore", "P A S M"),  # only with a flash mode that uses it
     ("info", "Auto P A S M"),
     ("grid", "Auto P A S M"),
     ("shape", "Auto P A S M"),
@@ -150,7 +151,7 @@ CASES = {
     "landscape": (pick("SCN", scene=3), [photo(20005, 510, 350, 0, iso_most=800)]),
     "sunset": (pick("SCN", scene=4), [photo(20005, 400, 350, -1, white=6000)]),
     "night": (pick("SCN", scene=5), [photo(158700, 400, 350, -3, most=2000000, iso_most=400)], 1, "50000 0 0 1000"),
-    "night_portrait": (pick("SCN", scene=6), [photo(20005, 510, 350, 0, flash=2, most=250000)]),
+    "night_portrait": (pick("SCN", scene=6), [photo(20005, 510, 350, 0, flash=3, most=250000)]),
     "wheel_scene": (pick("SCN") + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [photo(20005, 510, 350, 0, iso_most=800)]),
     "back_from_scene": (pick("SCN", scene=1) + ["MENU", "DPAD_UP", "DPAD_CENTER"] + ["DPAD_UP"] * 4 + ["DPAD_CENTER", "MENU"], [photo(20005, 510, 350, 0)]),  # what the scene has preset is gone in P
     # What the mode Auto recognises
@@ -163,7 +164,12 @@ CASES = {
     "white field": (WHITE + ["DPAD_RIGHT"] * 5 + ["DPAD_CENTER"] + ["DPAD_RIGHT"] * 3 + ["DPAD_UP"] * 2 + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_LEFT"], [photo(red=TUNED[0], blue=TUNED[1], amber=3, green=2)]),  # each white balance keeps its own
     "white next": (WHITE + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_CENTER", "DPAD_RIGHT"], [photo(white=5200, amber=0, green=0)]),  # the fine tuning of AWB does not count for daylight
     "tuned": (pick("P", white=3, amber=2, green=-1), [photo(white=6000, red=798, blue=379, amber=2, green=-1)]),
-    "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2)]),
+    "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2, more=0)]),
+    "flash_auto": (pick("P", flash=1), [photo(20005, None, 350, flash=1, more=0)]),
+    "flash_slow": (pick("P", flash=3), [photo(20005, None, 350, flash=3, more=0)]),
+    "flash_more": (pick("P", flash=2, flashMore=9), [photo(20005, None, 350, flash=2, more=6)]),  # it ends at +2 EV
+    "flash_less": (pick("P", flash=1, flashMore=-4), [photo(20005, None, 350, flash=1, more=-4)]),
+    "flash_scene": (pick("P", flash=2, flashMore=3) + ["MENU"] + ["DPAD_LEFT"] * PLACES["flashMore"][0] + ["DPAD_CENTER"] + ["DPAD_DOWN"] * 4 + ["DPAD_CENTER", "MENU"], [photo(10000, 1010, 350, 0, flash=2, more=0, first=10000, most=33333)]),  # Portrait: the flash stays, its light is the camera's business
     "end": (["NAVIGATE_PREVIOUS"] * 3 + ["NAVIGATE_NEXT"], [photo(20005, None, 400, 0)]),  # f/3.5 is the widest: clicks beyond it must not count
     "wide": (pick("P", shape=1), [photo(20005, 510, 350, 0, lines=3376)]),
     "medium": (pick("P", size=1), [photo(20005, 510, 350, 0, half=2)]),
@@ -224,7 +230,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "shutter", "sleep", "review"]  # functions of Machine
+OTHERS = ["cont", "quick", "away", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "review"]  # functions of Machine
 
 
 def near(got, want):
@@ -248,7 +254,8 @@ class Machine:
         drive = [dict(zip("warmer wait first most iso_most".split(), map(int, d))) for d in re.findall(r"photo \d+ drive: warmer (-?\d+), (\d+) photos wait, first (\d+), most (\d+), ISO most (\d+)", text)]
         light = [dict(noise=int(n), range=int(r)) for n, r in re.findall(r"photo \d+ light: noise (\d+), range (\d+)", text)]  # printed after each photo
         measure = [dict(zip("red blue amber green".split(), map(int, m))) for m in re.findall(r"photo \d+ measure: red (\d+), blue (\d+), amber (-?\d+), green (-?\d+)", text)]
-        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m)), **more, **driven, **white) for more, driven, white, m in zip(light, drive, measure,
+        flash = [dict(more=int(m), ready=int(r)) for m, r in re.findall(r"photo \d+ flash: more (-?\d+), ready (\d+)", text)]
+        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m)), **more, **driven, **white, **lit) for more, driven, white, lit, m in zip(light, drive, measure, flash,
                 re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text))]
 
     def start(self, keys):
@@ -315,7 +322,7 @@ class Machine:
         faults = []
         for settings, keys, want in [
                 (dict(drive=100, range=12), "", dict(drive="Single Shooting")), (None, "DPAD_LEFT", dict(open="PICTURE")), (None, "BACK", dict(open="FN focus")), (dict(drive=100), "", dict(drive="Cont. Bracket")),
-                (dict(mode=5, scene=1), "", dict(drive="Cont. Shooting", focus="AF-C", flash="Off")), (None, "BACK", dict(open="FN scene")), (None, "DPAD_RIGHT", dict(open="FN area")), (None, "BACK DPAD_LEFT", dict(open="PICTURE"))]:
+                (dict(mode=5, scene=1), "", dict(drive="Cont. Shooting", focus="AF-C", flash="Flash Off")), (None, "BACK", dict(open="FN scene")), (None, "DPAD_RIGHT", dict(open="FN area")), (None, "BACK DPAD_LEFT", dict(open="PICTURE"))]:
             if settings:
                 self.first(**settings)
             if wrong := self.after(keys.split(), want):
@@ -439,6 +446,19 @@ class Machine:
             time.sleep(0.3)
         got = self.printed()[before:]
         return self.say("touch_shutter", [] if len(got) == 1 and near(got[0]["x"], 625) else [f"got {got}"])
+
+    def flash_sign(self):
+        """The lightning next to the battery: nothing without the flash, and else whether it is up and charged."""
+        faults = []
+        for settings, scene, keys, want in [(dict(flash=0), None, [], "none"), (dict(flash=2), None, [], "ready"), (None, None, ["CAMERA"], "empty"), (None, None, [], "ready"), (None, "8000 0 0 1000 0", [], "down"), (None, "8000 0 0 1000", [], "ready")]:
+            if settings:
+                self.first(**settings)
+            if scene:
+                self.scene(scene)
+            if wrong := self.after(keys, dict(flashSign=want), 12):
+                faults.append(f"{settings or scene or keys or 'later'}: {wrong}, not {want}")
+        self.scene("8000 0 0 1000")
+        return self.say("flash_sign", faults)
 
     def review(self):
         """The photo is shown after it was saved, and goes by itself, or with a button, which does its own work, too."""

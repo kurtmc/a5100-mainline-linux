@@ -127,7 +127,7 @@ static void follow(struct live_shared *l, const struct live_wish *w, const unsig
 int main(int n, char **a)
 {
 	unsigned count = 0, seen = 0, heard = 0, size = LIVE_START + W * H * 2 * LIVE_PICTURES, focus_from = 0, focus_seen = 0, focus_stop = 0, flash_from = 0, finished[LIVE_PHOTOS] = { 0 };
-	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2, need = stops(n > 6 ? atoi(a[6]) : 8000), off, distance = 300, found_at = 0, moved = 0;
+	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2, need = stops(n > 6 ? atoi(a[6]) : 8000), off, distance = 300, found_at = 0, moved = 0, up = 1;
 	unsigned white_from = 0;
 	const struct white found = white_kelvin(5200);	/* by the camera, which is always right here */
 	struct live_wish wish = { 0 };
@@ -155,7 +155,8 @@ int main(int n, char **a)
 		if (scene) {
 			unsigned light = 0;
 
-			if (fscanf(scene, "%u %u %d %d", &light, &l->state.moving, &l->state.backlit, &here) > 0)
+			up = 1;
+			if (fscanf(scene, "%u %u %d %d %d", &light, &l->state.moving, &l->state.backlit, &here, &up) > 0)	/* up: 0 pushes the flash down */
 				need = stops(light);
 			if (l->state.focus == FOCUS_RESTS)
 				distance = here;
@@ -179,7 +180,8 @@ int main(int n, char **a)
 			printf("photo %u light: noise %u, range %u\n", number, photo.noise, photo.range);
 			printf("photo %u measure: red %u, blue %u, amber %d, green %d\n", number, white_wished(&photo, found).red, white_wished(&photo, found).blue, photo.white_amber, photo.white_green);
 			printf("photo %u focus: mode %u, size %u %u, on %u, early %u, by %d, live view holds %u, locked %u at %u %u\n", number, photo.focus, photo.focus_size, photo.focus_high, photo.focus_on, photo.focus_early, photo.focus_by, wish.hold, l->state.lock, l->state.locked.x, l->state.locked.y);
-			if (photo.flash == FLASH_ALWAYS)
+			printf("photo %u flash: more %d, ready %u\n", number, photo.flash_more, l->state.flash_ready);
+			if (up && (photo.flash >= FLASH_ALWAYS || (photo.flash == FLASH_IF_DARK && ISO(e.gain) > 800)))
 				flash_from = now_ms();
 			printf("photo %u drive: warmer %d, %u photos wait, first %u, most %u, ISO most %u\n", number, photo.warmer, l->photo_taken - l->photo_done, photo.time_first, photo.time_most, photo.iso_most);
 			l->photo_began = number;
@@ -241,7 +243,7 @@ int main(int n, char **a)
 		e = decide(&wish, need, l, &off);
 		l->state.photo_us = amount(e.time); l->state.photo_iso = ISO(e.gain); l->state.photo_aperture = aperture_name(e.aperture);
 		l->state.exposure_us = 10000; l->state.iso = 400; l->state.aperture = 350;
-		l->state.off = thirds(off); l->state.settled = 1; l->state.distance = distance; l->state.flash_ready = !flash_from || now_ms() - flash_from > 3000 ? FLASH_IS_READY : FLASH_IS_EMPTY;
+		l->state.off = thirds(off); l->state.settled = 1; l->state.distance = distance; l->state.flash_ready = !up ? FLASH_IS_DOWN : !flash_from || now_ms() - flash_from > 3000 ? FLASH_IS_READY : FLASH_IS_EMPTY;
 		l->state.focus_number = focus_seen;
 		off = off < -8 * STOP ? -8 * STOP : off > 6 * STOP ? 6 * STOP : off;
 		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), count * 16 % W, amount(off / 2 + 8 * STOP), white_wished(&wish, found), 1 + abs(distance - here) / 100);

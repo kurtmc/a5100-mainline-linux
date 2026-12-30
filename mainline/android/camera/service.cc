@@ -75,6 +75,7 @@ enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_AP
     OWN_WARMER, OWN_TIME_FIRST, OWN_TIME_MOST, OWN_TAKEN, OWN_MOVING, OWN_BACKLIT,
     OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE,
     OWN_ZEBRA,
+    OWN_FLASH_SLOW, OWN_FLASH_MORE,
     OWN_FOCUS_ON, OWN_FOCUS_EARLY, OWN_FOCUS_BY, OWN_FOCUS_WINDOWS, OWN_FACES, OWN_LOCK_ON, OWN_LOCKED,
     OWN_END };
 static const struct { const char* name; int type; char use; } OWN[] = {  // use: q in requests, r in results, c a property of the camera
@@ -88,6 +89,7 @@ static const struct { const char* name; int type; char use; } OWN[] = {  // use:
     {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
     {"able", TYPE_INT32, 'c'},
     {"zebra", TYPE_INT32, 'q'},
+    {"flashSlow", TYPE_INT32, 'q'}, {"flashMore", TYPE_INT32, 'q'},  // 1: with the flash always on, Slow Sync. Thirds of a stop for the flash alone
     {"focusOn", TYPE_INT32, 'q'}, {"focusEarly", TYPE_INT32, 'q'}, {"focusBy", TYPE_INT32, 'q'}, {"focusWindows", TYPE_INT32, 'r'}, {"faces", TYPE_INT32, 'r'}, {"lockOn", TYPE_INT32, 'q'}, {"locked", TYPE_INT32, 'r'},
 };
 static_assert(sizeof OWN / sizeof *OWN == OWN_END - OWN_TIME);
@@ -270,6 +272,7 @@ static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     p.set<float>(OWN_APERTURE, {0});
     p.set<int32_t>(OWN_WHITE, {0, 0, 0, 0, 0});
     p.set<int32_t>(OWN_ZEBRA, {0});
+    for (uint32_t t : {OWN_FLASH_SLOW, OWN_FLASH_MORE}) p.set<int32_t>(t, {0});
     for (uint32_t t : {OWN_FOCUS_ON, OWN_FOCUS_EARLY, OWN_FOCUS_BY, OWN_LOCK_ON}) p.set<int32_t>(t, {0});
     p.bytes(ANDROID_CONTROL_AE_LOCK, {0});
     p.bytes(ANDROID_CONTROL_AE_ANTIBANDING_MODE, {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
@@ -434,6 +437,8 @@ static live_wish wish_of(const Settings& s, const live_wish& before, const live_
     }
     bool single = s.get<uint8_t>(ANDROID_FLASH_MODE, ANDROID_FLASH_MODE_OFF) == ANDROID_FLASH_MODE_SINGLE;
     w.flash = single || light == ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH ? FLASH_ALWAYS : light == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH ? FLASH_IF_DARK : FLASH_NEVER;
+    if (w.flash == FLASH_ALWAYS && s.get<int32_t>(OWN_FLASH_SLOW, 0)) w.flash = FLASH_SLOW;
+    w.flash_more = std::clamp(s.get<int32_t>(OWN_FLASH_MORE, 0), -6, 6);
 
     for (auto& l : LAMPS) if (l.mode == white) w.kelvin = l.kelvin;
     if (int k = s.get<int32_t>(OWN_KELVIN, 0)) w.kelvin = k;

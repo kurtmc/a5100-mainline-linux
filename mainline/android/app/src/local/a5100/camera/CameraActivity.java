@@ -451,6 +451,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             if (seen != null && !Arrays.equals(seen, locked)) follow(seen);
             Float lens = result.get(CaptureResult.LENS_FOCUS_DISTANCE), mm = result.get(Settings.FOCAL);
             if (mm != null && settings.canZoom) status.focal(Math.round(mm));
+            Integer flash = result.get(Settings.FLASH_READY);
+            if (flash != null) status.flash(settings.flashSign(flash));
             if (lens != null) lensAt = lens;
             frame();
             field.taken(result);
@@ -507,6 +509,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         out.println("a5100 half: " + halfPressed);
         out.println("a5100 closed: " + (closed.getVisibility() == View.VISIBLE));
         out.println("a5100 reviewing: " + (reviewed.getVisibility() == View.VISIBLE));
+        out.println("a5100 flashSign: " + status.flash());
         for (Setting s : settings.all) out.println("a5100 " + s.key + ": " + s.name());
     }
 
