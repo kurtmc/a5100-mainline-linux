@@ -44,6 +44,7 @@ final class Player extends FrameLayout implements SurfaceHolder.Callback {
         setKeepScreenOn(true);
         new Thread(this::frame).start();
         picture = new SurfaceView(c);
+        picture.setZOrderMediaOverlay(true); // over live view, which may be below
         picture.getHolder().addCallback(this);
         addView(picture, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER));
         bar = new View(c) {

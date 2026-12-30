@@ -1,7 +1,5 @@
 package local.a5100.camera;
 
-import android.hardware.camera2.CaptureRequest;
-
 import java.util.ArrayList;
 import java.util.List;
 
@@ -20,7 +18,7 @@ final class Drive {
             this.warmer = warmer;
         }
 
-        void into(CaptureRequest.Builder b, Settings s) {
+        void into(Order b, Settings s) {
             s.into(b, brighter);
             b.set(Settings.WARMER, warmer);
         }

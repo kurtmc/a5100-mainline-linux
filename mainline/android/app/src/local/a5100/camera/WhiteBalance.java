@@ -58,7 +58,7 @@ final class WhiteBalance {
     }
 
     /** counts: whether the photographer's choice counts in this mode. */
-    void into(CaptureRequest.Builder b, boolean counts) {
+    void into(Order b, boolean counts) {
         int[] gains = counts ? gains() : null;
         b.set(WHITE, new int[] {gains == null ? 0 : gains[0], gains == null ? 0 : gains[1], counts ? amber.value() : 0, counts ? green.value() : 0, asked});
         b.set(CaptureRequest.CONTROL_AWB_MODE, !counts || gains != null || white.value() == KELVIN ? AUTO : white.value());

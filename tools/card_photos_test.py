@@ -66,7 +66,7 @@ class Test:
         """Properly: as android_camera.py stop does it. Else: the battery falls out."""
         if properly:
             self.m.android("setprop ctl.stop zygote; sleep 3; sync", 40)
-            left = a.shell(self.name + "-start", f"kill -9 {a.INIT}; sleep 2; for p in /proc/[0-9]*; do [ \"$(readlink $p/ns/mnt)\" = \"$(readlink /proc/self/ns/mnt)\" ] || kill -9 ${{p#/proc/}}; done 2> /dev/null; cd /; sync; for i in $(seq 60); do sleep 1; umount /mnt 2> /dev/null && break; done; sync; echo LEFT; grep ' /mnt ' /proc/mounts; cat /sys/block/loop*/loop/backing_file 2> /dev/null; echo", 120)[1]
+            left = a.shell(self.name + "-start", f"kill -9 {a.INIT}; sleep 2; {a.EMPTY}; cd /; sync; for i in $(seq 60); do sleep 1; umount /mnt 2> /dev/null && break; done; sync; echo LEFT; grep ' /mnt ' /proc/mounts; cat /sys/block/loop*/loop/backing_file 2> /dev/null && ps -o pid,stat,args | grep -v '\\['; echo", 120)[1]
             self.check("Android lets go of the card", not left.split("LEFT")[-1].strip(), left)
         subprocess.run(["pkill", "-9", "-f", f"file={self.disk},format=raw"])
         time.sleep(2)

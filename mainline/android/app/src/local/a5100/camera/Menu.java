@@ -75,8 +75,13 @@ final class Menu extends View {
 
     void open(boolean yes) {
         of = null;
-        setVisibility(yes ? VISIBLE : INVISIBLE); // GONE would let Android arrange all views again
+        Layers.show(this, yes);
         invalidate();
+    }
+
+    @Override
+    public boolean isOpaque() {
+        return true;
     }
 
     boolean isOpen() {

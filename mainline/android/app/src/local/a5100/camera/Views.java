@@ -72,31 +72,30 @@ final class Views {
 
         /** What a photo would get now, in the order of the rows. */
         void show(String... values) {
-            boolean same = true;
             for (int i = 0; i < shown.length; i++) {
-                same &= values[i].equals(shown[i]);
+                if (!values[i].equals(shown[i])) invalidate(0, TOP + ROW * i, getWidth(), TOP + ROW * (i + 1));
                 shown[i] = values[i];
             }
-            if (!same) invalidate(0, 0, getWidth(), BUTTON - 40);
         }
 
         // Another thread calls these, too.
         void say(String m) {
             if (m.equals(message)) return;
             message = m;
-            postInvalidate();
+            postInvalidate(0, BUTTON + 36, getWidth(), BUTTON + 58);
         }
 
         /** So many photos are not saved yet. */
         void busy(int photos) {
             if (busy == photos) return;
             busy = photos;
-            postInvalidate();
+            postInvalidate(0, BUTTON - 37, getWidth(), BUTTON + 37);
         }
 
         void last(Bitmap b) {
+            int high = Math.max(b.getHeight(), last == null ? 0 : last.getHeight());
             last = b;
-            postInvalidate();
+            postInvalidate(0, getHeight() - 6 - high, getWidth(), getHeight());
         }
 
         @Override
@@ -230,7 +229,7 @@ final class Views {
 
         void open(Setting s) {
             of = s;
-            setVisibility(s == null ? INVISIBLE : VISIBLE); // GONE would let Android arrange all views again
+            Layers.show(this, s != null);
             if (s == null) return;
             for (int i = 0; s.wide == 0 && i < s.size(); i++) step = Math.max(i == 0 ? LEAST_STEP : step, text.measureText(s.name(i)) + 24);
             s.wide = step = s.wide == 0 ? step : s.wide;
@@ -296,7 +295,7 @@ final class Views {
         private static final int BARS_W = 130, BARS_H = 64, BARS_RIGHT = CameraActivity.FREE_WIDTH - 8;
         private final Paint line = paint(90, Paint.Align.CENTER);
         private final Settings settings;
-        private int colour, windows, seconds;
+        private int colour, windows, seconds, info;
         private int[] bars, faces = {0}, locked = {0, 0, 0, 0};
         private long looked;
         private Rect drawn = new Rect(); // around all frames
@@ -308,11 +307,13 @@ final class Views {
 
         /** Draws again, if a setting changed what it shows: it lies over all of live view, so nothing costs more. */
         void look() {
-            long now = (settings.grid.at() * 31L + settings.shape.at()) * 31 + settings.info.at();
+            long now = settings.grid.at() * 31L + settings.shape.at();
             now = now * 31 + (settings.mode.value() == Settings.AUTO && settings.recognised != null ? settings.recognised.name.hashCode() : 0);
             now = ((now * 11 + settings.closer) * 1001 + settings.closerX) * 1001 + settings.closerY;
             if (now != looked) invalidate();
             looked = now;
+            if (info != settings.info.at()) bars(bars); // comes or goes
+            info = settings.info.at();
             framesChanged();
         }
 
@@ -354,8 +355,9 @@ final class Views {
         }
 
         void seconds(int s) {
+            if (s == seconds) return;
             seconds = s;
-            invalidate();
+            invalidate(getWidth() / 2 - 60, getHeight() / 2 - 60, getWidth() / 2 + 60, getHeight() / 2 + 50);
         }
 
         void bars(int[] b) {
