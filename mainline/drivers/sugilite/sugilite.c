@@ -88,8 +88,10 @@ struct sugilite {
 	u64 fence_context;
 	u32 fence_seqno;
 	wait_queue_head_t handed_in;	/* a job, see sugilite_file.looked */
-	spinlock_t job_lock;		/* the next two */
-	struct sugilite_job *running, *next;	/* the interrupt starts the next one, so that the chip does not wait for a thread */
+	spinlock_t job_lock;		/* for the next two */
+	struct sugilite_job *running, *between;	/* between two of its steps */
+	struct workqueue_struct *queue;	/* starts jobs and steps */
+	struct work_struct step;
 	struct mutex pool_lock;
 	struct sugilite_pool pools[2];	/* uncached, cached */
 	unsigned int outside, refused;	/* buffers that had no room in the pools, and those that got no memory at all */
@@ -261,25 +263,21 @@ static void job_end(struct sugilite *s, struct sugilite_job *job, int error)
 	pm_runtime_put_autosuspend(s->drm.dev);
 }
 
-static unsigned int pause_us;
-module_param(pause_us, uint, 0644);
-MODULE_PARM_DESC(pause_us, "rest of the chip between two jobs, in microseconds");
-
-/* The bits of what has finished have to be gone before the next step begins, which may set the same ones. */
-static void rest(struct sugilite *s, u32 finished)
+/* The next step begins here and not in the interrupt, as a job does: whether the chip can take one so soon has never been tried. */
+static void step_next(struct work_struct *work)
 {
-	for (int i = 0; readl(s->core + STATUS) & finished; i++) {
-		if (i == 1000) {
-			drm_warn_once(&s->drm, "status %08x stays\n", readl(s->core + STATUS));
-			break;
-		}
-		udelay(1);
+	struct sugilite *s = container_of(work, struct sugilite, step);
+
+	spin_lock_irq(&s->job_lock);
+	if (s->between) {
+		s->running = s->between;
+		s->between = NULL;
+		job_start(s, s->running);
 	}
-	if (pause_us)
-		udelay(min(pause_us, 1000u));
+	spin_unlock_irq(&s->job_lock);
 }
 
-/* One part has finished. Starts what comes next, and returns the job if it was its last step. */
+/* One part has finished. Returns the job if it was its last step. */
 static struct sugilite_job *step_end(struct sugilite *s, u32 status)
 {
 	static const u32 bit[] = { [SUGILITE_FILL] = STATUS_FILL, [SUGILITE_COPY] = STATUS_COPY, [SUGILITE_DRAW] = STATUS_DRAW };
@@ -287,21 +285,17 @@ static struct sugilite_job *step_end(struct sugilite *s, u32 status)
 
 	if (!job || !(status & (job->drawn ? STATUS_FILL : bit[job->steps[job->at].kind])))
 		return NULL;	/* the companion has reached its end before the drawing */
-	rest(s, status);
 	if (job->companion && !job->drawn) {
 		job->drawn = true;
 		fill_start(s, s->companion->start, s->companion->start + COMPANION_END, 0, FILL_FAST);	/* instead of the slow one */
 		return NULL;
 	}
-	if (++job->at < job->count) {
-		job_start(s, job);
-		return NULL;
-	}
-	s->running = s->next;
-	s->next = NULL;
-	if (s->running)
-		job_start(s, s->running);
-	return job;
+	s->running = NULL;
+	if (++job->at == job->count)
+		return job;
+	s->between = job;
+	queue_work(s->queue, &s->step);
+	return NULL;
 }
 
 static irqreturn_t sugilite_irq(int irq, void *data)
@@ -351,19 +345,15 @@ static struct dma_fence *sched_run(struct drm_sched_job *base)
 	dma_fence_init(done, &done_ops, &s->fence_lock, s->fence_context, ++s->fence_seqno);
 	job->done = dma_fence_get(done);
 	spin_lock_irqsave(&s->job_lock, flags);
-	if (s->running) {
-		s->next = job;
-	} else {
-		s->running = job;
-		job_start(s, job);
-	}
+	s->running = job;
+	job_start(s, job);
 	spin_unlock_irqrestore(&s->job_lock, flags);
 	return done;
 }
 
 static enum drm_gpu_sched_stat sched_timedout(struct drm_sched_job *base)
 {
-	struct sugilite_job *job = to_job(base), *next;
+	struct sugilite_job *job = to_job(base);
 	struct sugilite *s = container_of(base->sched, struct sugilite, sched);
 	const struct drm_sugilite_step *step;
 	const u32 *arg;
@@ -373,9 +363,7 @@ static enum drm_gpu_sched_stat sched_timedout(struct drm_sched_job *base)
 		spin_unlock_irq(&s->job_lock);
 		return DRM_GPU_SCHED_STAT_NO_HANG;
 	}
-	next = s->next;
 	s->running = NULL;
-	s->next = NULL;
 	spin_unlock_irq(&s->job_lock);
 	step = &job->steps[job->at];
 	arg = (const u32 *)&step->fill;
@@ -388,8 +376,6 @@ static enum drm_gpu_sched_stat sched_timedout(struct drm_sched_job *base)
 	core_setup(s);
 	enable_irq(s->irq);
 	job_end(s, job, -ETIMEDOUT);
-	if (next)	/* the scheduler takes it as lost, too */
-		job_end(s, next, -ECANCELED);
 	drm_sched_start(&s->sched, -ETIMEDOUT);
 	return DRM_GPU_SCHED_STAT_RESET;
 }
@@ -1046,7 +1032,7 @@ static int sugilite_probe(struct platform_device *pdev)
 	struct drm_sched_init_args sched = {
 		.ops = &sched_ops,
 		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
-		.credit_limit = 2,	/* one runs, one is ready */
+		.credit_limit = 1,
 		.timeout = msecs_to_jiffies(TIMEOUT_MS),
 		.name = "sugilite",
 		.dev = dev,
@@ -1087,6 +1073,11 @@ static int sugilite_probe(struct platform_device *pdev)
 	ret = pools_begin(s);
 	if (ret)
 		return ret;
+	INIT_WORK(&s->step, step_next);
+	s->queue = devm_alloc_ordered_workqueue(dev, "sugilite", WQ_MEM_RECLAIM);
+	if (!s->queue)
+		return -ENOMEM;
+	sched.submit_wq = s->queue;
 	s->irq = platform_get_irq(pdev, 0);
 	if (s->irq < 0)
 		return s->irq;
@@ -1115,6 +1106,11 @@ static void sugilite_remove(struct platform_device *pdev)
 
 	drm_dev_unplug(&s->drm);
 	drm_sched_fini(&s->sched);
+	spin_lock_irq(&s->job_lock);
+	s->running = NULL;
+	s->between = NULL;	/* no further step: the clock goes off */
+	spin_unlock_irq(&s->job_lock);
+	cancel_work_sync(&s->step);
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 	if (!pm_runtime_status_suspended(&pdev->dev))
