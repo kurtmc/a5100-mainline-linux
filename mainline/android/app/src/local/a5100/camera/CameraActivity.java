@@ -62,7 +62,6 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "a5100";
     static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
     private static final int FAST_IN = 202, FAST_OUT = 203; // the zoom lever pushed all the way, see keys-zoom.kl
-    private static final long FOCUS_PATIENCE = 3000; // ms
     private static final long LATE = 200, SAVE_AFTER = 3000; // ms
     private static final int HELD_LONG = 10; // repeats, 20 of them come in a second
     private static final int CORRECTION = 20; // thousandths of a dioptre for each click of the wheel in DMF. At 50 mm and f/5.6 the depth of field is 45 to each side
@@ -90,14 +89,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private final Runnable allAgain = () -> look(1);
     private boolean looking; // at a part of the picture, until a button ends it
     private boolean follows; // AF-A: the subject has moved while the button is half pressed
-    private boolean halfPressed, pressed, letGo, asked, moving; // asked: the camera has not yet answered to a new wish for the focus. letGo: the button is up again, but a photo still waits for the focus. moving: the arrows move the focus area
+    private boolean halfPressed, pressed, letGo, again, asked, moving; // asked: the camera has not yet answered to a new wish for the focus. letGo: the button is up again, but the camera has not yet taken the photo, and needs the focus for it. again: and then it was half pressed once more. moving: the arrows move the focus area
     private int focusState, photoAperture;
     private int focusWindows; // the parts of the focus area that are sharp
     private int[] faces = {0}; // see faces() in service.cc
     private int[] locked = {0, 0, 0, 0}; // see Settings.LOCKED
     private int found; // where the lens was before a correction by hand, thousandths of a dioptre
-    private Runnable afterFocus; // the photo that waits for the focus
-    private final Runnable impatient = this::focusIsDone;
     private int countdown;
     private static final int MOST_PHOTOS = 6; // as LIVE_PHOTOS in mainline/android/camera/shared.h
     private final ArrayDeque<Drive.Photo> waiting = new ArrayDeque<>(); // photos to come
@@ -323,8 +320,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         waiting.clear();
         main.removeCallbacks(telling);
         toTell = false;
-        afterFocus = null;
-        halfPressed = pressed = letGo = asked = held = going = soon = false;
+        halfPressed = pressed = letGo = again = asked = held = going = soon = false;
         countdown = single = 0;
         if (marks != null) marks.seconds(0);
         if (column != null) column.hold(false);
@@ -347,7 +343,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         camera = null;
         leaving = false;
         sent = taken = unsaved = 0;
-        shutter();
+        if (closed != null) closed.setVisibility(View.INVISIBLE);
         if (column != null) column.busy(0);
         if (isDestroyed()) thread.quitSafely();
     }
@@ -426,11 +422,13 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         @Override
         public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request, TotalCaptureResult result) {
             if (session != s) return;
-            Integer photo = result.get(Settings.TAKEN);
-            if (photo != null && photo > taken) {
-                taken = photo;
-                shutter();
-                nextSharp();
+            int[] photo = result.get(Settings.TAKEN);
+            if (photo != null) {
+                closed.setVisibility(photo[1] > photo[0] ? View.VISIBLE : View.INVISIBLE);
+                if (photo[0] > taken) {
+                    taken = photo[0];
+                    proceed();
+                }
             }
             Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
             if (request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_IDLE) asked = false;
@@ -441,7 +439,6 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                     follows = true;
                     tell();
                 }
-                if (afterFocus != null && focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) focusIsDone();
             }
             Integer windows = result.get(Settings.FOCUS_WINDOWS);
             if (windows != null) focusWindows = windows;
@@ -522,7 +519,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             soon = true;
             return;
         }
-        if (session == null || leaving || afterFocus != null || !waiting.isEmpty()) { // a photo that is only waiting for its file keeps nobody from taking the next one
+        if (session == null || leaving || !waiting.isEmpty()) { // a photo that is only waiting for its file keeps nobody from taking the next one
             column.say("busy");
             return;
         }
@@ -532,17 +529,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             count();
             return;
         }
-        whenSharp(this::go);
-    }
-
-    /** Does this once the camera has found the focus. */
-    private void whenSharp(Runnable photo) {
-        main.removeCallbacks(impatient);
-        if (!settings.canFocus || focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) photo.run();
-        else {
-            afterFocus = photo;
-            main.postDelayed(impatient, FOCUS_PATIENCE);
-        }
+        go(); // the camera itself waits until it has found the focus
     }
 
     /** Takes the photos of the drive mode. */
@@ -555,14 +542,6 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         going = true;
         if (Drive.isBracket(settings)) tell();
         next();
-    }
-
-    private void focusIsDone() {
-        Runnable r = afterFocus;
-        afterFocus = null;
-        if (r == null) return;
-        r.run();
-        if (letGo) half(false);
     }
 
     private void count() {
@@ -579,9 +558,13 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         }, 1000);
     }
 
-    /** The next photo of a series. In AF-C the subject may have moved since the last one, then the camera looks for it first. */
-    private void nextSharp() {
-        if (going && afterFocus == null) whenSharp(this::next);
+    /** The camera has taken a photo, or there will be none. It looks for the focus before the next one if the subject has moved or the button was half pressed again. */
+    private void proceed() {
+        if (again && taken >= sent) {
+            again = halfPressed = false;
+            half(true);
+        }
+        if (going) next();
     }
 
     /** The next photo, if the camera has taken the last one. The file of that one is still being made, and as many wait as the camera has room for. */
@@ -591,13 +574,13 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (waiting.isEmpty()) {
             going = false;
             if (Drive.isBracket(settings)) tell();
+            if (letGo) half(false);
             return;
         }
         if (toTell) tellNow();
         Drive.Photo photo = waiting.poll();
         sent++;
         column.busy(++unsaved);
-        shutter();
         column.say(settings.drive.value() == Drive.BRACKET_ONE ? (single == 0 ? Drive.photos(settings).size() : single) + "/" + Drive.photos(settings).size() : "");
         try {
             CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
@@ -623,21 +606,15 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    /** Live view is black from the order for a photo until the sensor has taken it. */
-    private void shutter() {
-        if (closed != null) closed.setVisibility(unsaved > 0 && taken < sent ? View.VISIBLE : View.INVISIBLE);
-    }
-
     /** A photo was saved, or there will be none. */
     private void finished() {
         if (unsaved == 0) return; // it is from before the camera was closed
         column.busy(--unsaved);
-        shutter();
         if (leaving && unsaved == 0) {
             shut();
             start();
         }
-        nextSharp();
+        proceed();
     }
 
     /** Writes the photo into Android's photo collection, where Google Photos finds it. Runs beside live view. */
@@ -943,7 +920,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** The shutter button is half pressed, or not any more. */
     private void half(boolean down) {
-        letGo = !down && (afterFocus != null || soon); // pressed all the way in between: the photo comes first, with its focus
+        again = down && (letGo || again); // a held button repeats
+        letGo = !down && (going || soon); // pressed all the way in between: the photo comes first, with its focus
+        if (again) return;
         if (letGo || halfPressed == down) return;
         halfPressed = down;
         if (down || settings.correcting) close();
@@ -968,7 +947,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (!soon) return;
         soon = false;
         take();
-        if (letGo && afterFocus == null) half(false);
+        if (letGo && !going) half(false);
     }
 
     private void zoom(int speed) {

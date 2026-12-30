@@ -33,7 +33,7 @@ final class Settings {
     static final CaptureRequest.Key<Integer> WARMER = new CaptureRequest.Key<>("local.a5100.warmer", Integer.class);
     static final CaptureRequest.Key<Integer> TIME_FIRST = new CaptureRequest.Key<>("local.a5100.timeFirst", Integer.class), TIME_MOST = new CaptureRequest.Key<>("local.a5100.timeMost", Integer.class);
     static final CaptureResult.Key<Integer> MOVING = new CaptureResult.Key<>("local.a5100.moving", Integer.class), BACKLIT = new CaptureResult.Key<>("local.a5100.backlit", Integer.class);
-    static final CaptureResult.Key<Integer> TAKEN = new CaptureResult.Key<>("local.a5100.taken", Integer.class);
+    static final CaptureResult.Key<int[]> TAKEN = new CaptureResult.Key<>("local.a5100.taken", int[].class); // so many photos since the camera was opened, and those that the sensor has at least begun with
     static final CaptureRequest.Key<Integer> NOISE = new CaptureRequest.Key<>("local.a5100.noise", Integer.class), RANGE = new CaptureRequest.Key<>("local.a5100.range", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);

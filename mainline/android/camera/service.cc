@@ -347,10 +347,10 @@ class Hardware {
         memcpy(&s, const_cast<live_state*>(&shared->state), sizeof s);
         return s;
     }
-    // Waits for a picture that is newer than "last". Gives up after a while and returns the one there is.
-    const uint8_t* picture(unsigned& last) {
+    // Waits for a picture that is newer than "last". Gives up after a while and returns the one there is, and at once if somebody behind this one is in a hurry or the camera takes a photo.
+    const uint8_t* picture(unsigned& last, const std::atomic<int>& hurried) {
         shared->wanted++;
-        for (int ms = 0; shared->newest == last && ms < 500; ms += 5) usleep(5000);
+        for (unsigned ms = 0, began = shared->photo_began; shared->newest == last && ms < 500 && !hurried && shared->photo_began == began; ms += 5) usleep(5000);
         last = shared->newest;
         std::atomic_thread_fence(std::memory_order_acquire);
         return last ? reinterpret_cast<uint8_t*>(shared) + LIVE_START + size_t(shared->width) * shared->height * 2 * (last % LIVE_PICTURES) : nullptr;
@@ -388,6 +388,7 @@ class Hardware {
     }
     static std::string file(unsigned number) { return FOLDER "photo-" + std::to_string(number % LIVE_PHOTOS) + ".jpg"; }
     unsigned taken() { return shared->photo_taken; }
+    unsigned began() { return shared->photo_began; }
 };
 static Hardware hardware;
 static_assert(sizeof(live_shared) <= LIVE_START);
@@ -557,6 +558,7 @@ class Session : public BnCameraDeviceSession {
         struct Out { int stream; int64_t id; std::shared_ptr<Mapped> to; ndk::ScopedFileDescriptor fence; };
         std::vector<Out> outs;
         unsigned photo;  // its number for the camera program
+        bool hurry = false;  // a photo or an order for the focus. The pictures before it go without waiting for the camera
     };
     std::shared_ptr<ICameraDeviceCallback> android;
     std::mutex lock;
@@ -564,6 +566,7 @@ class Session : public BnCameraDeviceSession {
     std::deque<Work> queue, photos;
     bool busy = false, saving = false;
     std::atomic<bool> ended{false}, flushing{false};
+    std::atomic<int> hurried{0};  // so many are in the queue
     std::map<std::pair<int, int64_t>, std::shared_ptr<Mapped>> buffers;
     std::vector<uint8_t> settings;
     live_wish wished;
@@ -630,8 +633,8 @@ class Session : public BnCameraDeviceSession {
         m.set<int32_t>(OWN_LOCKED, {int32_t(is.lock), int32_t(is.locked.x), int32_t(is.locked.y), int32_t(is.locked.size)});
         if (n) m.put(ANDROID_STATISTICS_FACE_RECTANGLES, frames, 4 * n), m.put(ANDROID_STATISTICS_FACE_SCORES, sure, n);
     }
-    int taken() {
-        int n = first_photo ? int(hardware.taken() - first_photo) + 1 : 0;
+    int photos_until(unsigned number) {
+        int n = first_photo ? int(number - first_photo) + 1 : 0;
         return std::min(std::max(n, 0), int(last_photo - first_photo) + 1);
     }
     void serve(Work& w) {
@@ -644,7 +647,7 @@ class Session : public BnCameraDeviceSession {
             else if (wish.focus_stop != wished.focus_stop || wish.focus != wished.focus) finger = false;
             hardware.wish(wished = wish);
         }
-        const uint8_t* picture = only_photo ? nullptr : hardware.picture(last);
+        const uint8_t* picture = only_photo ? nullptr : hardware.picture(last, hurried);
         live_state is = hardware.state();
         int64_t time = now();
         NotifyMsg shutter;
@@ -666,7 +669,7 @@ class Session : public BnCameraDeviceSession {
         m.set<int32_t>(OWN_PHOTO_ISO, {int32_t(is.photo_iso)});
         m.set<float>(OWN_PHOTO_APERTURE, {is.photo_aperture / 100.f});
         m.set<int32_t>(OWN_OFF, {is.off});
-        m.set<int32_t>(OWN_TAKEN, {taken()});
+        m.set<int32_t>(OWN_TAKEN, {photos_until(hardware.taken()), photos_until(hardware.began())});
         m.set<int32_t>(OWN_MOVING, {int32_t(is.moving)});
         m.set<int32_t>(OWN_BACKLIT, {is.backlit});
         m.set<int32_t>(OWN_WHITE_MEASURED, {int32_t(is.white_measured), int32_t(is.white_red), int32_t(is.white_blue)});
@@ -754,6 +757,7 @@ class Session : public BnCameraDeviceSession {
             queue.pop_front();
             busy = true;
             bool drop = ended || flushing;
+            hurried -= w.hurry;
             l.unlock();
             if (drop) give_back(w); else serve(w);
             l.lock();
@@ -839,6 +843,9 @@ class Session : public BnCameraDeviceSession {
                 if (!known || !known->at) SAY("frame %d: buffer %lld of stream %d is not from our gralloc", r.frameNumber, (long long)b.bufferId, b.streamId);
                 w.outs.push_back({b.streamId, b.bufferId, known, ndk::ScopedFileDescriptor(b.acquireFence.fds.empty() ? -1 : dup(b.acquireFence.fds[0].get()))});
             }
+            w.hurry = std::any_of(w.outs.begin(), w.outs.end(), [](auto& o) { return o.to && o.to->format == HAL_PIXEL_FORMAT_BLOB; })
+                || Settings{reinterpret_cast<const camera_metadata_t*>(w.settings.data())}.get<uint8_t>(ANDROID_CONTROL_AF_TRIGGER, ANDROID_CONTROL_AF_TRIGGER_IDLE) != ANDROID_CONTROL_AF_TRIGGER_IDLE;
+            hurried += w.hurry;
             queue.push_back(std::move(w));
             ++*done;
         }

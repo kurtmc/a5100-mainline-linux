@@ -169,7 +169,7 @@ int main(int n, char **a)
 				l->photo_error[number % LIVE_PHOTOS] = number;
 			l->photo_done = number;
 		}
-		if (l->photo_wanted != l->photo_taken) {
+		if (l->photo_wanted != l->photo_taken && l->state.focus != FOCUS_SEARCHES && focus_seen == l->wish.focus_start) {	/* else it waits for the focus */
 			unsigned number = l->photo_taken + 1, before = finished[(number - 1) % LIVE_PHOTOS];
 			struct live_wish photo;
 
@@ -182,6 +182,7 @@ int main(int n, char **a)
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
 			printf("photo %u drive: warmer %d, %u photos wait, first %u, most %u, ISO most %u\n", number, photo.warmer, l->photo_taken - l->photo_done, photo.time_first, photo.time_most, photo.iso_most);
+			l->photo_began = number;
 			usleep(100000 + amount(e.time));
 			finished[number % LIVE_PHOTOS] = (number > 1 && (int)(before - now_ms()) > 0 ? before : now_ms()) + wait * 1000;
 			l->photo_taken = number;

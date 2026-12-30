@@ -5,7 +5,7 @@
  */
 #pragma once
 #define LINES_16_9 3376	/* as Sony's software does it */
-#define LIVE_MAGIC 0x4876694c
+#define LIVE_MAGIC 0x4876694d
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 #define LIVE_BARS 64
@@ -90,6 +90,7 @@ struct live_shared {
 	volatile struct live_wish wish, photo[LIVE_PHOTOS];	/* for live view, and for the photos: number n has [n % LIVE_PHOTOS] */
 	volatile unsigned int photo_wanted;	/* one more for each photo, after its wish was filled in. Never more than LIVE_PHOTOS above photo_done */
 	/* The camera program answers here. Photos are taken and finished in the order of their numbers. */
+	volatile unsigned int photo_began;	/* the last one that the sensor takes or has taken. Until then it waits, for the focus or for the memory */
 	volatile unsigned int photo_taken;	/* the last one that needs the sensor no more, whether it worked or not */
 	volatile unsigned int photo_done;	/* the last one that is finished, whether it worked or not */
 	volatile unsigned int photo_error[LIVE_PHOTOS];	/* [n % LIVE_PHOTOS] is n if number n did not work. Then there is no file */

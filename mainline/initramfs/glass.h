@@ -325,6 +325,6 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 			if (!g->resting && !l.zooms)
 				finder_picture(&f, &l, &s->state, &wish, g->picture_at, g->sharp, g->places);
 		}
-		g->searching = f.search.state != SEARCH_RESTS;
+		g->searching = f.search.state != SEARCH_RESTS || (f.locked && !f.there);	/* the search ends with an order to go to the best place */
 	}
 }

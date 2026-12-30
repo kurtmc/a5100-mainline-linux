@@ -12,7 +12,7 @@
 
 #define FOLDER "/dev/a5100"
 #define BETWEEN	8	/* 25 a second. After a photo the sensor and the raw engine need a moment to be back in step with live view, and the light is measured again */
-#define SEARCH_LONGEST	45	/* pictures. A photo waits so long at most until the focus is found, or the lens would be somewhere on its way. In AF-C this also happens between the photos of a series */
+#define SEARCH_LONGEST	90	/* pictures. A photo waits so long at most until the focus is found, or the lens would be somewhere on its way. In AF-C this also happens between the photos of a series */
 #define LIVE_LIGHTER	(4 * STOP)	/* more than that shows nothing but noise */
 #define FACES_EVERY 250000	/* us of rest between two looks for faces. A look takes a few hundredths of a second */
 
@@ -281,6 +281,13 @@ static void tell(struct live *l)
 		s->bars[i] = bars[i];
 }
 
+/* A photo waits while the lens looks for the focus, and before that until the lens has heard that it should: the service writes the wish first and then asks for the photo. */
+static int focus_awaited(void)
+{
+	__sync_synchronize();
+	return glass->searching || ((shared->able & ABLE_FOCUS) && shared->state.focus_number != shared->wish.focus_start);
+}
+
 int main(int argc, char **argv)
 {
 	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, wished = 0, wanted = 0, faces = 0, between = argc > 2 ? strtoul(argv[2], 0, 10) : BETWEEN;
@@ -366,7 +373,7 @@ int main(int argc, char **argv)
 			wished = l.corrected;
 			wanted = now_us();
 		}
-		if ((shared->photo_wanted == number && !parts) || (!parts && glass->searching && l.corrected - wished < SEARCH_LONGEST) || saving || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between) {	/* the place becomes free while live view shows its pictures */
+		if ((shared->photo_wanted == number && !parts) || (!parts && l.corrected - wished < SEARCH_LONGEST && focus_awaited()) || saving || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between) {	/* the place becomes free while live view shows its pictures */
 			unsigned int rest = cycle_free(&l.c);
 
 			if (rest > 100)	/* the rest of Android needs this core, too. A picture waits at most this long for its next stage */
@@ -381,6 +388,7 @@ int main(int argc, char **argv)
 			parts = hdr_begin(photo.range, l.meter.bars);
 		hdr.left = --parts;
 		printf("photo %u waited %u ms\n", number, (now_us() - wanted) / 1000);
+		shared->photo_began = number;
 		aperture_wait(&l, &photo);
 		glass->resting = 1;
 		live_stop(&l);
