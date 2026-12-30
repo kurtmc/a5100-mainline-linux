@@ -232,14 +232,14 @@ class Machine(app.Machine):
         faults = []
 
         def record(channels, rate, *hz, wind=0):
-            self.beside(f"rm -f /run/said; (/dev/ear say 12 {' '.join(map(str, hz))} > /run/said 2>&1 &)")
+            self.beside(f"rm -f /run/said; (/dev/ear say 300 {' '.join(map(str, hz))} > /run/said 2>&1 &)")  # until it is stopped: a busy machine needs long to start what records
             out = self.java(f"record 3 {channels} {rate} /data/local/tmp/recorded {wind}")
+            self.beside("killall ear; while pidof ear > /dev/null; do sleep 0.2; done")
             if "recorded" not in out:
                 faults.append(out.strip()[-300:])
                 return np.zeros((1, channels))
             print("   " + out.strip().replace("\n", "\n   "))
             got = np.frombuffer(self.pull(f"/proc/{a.INIT}/root/data/local/tmp/recorded"), np.int16).reshape(-1, channels)[rate:]  # without the first second
-            self.beside("while pidof ear > /dev/null; do sleep 0.2; done")
             return got
 
         def check(name, got, rate, *want):
@@ -271,9 +271,9 @@ class Machine(app.Machine):
         if not row:
             return self.say("movie", ["Android does not know the file"])
         self.shell(f"am force-stop {app.APP}; am start -W -n {app.APP}/.PhotosActivity -d content://media/external/video/media/{row[1]} > /dev/null; sleep 2")
-        sound, _ = self.hear(lambda: self.press("centre wait=4000 up wait=2000"))
+        sound, _ = self.hear(lambda: self.press("centre wait=6000 up wait=8000", 60))
         got = [p for p in parts(sound) if p[1] > 500]
-        at = np.abs(sound).max(axis=1).reshape(-1, RATE // 10).max(axis=1)
+        at = np.abs(sound).max(axis=1)[:len(sound) // (RATE // 10) * (RATE // 10)].reshape(-1, RATE // 10).max(axis=1)
         if not got or abs(got[0][2] - 700) > 15:
             faults.append(f"heard {self.short(got)}")
         else:

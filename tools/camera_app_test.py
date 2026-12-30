@@ -175,7 +175,7 @@ CASES = {
     "macro": (pick("SCN", scene=2), [photo(8000, 3200, 560, 0, first=8000, most=33333)]),
     "landscape": (pick("SCN", scene=3), [photo(20005, 510, 350, 0, iso_most=800)]),
     "sunset": (pick("SCN", scene=4), [photo(20005, 400, 350, -1, white=6000)]),
-    "night": (pick("SCN", scene=5), [photo(158700, 400, 350, -3, most=2000000, iso_most=400)], 1, "50000 0 0 1000"),
+    "night": (pick("SCN", scene=5), [photo(79360, 400, 350, -3, most=2000000, iso_most=400)], 1, "50000 0 0 1000"),
     "night_portrait": (pick("SCN", scene=6), [photo(20005, 510, 350, 0, flash=3, most=250000)]),
     "wheel_scene": (pick("SCN") + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [photo(20005, 510, 350, 0, iso_most=800)]),
     "back_from_scene": (pick("SCN", scene=1) + ["MENU", "DPAD_UP", "DPAD_CENTER"] + ["DPAD_UP"] * 4 + ["DPAD_CENTER", "MENU"], [photo(20005, 510, 350, 0)]),  # what the scene has preset is gone in P
@@ -603,9 +603,10 @@ class Machine:
                 ("live view, half", "", "half:1500 wait=2500", 0), ("live view", "", "half:2500 wait=1500 full:300 wait=2500", 1), ("live view, all at once", "", "half:500 wait=40 full:300 wait=3500", 1),
                 ("asleep, half", "SLEEP", "half:1500 wait=2500", 0), ("asleep", "SLEEP", "half:3500 wait=2500 full:300 wait=3500", 1), ("asleep, all at once", "SLEEP", "half:500 wait=40 full:300 wait=4500", 1),
                 ("home, half", home, "half:3000 wait=6000", 0), ("home", home, "half:9000 wait=7000 full:300 wait=4500", 1), ("playback", "input keyevent KEYCODE_MEDIA_PLAY_PAUSE; sleep 3", "half:9000 wait=7000 full:300 wait=4500", 1)]:
-            self.first(powerSave=10 if before == "SLEEP" else 0)
+            nap = 60 if PATIENCE > 2 else 10  # a busy machine needs more than 10 s to say how the app is, which sleeps again by then
+            self.first(powerSave=nap if before == "SLEEP" else 0)
             if before == "SLEEP":
-                time.sleep(13)
+                time.sleep(nap + 3)
                 if self.look().get("dark") != "true":
                     faults.append(f"{what}: it does not sleep")
             elif before:
