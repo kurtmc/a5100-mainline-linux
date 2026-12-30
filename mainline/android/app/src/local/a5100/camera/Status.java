@@ -14,7 +14,7 @@ import android.view.View;
 /** The battery, how many photos still fit on the card, the focal length of the zoom, and whether the flash is ready, in the upper left corner of the picture. */
 final class Status extends View {
     static final int WIDTH = 206, HEIGHT = 22;
-    private static final long EVERY = 30000; // ms
+    private static final long EVERY = 30000, APART = 100; // ms. APART: together with the small picture of the new photo Android would paint all that lies between them
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Settings settings;
     private final Handler main, background;
@@ -51,7 +51,9 @@ final class Status extends View {
     /** A photo was saved. */
     void saved(long bytes) {
         real = (3 * real + bytes / expected()) / 4;
-        if (on) start();
+        if (!on) return;
+        background.removeCallbacks(ask);
+        background.postDelayed(ask, APART);
     }
 
     /** The size of a photo's files with the settings of now. The scene makes it half or twice as much. A raw picture has the JPEG file in it, too: Dng.java. */
