@@ -840,7 +840,7 @@ class Machine:
         if scene:
             self.scene("8000 0 0 1000")
         good = len(got) == len(want) and all(near(g[k], v) if k != "off" else v is None or g[k] == v for g, w in zip(got, want) for k, v in w.items())
-        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got}\n   want {want}", flush=True)
+        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got}\n   want {want}\n   the app: {self.look()}", flush=True)
         return good
 
 
