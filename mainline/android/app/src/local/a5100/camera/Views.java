@@ -377,9 +377,9 @@ final class Views {
             }
         }
 
-        /** A square with this middle and width, in thousandths. */
+        /** A square with this middle and width, in thousandths. The view may not have its size yet. */
         private Rect around(int x, int y, int size) {
-            int down = size * getWidth() / getHeight() / 2;
+            int down = size * CameraActivity.LIVE_WIDTH / CameraActivity.LIVE_HEIGHT / 2;
             return new Rect(x - size / 2, y - down, x + size / 2, y + down);
         }
 
