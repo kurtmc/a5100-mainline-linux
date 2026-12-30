@@ -1,9 +1,11 @@
 #!/bin/busybox sh
-# Runs beside Android: prints how the start gets on, how much memory is left, and Android's log if a.log=1 is on the kernel command line. a.watch=SECONDS: power off after that time.
+# Runs beside Android: prints how the start gets on, how much memory is left, and Android's log if a.log=1 is on the kernel command line. a.watch=SECONDS: power off after that time. a.stuck=SECONDS: after
+# so long without a home screen the start counts as stuck (240 if it isn't given).
 # It runs as long as the camera is on, so it starts programs only when there is something to do.
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
 arg() { echo " $(cat /proc/cmdline) $WORDS " | sed -n "s/.* a\.$1=\([^ ]*\) .*/\1/p"; }
-end=$(arg watch); log=$(arg log); told=; up=; pid=
+end=$(arg watch); log=$(arg log); stuck=$(arg stuck); told=; up=; pid=
+read -r t _ < /proc/uptime; stuck=$((${t%.*} + ${stuck:-240}))
 while [ -z "$pid" ]; do
 	sleep 1
 	for p in /proc/[0-9]*; do read -r n < "$p/comm" && [ "$n" = init ] && [ "$(sed -n 's/^NSpid:[^0-9]*[0-9]*[^0-9]*//p' "$p/status")" = 1 ] && pid=${p#/proc/} && break; done 2> /dev/null
@@ -20,7 +22,7 @@ next=0
 while :; do
 	read -r t _ < /proc/uptime; t=${t%.*}
 	# A short start that is stuck, see boot.sh
-	[ -z "$up" ] && [ -f /data/a5100/trying ] && { [ "$t" -gt 240 ] || [ ! -d "/proc/$pid" ]; } && [ ! -s /data/a5100/trying ] && { echo "WATCH the short start is stuck"; echo xx > /data/a5100/trying; fsync /data/a5100/trying; }
+	[ -z "$up" ] && [ -f /data/a5100/trying ] && { [ "$t" -gt "$stuck" ] || [ ! -d "/proc/$pid" ]; } && [ ! -s /data/a5100/trying ] && { echo "WATCH the short start is stuck"; echo xx > /data/a5100/trying; fsync /data/a5100/trying; }
 	[ -d "/proc/$pid" ] || { echo "WATCH Android's init has ended"; tail -20 /run/init.log; [ -n "$end" ] || exit; end=0; }  # without a.watch, as on the camera, the machine stays on
 	[ -z "$up" ] && [ -e /dev/a5100/up ] && { up=$t; next=0; echo "WATCH ANDROID IS UP after ${t}s"; }  # from a5100-settings.rc
 	[ "$t" -ge "$next" ] && { look; [ -n "$up" ] && next=$((t + 60)) || next=$((t + 10)); }
