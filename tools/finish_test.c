@@ -15,6 +15,7 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 	memcpy(to, (const void *)from, bytes);
 }
 #include "../mainline/initramfs/white.h"
+#include "../mainline/initramfs/unbend.h"
 #include "../mainline/initramfs/hdr.h"
 
 static int bad;
@@ -38,13 +39,37 @@ static double exact(double bright, double steps)
 	return light < 517 ? exp2((light - 517) / STOP) : tone_light[i][0] * pow((double)tone_light[i + 1][0] / tone_light[i][0], (light - tone_light[i][1]) / (tone_light[i + 1][1] - tone_light[i][1]));
 }
 
+/* Black as the picture units leave it, U and V so many 16ths short of grey on average, has to stay grey with more light. */
+static void black(int gain, unsigned int u, unsigned int v)
+{
+	static struct tone t;
+
+	for (int steps = STOP; steps <= 4 * STOP; steps += STOP) {
+		tone_make(&t, steps, gain);
+		for (int y = 1; y < 6; y++) {
+			double sum[2] = { 0 };
+
+			for (unsigned int k = 0; k < 16; k++) {
+				unsigned int w = (y << 24 | 128 << 16 | y << 8 | 128) - (k < v ? 1 << 16 : 0) - (k < u);
+
+				tone_words(&w, 1, &t);
+				sum[0] += (w & 255) / 16. - 8;
+				sum[1] += (w >> 16 & 255) / 16. - 8;
+			}
+			CHECK(fabs(sum[0]) < 0.6 && fabs(sum[1]) < 0.6, "gain %d, %d steps more: black %d has the colour %f %f\n", gain, steps, y, sum[0], sum[1]);
+		}
+		for (int y = 0; t.bright[y * 16] < 16; y++)	/* noise gets less colour than light */
+			CHECK(t.colour[y] / 256. < 0.65 * (t.bright[y * 16] + 4.5) / (y + 2), "%d steps more: %f times the colour in black, at %d\n", steps, t.colour[y] / 256., y);
+	}
+}
+
 static void tones(void)
 {
 	static struct tone t;
 	double worst = 0;
 
 	for (int steps = -3 * STOP; steps <= 7 * STOP; steps += 48) {
-		tone_make(&t, steps);
+		tone_make(&t, steps, 4 * STOP);
 		for (int i = 1; i <= 4080; i++) {
 			double off = fabs(t.bright[i] - exact(i / 16., steps));
 
@@ -55,14 +80,16 @@ static void tones(void)
 		CHECK(!t.bright[0] && (steps < 0 || t.bright[4080] == 255), "%d steps: black %d, white %d\n", steps, t.bright[0], t.bright[4080]);
 	}
 	CHECK(worst < 1.2, "a tone is off by %f\n", worst);
-	tone_make(&t, 0);
+	tone_make(&t, 0, 4 * STOP);
 	for (unsigned int k = 0, w = 1; k < 100000; k++, w = w * 1664525 + 1013904223) {
 		unsigned int same = w;
 
 		tone_words(&same, 1, &t);
 		CHECK(same == w, "no more light, but %08x became %08x\n", w, same);
 	}
-	tone_make(&t, 4 * STOP);
+	tone_make(&t, 4 * STOP, 4 * STOP);
+	black(100, 8, 16);
+	black(4 * STOP, 6, 10);
 	printf("four stops more, brightness:new (colour): ");
 	for (int y = 0; y < 256; y = y * 5 / 4 + 1)
 		printf("%d:%d (%.1f) ", y, t.bright[y * 16], t.colour[y] / 256.);
@@ -372,7 +399,7 @@ static void hdrs(void)
 			double last = 0;
 
 			hdr_begin(RANGE_HDR + range, bars);
-			tone_make(&finish_tone, 0);
+			tone_make(&finish_tone, 0, 4 * STOP);
 			part->steps = i ? -hdr.steps : hdr.steps;
 			hdr_part_make(part, i);
 			for (int light = 517; light < 6000; light += 20) {
@@ -385,12 +412,74 @@ static void hdrs(void)
 	hdr_end();
 }
 
+/* All that picture_jpeg() does with a photo, or with three. photos: the normal one, the brighter, the darker */
+static void finish_photo(unsigned int *to, unsigned int (*photos)[WIDTH / 2 * HEIGHT], struct finish how, int range)
+{
+	const unsigned int bars[LIVE_BARS] = { 0 };
+
+	hdr_begin(range, bars);
+	for (hdr.left = hdr.steps ? 2 : 0; hdr.left >= 0; hdr.left--) {
+		hdr_exposure((struct exposure){ stops(20000), 2 * STOP, 4 * STOP }, stops(250));
+		finish_set(hdr_finish(how));
+		if (hdr.left)
+			hdr_keep(photos[hdr.left]);
+	}
+	hdr.left = 0;
+	finish_picture(photos[0], HEIGHT);
+	for (int y = 0; y < HEIGHT; y += 8) {
+		unbend_lines(to + y * (WIDTH / 2), photos[0], y, 8, HEIGHT);
+		finish_band(to + y * (WIDTH / 2), photos[0], y, 8, HEIGHT);
+	}
+	if (how.grain || how.lift || hdr.steps)
+		munmap(finish_colours, 3 * DOWN * sizeof(*finish_colours));
+	hdr_end();
+}
+
+/* A bent picture that gets straight on the way (unbend.h) is the same as one that was straight before. */
+static void bent(void)
+{
+	static unsigned int photos[3][WIDTH / 2 * HEIGHT], straight[3][WIDTH / 2 * HEIGHT], one[WIDTH / 2 * HEIGHT], two[WIDTH / 2 * HEIGHT];
+	static const struct { const char *name; struct finish how; int range; } ways[] = { { "nothing", { 0 }, 0 }, { "light", { .light = STOP }, 0 }, { "grain 1", { .grain = 1 }, 0 }, { "grain 3", { .grain = 3 }, 0 }, { "DRO", { .lift = 800 }, 0 },
+		{ "DRO and grain", { .grain = 2, .lift = 500 }, 0 }, { "HDR", { 0 }, RANGE_HDR + 4 } };
+
+	for (int i = 0; i < 3; i++) {
+		take(i == 1 ? 2 * STOP : i ? -2 * STOP : 0, 0, 0, 2, 0);
+		for (int k = 0; k < WIDTH / 2 * HEIGHT; k++)	/* colours, too, with borders that have to stay where they are */
+			if ((k % (WIDTH / 2) / 40 + k / (WIDTH / 2) / 40) & 1)
+				noisy[k] = (noisy[k] & 0xff00ff00) | 0x00b0005a;
+		memcpy(photos[i], noisy, sizeof(noisy));
+		unbend = BEND_ALL;
+		for (int y = 0; y < HEIGHT; y += 8)
+			unbend_lines(straight[i] + y * (WIDTH / 2), photos[i], y, 8, HEIGHT);
+	}
+	CHECK(memcmp(photos, straight, sizeof(photos)), "nothing was bent\n");
+	for (unsigned int k = 0; k < sizeof(ways) / sizeof(*ways); k++) {
+		double differ = 0;
+		int most = 0, far = 0;
+
+		unbend = BEND_ALL;
+		finish_photo(one, photos, ways[k].how, ways[k].range);
+		unbend = 0;
+		finish_photo(two, straight, ways[k].how, ways[k].range);
+		for (int i = 0; i < WIDTH * HEIGHT * 2; i++) {
+			int d = abs(((unsigned char *)one)[i] - ((unsigned char *)two)[i]);
+
+			differ += d / (WIDTH * HEIGHT * 2.);
+			most = d > most ? d : most;
+			far += d > 8;
+		}
+		printf("bent, %s: differs by %.3f, at most %d, %d points by more than 8\n", ways[k].name, differ, most, far);
+		CHECK(k < 2 ? !most : ways[k].range ? differ < .3 && far < WIDTH * HEIGHT / 1000 : most < 9, "bent, %s: differs by %f, %d points by more than 8\n", ways[k].name, differ, far);
+	}
+}
+
 int main(void)
 {
 	tones();
 	noises();
 	ranges();
 	hdrs();
+	bent();
 	printf("%s: %d errors\n", bad ? "BAD" : "good", bad);
 	return !!bad;
 }

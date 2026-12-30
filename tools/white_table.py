@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Prints the table of white_kelvin() in mainline/initramfs/white.h: gains for red and blue, 256 is 1, for light of 2500 K, 3000 K .. 10000 K."""
+"""Prints the table of white_kelvin() in mainline/initramfs/white.h: gains for red and blue, 256 is 1, for light of 2500 K, 3000 K .. 10000 K.
+
+It goes through what this camera's own software uses at five temperatures. The matrix alone gives 3 to 7% less red and 9 to 17% less blue, so it only says how to get from one of them to the next."""
 CAMERA = [[.5991, -.1456, -.0455], [-.4764, 1.2135, .2980], [-.0707, .1425, .6701]]  # XYZ to the sensor's colours, dcraw's matrix for "Sony ILCE-6"
+
+SONY = {2500: (383, 934), 3200: (487, 670), 4500: (627, 482), 6000: (735, 396), 8500: (849, 334)}  # ILCE-5100, from the public list of white balances of darktable (data/wb_presets.json)
 
 
 def colour(t):
@@ -12,10 +16,18 @@ def colour(t):
     return x, -.9549476 * x**3 - 1.37418593 * x**2 + 2.09137015 * x - .16748867
 
 
-def gains(t):
+def matrix(t):
     x, y = colour(t)
     red, green, blue = (sum(m * v for m, v in zip(row, (x / y, 1, (1 - x - y) / y))) for row in CAMERA)
-    return round(256 * green / red), round(256 * green / blue)
+    return 256 * green / red, 256 * green / blue
+
+
+def gains(t):
+    known = sorted(SONY)
+    i = max(sum(k <= t for k in known) - 1, 0)
+    low, high = known[min(i, len(known) - 2):][:2]
+    part = min(max((1 / low - 1 / t) / (1 / low - 1 / high), 0), 1)
+    return tuple(round(m * (SONY[low][c] / matrix(low)[c]) ** (1 - part) * (SONY[high][c] / matrix(high)[c]) ** part) for c, m in enumerate(matrix(t)))
 
 
 if __name__ == "__main__":

@@ -16,13 +16,13 @@ import android.view.WindowManager;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
- * Offers to bring older photos onto the memory card. Before Names.java they went into DCIM/Camera, which is inside of data.img, where no computer sees them. Nothing happens without an answer.
- * Copy: each photo gets the next number, in the order in which they were taken, and the copy is compared. Move: after that the photo in data.img is deleted.
+ * Offers to copy older photos onto the memory card. Before Names.java they went into DCIM/Camera, which is inside of data.img, where no computer sees them. Nothing happens without an answer.
+ * Each photo gets the next number, in the order in which they were taken, and the copy is compared. The photos in data.img stay.
  * "Photos to Card" in the menu.
  */
 public class ToCardActivity extends Activity {
@@ -33,11 +33,11 @@ public class ToCardActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        List<Uri> photos = photos();
+        Map<String, Uri> photos = photos();
         if (!Names.isCard()) say("The memory card's photo folder is not there.");
         else if (photos.isEmpty()) say("All photos are on the memory card already.");
-        else show(new AlertDialog.Builder(this).setMessage(photos.size() + " photos are in Android's own memory. Computers and Sony's software can't see them. Bring them into the card's photo folder?")
-                .setPositiveButton("Copy", (d, w) -> start(photos, false)).setNeutralButton("Move", (d, w) -> start(photos, true)).setNegativeButton("Cancel", (d, w) -> finish()));
+        else show(new AlertDialog.Builder(this).setMessage(photos.size() + " photos are in Android's own memory. Computers and Sony's software can't see them. Copy them into the card's photo folder?")
+                .setPositiveButton("Copy", (d, w) -> start(photos)).setNegativeButton("Cancel", (d, w) -> finish()));
     }
 
     @Override
@@ -57,23 +57,29 @@ public class ToCardActivity extends Activity {
         show(new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK", (d, w) -> finish()));
     }
 
-    private List<Uri> photos() {
-        List<Uri> found = new ArrayList<>();
-        try (Cursor c = getContentResolver().query(Media.EXTERNAL_CONTENT_URI, new String[] {Media._ID}, Media.RELATIVE_PATH + " = ?", new String[] {Names.INSIDE}, Media.DATE_TAKEN + ", " + Media._ID)) {
-            while (c != null && c.moveToNext()) found.add(ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, c.getLong(0)));
+    /** Those that were not copied yet, by their names, which are unique in the folder. */
+    private Map<String, Uri> photos() {
+        Map<String, Uri> found = new LinkedHashMap<>();
+        try (Cursor c = getContentResolver().query(Media.EXTERNAL_CONTENT_URI, new String[] {Media._ID, Media.DISPLAY_NAME}, Media.RELATIVE_PATH + " = ?", new String[] {Names.INSIDE}, Media.DATE_TAKEN + ", " + Media._ID)) {
+            while (c != null && c.moveToNext()) if (!copied().contains(c.getString(1))) found.put(c.getString(1), ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, c.getLong(0)));
         }
         return found;
     }
 
-    private void start(List<Uri> photos, boolean move) {
+    private SharedPreferences copied() {
+        return getSharedPreferences("copied", MODE_PRIVATE);
+    }
+
+    private void start(Map<String, Uri> photos) {
         show(new AlertDialog.Builder(this).setMessage("0 of " + photos.size()).setNegativeButton("Stop", (d, w) -> stop = true));
         new Thread(() -> {
             int done = 0;
             String trouble = "";
             try {
-                for (Uri u : photos) {
+                for (String name : photos.keySet()) {
                     if (stop) break;
-                    copy(u, move);
+                    copy(photos.get(name));
+                    copied().edit().putBoolean(name, true).apply();
                     String now = ++done + " of " + photos.size();
                     runOnUiThread(() -> shown.setMessage(now));
                 }
@@ -81,43 +87,36 @@ public class ToCardActivity extends Activity {
                 Log.e(CameraActivity.TAG, "a photo did not get onto the card", e);
                 trouble = " Then it stopped: " + e.getMessage();
             }
-            String end = done + " of " + photos.size() + " photos were " + (move ? "moved." : "copied.") + trouble;
+            String end = done + " of " + photos.size() + " photos were copied." + trouble;
             Log.i(CameraActivity.TAG, end);
             runOnUiThread(() -> say(end));
         }, "to the card").start();
     }
 
-    private void copy(Uri from, boolean move) throws IOException {
+    private void copy(Uri from) throws IOException {
         ContentResolver files = getContentResolver();
-        SharedPreferences copied = getSharedPreferences("copied", MODE_PRIVATE); // so that a second try makes no second copy
-        String before = copied.getString(from.toString(), null);
-        Uri to = before == null ? null : Uri.parse(before);
-        if (to == null || !same(from, to)) {
-            Names names = Names.next(this);
-            ContentValues v = new ContentValues();
-            v.put(Media.DISPLAY_NAME, names.file + ".JPG");
-            v.put(Media.MIME_TYPE, "image/jpeg");
-            v.put(Media.RELATIVE_PATH, names.folder);
-            v.put(Media.IS_PENDING, 1);
-            to = files.insert(Media.EXTERNAL_CONTENT_URI, v);
-            if (to == null) throw new IOException("no new file");
-            boolean good = false;
-            try {
-                try (InputStream in = files.openInputStream(from); OutputStream out = files.openOutputStream(to)) {
-                    in.transferTo(out);
-                }
-                v.clear();
-                v.put(Media.IS_PENDING, 0);
-                files.update(to, v, null, null);
-                Names.sync(files, to);
-                good = same(from, to);
-            } finally {
-                if (!good) files.delete(to, null, null);
+        Names names = Names.next(this);
+        ContentValues v = new ContentValues();
+        v.put(Media.DISPLAY_NAME, names.file + ".JPG");
+        v.put(Media.MIME_TYPE, "image/jpeg");
+        v.put(Media.RELATIVE_PATH, names.folder);
+        v.put(Media.IS_PENDING, 1);
+        Uri to = files.insert(Media.EXTERNAL_CONTENT_URI, v);
+        if (to == null) throw new IOException("no new file");
+        boolean good = false;
+        try {
+            try (InputStream in = files.openInputStream(from); OutputStream out = files.openOutputStream(to)) {
+                in.transferTo(out);
             }
-            if (!good) throw new IOException("the copy is not the same");
-            copied.edit().putString(from.toString(), to.toString()).apply();
+            v.clear();
+            v.put(Media.IS_PENDING, 0);
+            files.update(to, v, null, null);
+            Names.sync(files, to);
+            good = same(from, to);
+        } finally {
+            if (!good) files.delete(to, null, null); // only what was just made here
         }
-        if (move) files.delete(from, null, null);
+        if (!good) throw new IOException("the copy is not the same");
     }
 
     private boolean same(Uri a, Uri b) {

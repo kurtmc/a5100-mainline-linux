@@ -9,7 +9,8 @@
  *
  * Dark parts (D-Range Optimizer): each point gets more light, the darker its surroundings are. So a dark part becomes brighter as a whole and keeps its contrast. "Surroundings" is a filter that follows
  * edges (a guided filter, He and others 2010): within 16x32 cells, brightness = slope * point + offset fits best. Where these cells have no edge the slope is almost 0 and the offset their average.
- * The includer has WIDTH, HEIGHT, copy_lines() and decide.h.
+ * The developed picture is only read through unbend.h, so everything here knows straight lines only, and picture_jpeg() has to call unbend_lines() for a band before finish_band().
+ * The includer has WIDTH, HEIGHT, unbend.h and decide.h.
  */
 #include "tone.h"
 
@@ -23,6 +24,7 @@ enum { FINISH_CORES = 4, ACROSS = WIDTH / 16, DOWN = HEIGHT / 8 };	/* cells */
 
 static struct finish {
 	int light;		/* steps */
+	int gain;		/* what the sensor and "light" give together, in steps */
 	int grain;		/* how much against noise, 0 to 3 */
 	int lift;		/* steps more light for dark parts, or LIFT_AUTO */
 	int around;		/* somebody else needs finish_around */
@@ -37,7 +39,7 @@ static void finish_set(struct finish wanted)
 {
 	finish = wanted;
 	if (finish.light || finish.grain || finish.lift || finish.around)
-		tone_make(&finish_tone, finish.light);
+		tone_make(&finish_tone, finish.light, finish.gain);
 }
 
 /* NOISE_NORMAL and a sensitivity of 1000 is where it begins: below that the developed picture has no more noise than Sony's. */
@@ -54,7 +56,7 @@ static struct finish finish_for(unsigned int noise, unsigned int range, int gain
 	static const short lifts[] = { 0, 200, 350, 500, 650, 800, LIFT_AUTO };
 	int lift = range < sizeof(lifts) / sizeof(*lifts) ? lifts[range] : 0;
 
-	return (struct finish){ gain_beyond(gain), finish_grain(noise, ISO(gain + (lift == LIFT_AUTO ? LIFT_AUTO_MOST : lift) / 2)), lift };	/* where there is more light, there is more noise */
+	return (struct finish){ gain_beyond(gain), gain, finish_grain(noise, ISO(gain + (lift == LIFT_AUTO ? LIFT_AUTO_MOST : lift) / 2)), lift };	/* where there is more light, there is more noise */
 }
 
 /* Rows of cells: every second line is enough */
@@ -68,7 +70,7 @@ static void finish_cells(const volatile unsigned int *p, unsigned int from, unsi
 		for (unsigned int y = 0; y < 8; y += 2) {
 			const unsigned int *at = line;
 
-			copy_lines(line, p + (from * 8 + y) * (WIDTH / 2), WIDTH * 2);
+			unbend_rough(line, p, from * 8 + y, finish_down * 8);
 			for (unsigned int x = 0; x < ACROSS; x++)
 				for (int i = 0; i < 8; i++, at++) {
 					colours[x] += bytes02(*at);
@@ -182,7 +184,7 @@ static int finish_auto(unsigned int down)
 /* The lift ends where the surroundings are brighter than grey (150). */
 static void finish_lift(void)
 {
-	tone_make(&finish_lifted, finish.light + finish.lift);
+	tone_make(&finish_lifted, finish.light + finish.lift, finish.gain);
 	for (unsigned int i = 0; i < 256; i++) {
 		int bright = finish_tone.bright[i * 16];
 
@@ -215,6 +217,7 @@ static void finish_prepare(const volatile unsigned int *p, unsigned int lines)
 	unsigned int down = finish_down = lines / 8;
 
 	small_finish = finish.light || finish.lift ? finish_small : 0;
+	unbend_forget();	/* another photo */
 	if (!finish.grain && !finish.lift && !finish.around)
 		return;
 	finish_colours = mmap(0, 3 * DOWN * sizeof(*finish_colours), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -315,7 +318,7 @@ static void finish_between(unsigned int *to, const unsigned int *above, const un
 /* These lines of the picture, of so many. "band" has a copy of them. Calls for the next lines have to follow. */
 static void finish_lines(unsigned int *band, const volatile unsigned int *p, int first, int count, int lines)
 {
-	static unsigned int across[8][WIDTH / 2], other[WIDTH / 2], colours[ACROSS + 2], brights[ACROSS + 2], arounds[ACROSS + 2];
+	static unsigned int across[8][WIDTH / 2], colours[ACROSS + 2], brights[ACROSS + 2], arounds[ACROSS + 2];
 	static int next = -10;
 
 	if (!finish.grain && !finish.lift) {
@@ -332,9 +335,7 @@ static void finish_lines(unsigned int *band, const volatile unsigned int *p, int
 		for (; finish.grain && next <= y + 2; next++) {
 			int from = next < 0 ? 0 : next < lines ? next : lines - 1;
 
-			if (from < y || from >= first + count)
-				copy_lines(other, p + from * (WIDTH / 2), WIDTH * 2);
-			finish_across(across[next & 7], from < y || from >= first + count ? other : band + (from - y) * (WIDTH / 2));
+			finish_across(across[next & 7], from < y || from >= first + count ? unbend_ahead(p, from, lines) : band + (from - y) * (WIDTH / 2));
 		}
 		for (int i = 0; i < 5; i++)
 			five[i] = across[(y - 2 + i) & 7];

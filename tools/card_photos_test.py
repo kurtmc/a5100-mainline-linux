@@ -142,19 +142,20 @@ class Test:
         self.check("without the card photos go into Android's own memory", inside(before) == ["DCIM/Camera/DSC01239.JPG", "DCIM/Camera/DSC01240.JPG"], before)
         sums = self.m.android("cd /data/media/0/DCIM/Camera; md5sum *.JPG | cut -c1-32").split()
         copies = {"DCIM/Card/101MSDCF/DSC01241.JPG", "DCIM/Card/101MSDCF/DSC01242.JPG"}
-        for keys, left, what in ((["DPAD_CENTER"], inside(before), "copied"), (["DPAD_LEFT", "DPAD_LEFT", "DPAD_CENTER"], [], "moved")):  # the first of the three buttons is marked
+        for word in ("Copy", "OK"):  # the second time there is nothing to copy
             self.m.start([])
-            self.check("the menu has a way to it", not self.m.after(["MENU", "DPAD_LEFT"], {"open": "MENU Setup 2, Wi-Fi"}) and not self.m.after(["DPAD_DOWN"] * 3, {"open": "MENU Setup 2, Photos to Card"}))
+            self.check("the menu has a way to it", not self.m.after(["MENU", "DPAD_LEFT"], {"open": "MENU Setup 2, Wi-Fi"}) and not self.m.after(["DPAD_DOWN"] * 3, {"open": "MENU Setup 2, Photos to Card"}), self.m.look().get("open"))
             now = set(self.collection())
             self.m.shell(KEY + "DPAD_CENTER; sleep 5")
             self.check("nothing happens before the answer", set(self.collection()) == now)
-            self.screen(what)
-            self.m.shell("; ".join(KEY + k for k in keys))
+            self.screen(word)
+            self.m.shell(KEY + "DPAD_CENTER")  # the first button is marked
             stop = time.time() + 90
-            while time.time() < stop and f"2 of 2 photos were {what}." not in self.said():
+            while time.time() < stop and "2 of 2 photos were copied." not in self.said():
                 time.sleep(1)
+            time.sleep(5)
             there = set(self.collection())
-            self.check(f"{what}: the card has them once", there == before - set(inside(before)) | copies | set(left), there)
+            self.check(f"{word}: the card has them once, and Android still has its own", there == before | copies, there)
         return dict(zip(("DSC01241.JPG", "DSC01242.JPG"), sums))
 
     def screen(self, what):
