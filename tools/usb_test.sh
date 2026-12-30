@@ -23,7 +23,8 @@ is() { if [ "\$2" = "\$3" ]; then good "\$1"; else bad "\$1: \$2 in place of \$3
 until_there() { i=0; while [ \$i -lt 60 ] && ! [ -e \$1 ]; do sleep 0.5; i=\$((i+1)); done; }
 mkdir -p /mnt /pc; mount -t exfat -o noatime,uid=1023,gid=1023 /dev/vda /mnt
 until_there /dev/ttyACM1; sleep 1; stty -F /dev/ttyACM0 raw -echo; stty -F /dev/ttyACM1 raw -echo
-prompt() { (timeout 4 cat < /dev/ttyACM0 > /tmp/got &); sleep 1; printf '\necho answer \$((6*7))\n' > /dev/ttyACM0; sleep 4; is "the command prompt answers on the first port\$1" "\$(tr -d '\r' < /tmp/got | grep -o 'answer 42')" "answer 42"; }
+prompt() { for i in 1 2 3 4 5; do (timeout 4 cat < /dev/ttyACM0 > /tmp/got &); sleep 1; printf '\necho answer \$((6*7))\n' > /dev/ttyACM0; sleep 4; grep -q "answer 42" /tmp/got && break; done  # as tools/camsh.py does it
+	is "the command prompt answers on the first port\$1" "\$(tr -d '\r' < /tmp/got | grep -o 'answer 42')" "answer 42"; }
 second() { stty -F /dev/ttyGS1 raw -echo; (timeout 5 head -c 6 < /dev/ttyGS1 > /tmp/got1 &); sleep 1; echo hello > /dev/ttyACM1; sleep 1; is "the second port\$1" "\$(cat /tmp/got1)" hello; }
 d=\$(dirname \$(grep -l 0525 /sys/bus/usb/devices/*/idVendor)); ends=\$(cat \$d/*:*/bNumEndpoints | awk '{n+=("0x" \$1)+0} END{print n}')
 is "the serial ports are the first interfaces" "\$(ls -d \$d/*:?.0/tty/ttyACM0 \$d/*:?.2/tty/ttyACM1 | wc -l)" 2
