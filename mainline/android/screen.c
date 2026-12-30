@@ -248,7 +248,7 @@ SETTER(layer_damage, hwc_region_t damage) { LAYER; l->damaged = !damage.numRects
 SETTER(layer_blend, int32_t mode) { LAYER; CHANGE(blend, mode); return 0; }
 SETTER(layer_color, hwc_color_t c) { LAYER; CHANGE(color, faded(c.r | c.g << 8 | c.b << 16, c.a + (c.a >> 7)) | (uint32_t)c.a << 24); return 0; }
 SETTER(layer_type, int32_t type) { LAYER; l->asked = type; return 0; }	/* validate looks whether this changes anything */
-SETTER(layer_dataspace, int32_t dataspace) { return 0; }
+SETTER(layer_dataspace, int32_t dataspace) { LAYER; CHANGE(dataspace, dataspace); return 0; }
 SETTER(layer_frame, hwc_rect_t f) { LAYER; CHANGE(frame, ((struct rect){ f.left, f.top, f.right, f.bottom })); return 0; }
 SETTER(layer_alpha, float alpha) { LAYER; CHANGE(alpha, alpha); return 0; }
 SETTER(layer_crop, hwc_frect_t crop) { LAYER; CHANGE(crop, crop); return 0; }

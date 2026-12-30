@@ -1,0 +1,112 @@
+--- a/src/egl/drivers/dri2/platform_android.c	2026-12-30 20:08:53.305842001 +1300
++++ b/src/egl/drivers/dri2/platform_android.c	2026-12-30 20:08:53.321819678 +1300
+@@ -51,6 +51,10 @@
+ #include "platform_android.h"
+ #include "dri_util.h"
+ 
++#include <linux/dma-buf.h>
++#include <sys/mman.h>
++#include "gallium/drivers/sugilite/sugilite_drm.h"
++
+ static struct dri_image *
+ droid_create_image_from_buffer_info(
+    struct dri2_egl_display *dri2_dpy, int width, int height,
+@@ -67,6 +71,87 @@
+       color_info->vertical_siting, 0, &error, priv);
+ }
+ 
++/*
++ * A picture of a video for the SUGILITE chip, which cannot read YUV: a copy in
++ * RGB, in memory of the chip. Without it SurfaceFlinger ends, and Android with
++ * it, when it needs a picture of the screen while a video plays. The copy does
++ * not follow the buffer. The videos on the screen do not come this way, see
++ * mainline/android/compose.c.
++ */
++static struct dri_image *
++droid_copy_video(struct dri2_egl_display *dri2_dpy,
++                 struct ANativeWindowBuffer *buf)
++{
++   static const gralloc_module_t *gralloc;
++   const int w = buf->width, h = buf->height, pitch = align(w, 16) * 4;
++   struct drm_sugilite_gem_new new = {
++      .size = align(pitch * align(h, 8), 4096),
++      .flags = SUGILITE_BO_CACHED,
++   };
++   struct drm_prime_handle prime = {.flags = DRM_CLOEXEC | DRM_RDWR, .fd = -1};
++   struct dma_buf_sync sync = {DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE};
++   struct u_gralloc_buffer_basic_info info = {
++      .drm_fourcc = DRM_FORMAT_XBGR8888,
++      .modifier = DRM_FORMAT_MOD_INVALID,
++      .num_planes = 1,
++      .strides = {pitch},
++   };
++   struct u_gralloc_buffer_color_info colour = {0};
++   struct android_ycbcr from = {0};
++   struct dri_image *img = NULL;
++   uint8_t *to;
++
++   if (!gralloc && hw_get_module(GRALLOC_HARDWARE_MODULE_ID,
++                                 (const hw_module_t **)&gralloc))
++      return NULL;
++   if (!gralloc->lock_ycbcr ||
++       gralloc->lock_ycbcr(gralloc, buf->handle, GRALLOC_USAGE_SW_READ_OFTEN, 0,
++                           0, w, h, &from))
++      return NULL;
++
++   if (drmIoctl(dri2_dpy->fd_render_gpu, DRM_IOCTL_SUGILITE_GEM_NEW, &new))
++      goto unlock;
++   prime.handle = new.handle;
++   if (drmIoctl(dri2_dpy->fd_render_gpu, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime))
++      prime.fd = -1;
++   drmIoctl(dri2_dpy->fd_render_gpu, DRM_IOCTL_GEM_CLOSE,
++            &(struct drm_gem_close){.handle = new.handle});
++   if (prime.fd < 0)
++      goto unlock;
++
++   to = mmap(NULL, new.size, PROT_READ | PROT_WRITE, MAP_SHARED, prime.fd, 0);
++   if (to != MAP_FAILED) {
++      drmIoctl(prime.fd, DMA_BUF_IOCTL_SYNC, &sync);
++      for (int y = 0; y < h; y++) {
++         const uint8_t *luma = (const uint8_t *)from.y + y * from.ystride;
++         const uint8_t *cb = (const uint8_t *)from.cb + y / 2 * from.cstride;
++         const uint8_t *cr = (const uint8_t *)from.cr + y / 2 * from.cstride;
++         uint32_t *line = (uint32_t *)(to + y * pitch);
++
++         for (int x = 0; x < w; x++) { /* BT.601, 16 to 235 */
++            const int l = 298 * (luma[x] - 16) + 128;
++            const int u = cb[x / 2 * from.chroma_step] - 128;
++            const int v = cr[x / 2 * from.chroma_step] - 128;
++            const int r = (l + 409 * v) >> 8, g = (l - 100 * u - 208 * v) >> 8,
++                      b = (l + 516 * u) >> 8;
++
++            line[x] = CLAMP(r, 0, 255) | CLAMP(g, 0, 255) << 8 |
++                      CLAMP(b, 0, 255) << 16 | 0xff000000;
++         }
++      }
++      sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE;
++      drmIoctl(prime.fd, DMA_BUF_IOCTL_SYNC, &sync);
++      munmap(to, new.size);
++      info.fds[0] = prime.fd;
++      img = droid_create_image_from_buffer_info(dri2_dpy, w, h, &info, &colour,
++                                                buf);
++   }
++   close(prime.fd);
++unlock:
++   gralloc->unlock(gralloc, buf->handle);
++   return img;
++}
++
+ static struct dri_image *
+ droid_create_image_from_native_buffer(_EGLDisplay *disp,
+                                       struct ANativeWindowBuffer *buf,
+@@ -82,6 +167,10 @@
+    };
+    struct dri_image *img = NULL;
+ 
++   if (buf->format == HAL_PIXEL_FORMAT_YV12 ||
++       buf->format == HAL_PIXEL_FORMAT_YCbCr_420_888)
++      return droid_copy_video(dri2_dpy, buf);
++
+    if (u_gralloc_get_buffer_basic_info(dri2_dpy->gralloc, &gr_handle,
+                                        &buf_info))
+       return NULL;

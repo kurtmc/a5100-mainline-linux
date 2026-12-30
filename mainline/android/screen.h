@@ -19,6 +19,7 @@ struct layer {
 	int used, z, asked, type, blend, transform;	/* asked: how SurfaceFlinger wants it drawn. type: how it is drawn */
 	float alpha;
 	uint32_t color;				/* like a pixel, multiplied by its opacity */
+	int dataspace;				/* what the numbers of a video mean */
 	struct rect frame;			/* on the screen */
 	hwc_frect_t crop;			/* in the buffer */
 	const struct buffer *buffer;

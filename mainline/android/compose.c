@@ -27,7 +27,7 @@
 #define TARGETS 3
 #define PICTURES 48	/* windows' buffers that are kept ready */
 
-enum { OPAQUE, BLENDED, FADED, COLOUR, PROGRAMS };
+enum { OPAQUE, BLENDED, FADED, COLOUR, VIDEO, PROGRAMS };
 
 static struct {
 	int card, direct;		/* direct: the display driver shows the chip's memory */
@@ -36,11 +36,13 @@ static struct {
 	EGLDisplay display;
 	EGLContext context;
 	GLuint program[PROGRAMS];
-	GLint value[PROGRAMS];		/* the opacity or the colour */
+	GLint value[PROGRAMS];		/* the opacity or the colour, in a video what makes RGB of its numbers */
+	GLint green;
 	struct target { uint32_t fb; GLuint frame; const uint16_t *at; struct region stale; } targets[TARGETS];
 	int front, next;		/* on the screen, and given to the display driver but not shown yet. Or -1 */
 	int drawn;
 	struct picture { ino_t file; EGLImageKHR image; GLuint texture; unsigned int used; } pictures[PICTURES];
+	struct { GLuint texture[3]; int stride, height; const struct buffer *from; unsigned int used; } video;	/* Y, U and V of the last picture of a video. A second video on the same screen takes them, too */
 	unsigned int count;
 	int done, done_before;		/* fences of the last two pictures */
 	PFNEGLCREATEIMAGEKHRPROC create_image;
@@ -130,13 +132,19 @@ static void tidy(void)
 
 /* --- Drawing --- */
 
+static int is_video(const struct buffer *b) { return b->format == HAL_PIXEL_FORMAT_YV12 || b->format == HAL_PIXEL_FORMAT_YCbCr_420_888; }
+
 int compose_can(const struct layer *l)
 {
+	if (usable(l->buffer) && is_video(l->buffer) && l->alpha >= 1)
+		return 1;
 	return usable(l->buffer) && l->buffer->chip && name_of(l->buffer->format) && (l->blend == HWC2_BLEND_MODE_PREMULTIPLIED || l->blend == HWC2_BLEND_MODE_NONE);
 }
 
 static int solid(const struct layer *l)
 {
+	if (l->type == HWC2_COMPOSITION_DEVICE && is_video(l->buffer))
+		return 1;
 	return l->type == HWC2_COMPOSITION_SOLID_COLOR ? l->color >> 24 == 255 : l->type == HWC2_COMPOSITION_DEVICE && l->alpha >= 1 && (l->blend == HWC2_BLEND_MODE_NONE || l->buffer->format == HAL_PIXEL_FORMAT_RGBX_8888);
 }
 
@@ -190,6 +198,48 @@ static void wait_for(int *fence)	/* the chip does, not this program */
 	*fence = -1;
 }
 
+/*
+ * The chip cannot read YUV, and a video decoder writes it into memory that the chip does not know. So the three planes are copied into textures of their own, with one number for each point, and the
+ * program for the points of the screen makes RGB of them. The whole stride is copied, because OpenGL ES 2 has no other way to leave out the end of each line.
+ */
+static void bind_video(const struct buffer *b)
+{
+	int new = c.video.stride != b->stride || c.video.height != b->height, there = c.video.from == b && c.video.used == c.count, w = b->stride / 2, h = (b->height + 1) / 2;	/* there: another part of the screen has needed it */
+	const uint8_t *y = (const uint8_t *)b->at, *second = y + b->stride * b->height, *third = second + w * h;
+	const uint8_t *from[3] = { y, b->format == HAL_PIXEL_FORMAT_YV12 ? third : second, b->format == HAL_PIXEL_FORMAT_YV12 ? second : third };
+
+	if (!c.video.texture[0]) glGenTextures(3, c.video.texture);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	for (int i = 0; i < 3; i++) {
+		glActiveTexture(GL_TEXTURE0 + i);
+		glBindTexture(GL_TEXTURE_2D, c.video.texture[i]);
+		if (new) {
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, i ? w : b->stride, i ? h : b->height, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, from[i]);
+		} else if (!there) {
+			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, i ? w : b->stride, i ? h : b->height, GL_LUMINANCE, GL_UNSIGNED_BYTE, from[i]);
+		}
+	}
+	glActiveTexture(GL_TEXTURE0);
+	c.video.stride = b->stride;
+	c.video.height = b->height;
+	c.video.from = b;
+	c.video.used = c.count;
+}
+
+/* What makes RGB of Y, U and V: the lowest Y and how much Y counts, how much V counts in red and U in blue, and both in green. A video that says nothing has 16 to 235 and BT.601. */
+static void video_colours(int dataspace)
+{
+	int full = (dataspace >> 27 & 7) == 1, hd = (dataspace >> 16 & 63) == 1 || (dataspace & 0xffff) == 0x104;	/* the last one is how old programs say BT.709 */
+	float colour = full ? 1 : 255 / 224.f;
+
+	glUniform4f(c.value[VIDEO], full ? 0 : 16 / 255.f, full ? 1 : 255 / 219.f, (hd ? 1.5748f : 1.402f) * colour, (hd ? 1.8556f : 1.772f) * colour);
+	glUniform2f(c.green, (hd ? .1873f : .3441f) * colour, (hd ? .4681f : .7141f) * colour);
+}
+
 static int draw(struct layer **order, int count, const struct buffer *target, struct rect d)
 {
 	struct rect r = on_screen(d);
@@ -223,6 +273,16 @@ covered:
 			use(COLOUR, p >> 24 != 255);
 			glUniform4f(c.value[COLOUR], (p & 255) / 255.f, (p >> 8 & 255) / 255.f, (p >> 16 & 255) / 255.f, (p >> 24) / 255.f);
 			quad(l->frame, (hwc_frect_t){ 0, 0, 1, 1 }, 0, 1, 1);
+			continue;
+		}
+		if (is_video(l->buffer)) {
+			hwc_frect_t crop = l->crop;
+
+			if (crop.right > l->buffer->width - .5f) crop.right = l->buffer->width - .5f;	/* what follows in the line is not the picture */
+			bind_video(l->buffer);
+			use(VIDEO, 0);
+			video_colours(l->dataspace);
+			quad(l->frame, crop, l->transform, l->buffer->stride, l->buffer->height);
 			continue;
 		}
 		if (bind(l->buffer)) return -1;
@@ -277,7 +337,11 @@ int compose(struct layer **order, int count, const struct buffer *target, int *t
 	glBindFramebuffer(GL_FRAMEBUFFER, c.targets[t].frame);
 	if (c.discard && c.targets[t].stale.n == 1 && !memcmp(c.targets[t].stale.r, &(struct rect){ 0, 0, c.width, c.height }, sizeof(struct rect)))
 		c.discard(GL_FRAMEBUFFER, 1, &(GLenum){ GL_COLOR_ATTACHMENT0 });	/* all of it is drawn, so the old contents need not be fetched */
-	for (int i = 0; i < count; i++) wait_for(&order[i]->fence);
+	for (int i = 0; i < count; i++) {
+		if (order[i]->fence >= 0 && order[i]->type == HWC2_COMPOSITION_DEVICE && is_video(order[i]->buffer))	/* the processor reads it */
+			poll(&(struct pollfd){ .fd = order[i]->fence, .events = POLLIN }, 1, 1000);
+		wait_for(&order[i]->fence);
+	}
 	wait_for(target_fence);
 	for (int k = 0; k < c.targets[t].stale.n && !result; k++) result = draw(order, count, target, c.targets[t].stale.r[k]);
 	c.targets[t].stale.n = 0;
@@ -320,6 +384,8 @@ static int programs(void)
 		[BLENDED] = "precision mediump float; varying vec2 v; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, v); }",
 		[FADED] = "precision mediump float; varying vec2 v; uniform sampler2D s; uniform float a; void main() { gl_FragColor = texture2D(s, v) * a; }",
 		[COLOUR] = "precision mediump float; uniform vec4 a; void main() { gl_FragColor = a; }",
+		[VIDEO] = "precision mediump float; varying vec2 v; uniform sampler2D s, t, w; uniform vec4 a; uniform vec2 g; void main() { float y = (texture2D(s, v).r - a.x) * a.y, b = texture2D(t, v).r - .5, r = texture2D(w, v).r - .5;"
+			  "gl_FragColor = vec4(y + a.z * r, y - g.x * b - g.y * r, y + a.w * b, 1.); }",
 	};
 	GLuint corner = shader(GL_VERTEX_SHADER, "attribute vec4 p; varying vec2 v; void main() { gl_Position = vec4(p.xy, 0., 1.); v = p.zw; }");
 
@@ -336,6 +402,11 @@ static int programs(void)
 		if (!good)
 			return -1;
 		c.value[i] = glGetUniformLocation(p, "a");
+		if (i == VIDEO) {
+			glUseProgram(p);
+			c.green = glGetUniformLocation(p, "g");
+			glUniform1i(glGetUniformLocation(p, "s"), 0); glUniform1i(glGetUniformLocation(p, "t"), 1); glUniform1i(glGetUniformLocation(p, "w"), 2);
+		}
 	}
 	return 0;
 }
