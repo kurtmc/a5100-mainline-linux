@@ -8,6 +8,7 @@ A Gallium driver for the graphics chip of Sony's CXD90014 cameras. `docs/graphic
 - `start.patch`: less work for each program that starts to use OpenGL ES. Only the functions of OpenGL ES 2 shaders are made (`SUG_ALL_FUNCTIONS=1` makes all), and tables of names take memory when they are used.
 - `draws.patch`: a short way for `glVertexAttribPointer` when only the place in the buffer changes, as before almost each drawing of Android's Skia.
 - `known.patch`: the list of functions of GLSL is only made when a shader is really translated, not when the cache knows it.
+- `pack.patch`: new programs are packed for the cache at the fastest level of zlib. The best one needs ten times the work for 12 % less.
 - `chip/`: the chip as a program. It runs whole lists and complains about everything that was never seen.
 - `shim/`: a pretended kernel driver with that program behind it, so that the driver runs on a PC (Mesa's drm-shim).
 
