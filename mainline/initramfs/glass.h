@@ -22,6 +22,7 @@ enum { ONE = 17 };	/* glass.places: only one thing counts, a face or something t
 /* What serve.c's processes tell each other about the lens */
 struct glass {
 	volatile int open;		/* serve: the aperture that live view or the next photo wants, in stops (light.h) */
+	volatile int leaving, left;	/* serve: the program ends. The answer: what lens_leaves() said */
 	volatile int resting;		/* serve: nobody looks, or a photo is being taken. Then the focus stays */
 	volatile int aperture;		/* the real one. 0: not known */
 	volatile int widest;		/* the same for the lens at this focal length */
@@ -268,6 +269,11 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 				printf("lens: state %d after %u ms, id %04x, try %u, %u reports of a fault\n", l.state, (now - since) / 1000, l.id, l.tries, l.faults);
 			state = l.state;
 			since = now;
+		}
+		if (g->leaving) {
+			while ((g->left = lens_leaves(&l)))
+				usleep(100000);
+			continue;
 		}
 		if (l.state != LENS_RUNS) {
 			s->able &= ~(ABLE_APERTURE | ABLE_FOCUS | ABLE_ZOOM);

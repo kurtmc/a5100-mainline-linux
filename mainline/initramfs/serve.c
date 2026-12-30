@@ -9,6 +9,7 @@
  *
  * Five processes, six with the flash: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), the fourth looks for faces (people.h), and some more make each photo's file.
  */
+#include <signal.h>
 #include "photo.h"
 #include "glass.h"
 #include "dng.h"
@@ -360,6 +361,17 @@ static int focus_awaited(void)
 	return glass->searching || ((shared->able & ABLE_FOCUS) && shared->state.focus_number != shared->wish.focus_start);
 }
 
+/*
+ * SIGTERM: live view stops as if nobody looked any more, the files of all photos get ready, the lens goes to sleep.
+ * It is asked for between the photos and interrupts nothing, or a sleep that times the shutter would be too short. "killall serve" also reaches the other processes, which wait for this one to end them.
+ */
+static int ending(void)
+{
+	unsigned long waits[2] = { 0 };
+
+	return !syscall(__NR_rt_sigpending, waits, 8) && waits[0] >> (SIGTERM - 1) & 1;
+}
+
 int main(int argc, char **argv)
 {
 	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, wished = 0, wanted = 0, faces = 0, between = BETWEEN;
@@ -368,7 +380,8 @@ int main(int argc, char **argv)
 	static struct live_wish wish, photo;
 	int running = 0, status;
 	int parts = 0;	/* photos still to take for the one that is wanted: hdr.h */
-	int flash = STROBE_OFF, tried = 0, again;
+	int flash = STROBE_OFF, tried = 0, again, others[4], count = 0;
+	static const unsigned long term[2] = { 1ul << (SIGTERM - 1) };
 
 	if (argc > 2 && !strncmp(argv[argc - 1], "cores=", 6))
 		file_cores = strtoul(argv[--argc] + 6, 0, 10) & 15;
@@ -399,13 +412,14 @@ int main(int argc, char **argv)
 	if (flash >= STROBE_LOW && lists.shutter.count)
 		shared->able |= ABLE_FLASH;
 	queue_begin(&queue);
-	if (!fork())
+	syscall(__NR_rt_sigprocmask, SIG_BLOCK, term, 0, 8);
+	if (!(others[count++] = fork()))
 		copier(l.copy);
-	if (!fork())
+	if (!(others[count++] = fork()))
 		glass_work((struct glass *)glass, shared);
-	if (!fork())
+	if (!(others[count++] = fork()))
 		looker();
-	if (flash && !fork())
+	if (flash && !(others[count++] = fork()))
 		strobe_work(shared);
 	use_cores(8);
 	follow_first();
@@ -423,7 +437,7 @@ int main(int argc, char **argv)
 			faces = shared->state.faces_looked;
 			people_meter(&l.meter.zones, wish, &shared->state);
 		}
-		if (shared->wanted != seen) {
+		if (shared->wanted != seen && !ending()) {
 			seen = shared->wanted;
 			asked = now_us();
 			if (!running) {
@@ -447,6 +461,8 @@ int main(int argc, char **argv)
 		}
 		queue_step(&queue, shared);
 		if (!running) {
+			if (ending())
+				break;
 			usleep(10000);
 			continue;
 		}
@@ -533,4 +549,11 @@ int main(int argc, char **argv)
 		live_begin(&l);
 		glass->resting = parts > 0;	/* all photos for HDR with the same focus */
 	}
+	glass->leaving = 1;
+	for (since = now_us(); !glass->left && now_us() - since < 6000000;)
+		usleep(10000);
+	printf("the lens %s\n", glass->left == 1 ? "sleeps" : glass->left == 3 ? "is not there" : "does not sleep");
+	while (count)
+		kill(others[--count], SIGKILL);
+	return 0;
 }
