@@ -51,7 +51,7 @@ final class Movie extends View {
     private static final int LONGEST = 29 * 60; // s, as Sony's software does it
     private static final long KEEP_FREE = 32 << 20; // bytes on the card, for the end of the file and for Android itself
     private static final int MOST_WAITING = 8 << 20; // bytes
-    private static final int PATIENCE = 1500; // ms to wait for the first sound. An MP4 file has to know from its beginning whether there is some
+    private static final int PATIENCE = 4000; // ms to wait for the first sound, whose encoder needs a while to start. An MP4 file has to know from its beginning whether there is some
     private static final Part END = new Part(null, 0, false);
 
     /** A picture or some sound, and when it was, in us. */
@@ -76,6 +76,7 @@ final class Movie extends View {
         super(c);
         this.owner = owner;
         paint.setTextSize(18);
+        setFocusable(false); // or Android gives it the first press of an arrow button, because it can be touched
         setVisibility(GONE);
     }
 
@@ -180,6 +181,11 @@ final class Movie extends View {
                 }
             } catch (IOException | InterruptedException e) {
                 if (!ended) post(() -> stopped(this, "movie stopped"));
+            }
+            try {
+                if (sound != null) sound.rest();
+            } catch (InterruptedException e) {
+                Log.w(CameraActivity.TAG, "film", e);
             }
             parts.add(END);
             try {

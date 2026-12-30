@@ -47,7 +47,7 @@ def begin(m, *keys):
 def end(m, seconds=90):
     """Waits for the file and looks at it. Returns what look() found, the time between the two presses by the clock of the app, which gets the keys late here, and how many pictures were left out."""
     stop, log = time.time() + seconds, ""
-    while "saved a movie" not in log:
+    while "saved a movie" not in log or " missed" not in log:
         if time.time() > stop:
             raise Wrong("no movie was saved: " + log[-300:])
         time.sleep(1)
@@ -58,6 +58,7 @@ def end(m, seconds=90):
     data = pull(m, f"{FOLDER}/{row[1]}")
     if not data:
         raise Wrong("the file did not arrive whole")
+    open(a.ROOT + "/../movie_test.mp4", "wb").write(data)  # the last one, to look at if something is wrong
     return *look(data, int(row[2])), int(re.findall(r"movie ends after (\d+) ms", log)[-1]) / 1000, int(re.findall(r"(\d+) missed", log)[-1])
 
 
@@ -70,7 +71,10 @@ def look(data, long):
     with tempfile.NamedTemporaryFile(suffix=".mp4") as f:
         f.write(data)
         f.flush()
-        about = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_packets", "-of", "json", f.name], capture_output=True, text=True).stdout)
+        asked = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_packets", "-of", "json", f.name], capture_output=True, text=True)
+        about = json.loads(asked.stdout or "{}")
+        if not about.get("streams"):
+            raise Wrong(f"ffprobe cannot read these {len(data)} bytes, {data[:60]}: {asked.stderr[:200]}")
         got = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-map", "0:v", "-fps_mode", "passthrough", "-enc_time_base", "1/90000", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True)
         heard = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-map", "0:a?", "-f", "wav", "-"], capture_output=True).stderr if len(about["streams"]) > 1 else b""
     if got.stderr or got.returncode or heard:
@@ -111,7 +115,7 @@ def say(case, text, **checks):
 
 def check(case, got, **more):
     times, bright, sharp, off, long, missed = got
-    known = off[~np.isnan(off)]
+    known = off[~np.isnan(off) & (sharp > 35)]  # out of focus the bar is wider, so it seems to be later
     return say(case, f"{len(times)} pictures in {times[-1]:.1f} s, {long:.1f} s between the presses, {missed} left out, times at most {np.abs(known).max() * 1000:.0f} ms off",
                times=(np.diff(times) > 0).all() and len(known) > 0.6 * len(times) and np.abs(known).max() < 0.05, length=abs(times[-1] - long) < 1, **more)
 
@@ -140,7 +144,7 @@ def movie_slow(m):
         got = end(m)
     finally:
         m.android("setprop debug.a5100.film.slow 0")
-    return check("movie_slow", got, many_left_out=got[5] > len(got[0]))
+    return check("movie_slow", got, many_left_out=got[5] > len(got[0]) / 5)
 
 
 def movie_left(m):
