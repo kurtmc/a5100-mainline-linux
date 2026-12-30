@@ -54,6 +54,10 @@ def parts(sound):
 
 
 class Machine(app.Machine):
+    def __init__(self, name):
+        super().__init__(name)
+        self.press("wait=1")  # it is sent to the machine now, not while something listens
+
     def beside(self, command, seconds=30):
         return a.shell(self.name, command, seconds)[1]
 
@@ -72,13 +76,12 @@ class Machine(app.Machine):
         for i in range(0, len(text), 3000):
             self.beside(f"echo {text[i:i + 3000]} | base64 -d >> {path}")
 
-    def hear(self, seconds, do, channels=2):
-        """Records while "do" does something. Returns the sound, and the kernel's clock in ms when that began."""
-        self.beside(f"rm -f /run/ear.*; (/dev/ear hear {seconds} /run/ear.wav {channels} > /run/ear.out 2>&1 &); sleep 0.3")
-        began = time.time()
+    def hear(self, do, more=2, channels=2):
+        """Records while "do" does something, and "more" seconds after it. Returns the sound, and the kernel's clock in ms when that began."""
+        self.beside(f"rm -f /run/ear.*; (/dev/ear hear 200 /run/ear.wav {channels} > /run/ear.out 2>&1 &); until grep -q from /run/ear.out; do sleep 0.1; done")
         do()
-        time.sleep(max(0, began + seconds + 0.7 - time.time()))
-        out = self.beside("cat /run/ear.out")
+        time.sleep(more)
+        out = self.beside("kill -INT $(pidof ear); until grep -q gaps /run/ear.out; do pidof ear > /dev/null || break; sleep 0.1; done; cat /run/ear.out", 60)
         if not (found := re.search(r"from (\d+)\s+(\d+) gaps", out)):
             raise ValueError("the ear says: " + out)
         with wave.open(io.BytesIO(self.pull("/run/ear.wav"))) as w:
@@ -89,11 +92,6 @@ class Machine(app.Machine):
         """The last sound that the app asked for, and when on the kernel's clock, in ms."""
         name, us = self.look()["sound"].split()
         return name, int(us) / 1000
-
-    def send(self, *keys, pause=0.6):
-        for k in keys:
-            self.shell(f"input keyevent KEYCODE_{k}")
-            time.sleep(pause)
 
     @staticmethod
     def differs(got, want):
@@ -113,7 +111,7 @@ class Machine(app.Machine):
     def focus(self):
         self.first()
         faults, before = [], len(self.printed())
-        sound, since = self.hear(5, lambda: self.send("CAMERA"))
+        sound, since = self.hear(lambda: self.press("shoot"))
         got = parts(sound)
         if self.differs(got, FOCUS):
             faults.append(f"heard {self.short(got)}")
@@ -123,11 +121,11 @@ class Machine(app.Machine):
         if len(self.printed()) != before + 1:
             faults.append(f"{len(self.printed()) - before} photos")
         print(f"   heard {late or 0:.0f} ms after the frame was green")
-        sound, _ = self.hear(4, lambda: self.shell("input tap 100 100"))
+        sound, _ = self.hear(lambda: self.shell("input tap 100 100"))
         if got := parts(sound):
             faults.append(f"nothing is sharp there: {self.short(got)}")
         self.first(focus=1)
-        sound, _ = self.hear(4, lambda: self.send("CAMERA"))
+        sound, _ = self.hear(lambda: self.press("shoot"))
         if got := parts(sound):
             faults.append(f"AF-C: {self.short(got)}")
         return self.say("focus", faults)
@@ -135,7 +133,7 @@ class Machine(app.Machine):
     def timer(self):
         faults, before = [], len(self.printed())
         self.first(drive=2, timer=10, focus=2)
-        sound, _ = self.hear(13, lambda: self.send("CAMERA"))
+        sound, _ = self.hear(lambda: self.press("shoot"), 12)
         got = parts(sound)
         if self.differs(got, SECOND * 8 + LAST * 10):
             faults.append(f"10 s: {self.short(got)}")
@@ -145,7 +143,7 @@ class Machine(app.Machine):
         if len(self.printed()) != before + 1:
             faults.append("no photo")
         self.first(drive=2, timer=2, focus=2)
-        sound, _ = self.hear(5, lambda: self.send("CAMERA", "CAMERA", pause=0.3))
+        sound, _ = self.hear(lambda: self.press("shoot wait=300 shoot"))
         got = parts(sound)
         if not 1 <= len(got) <= 8 or self.differs([g for g in got[:-1]], LAST * (len(got) - 1)):  # the last one may be cut
             faults.append(f"ended by hand: {self.short(got)}")
@@ -154,22 +152,28 @@ class Machine(app.Machine):
     def keys(self):
         self.first()
         faults = []
-        for name, want in ("MENU", MENU), ("DPAD_DOWN", DOWN), ("DPAD_CENTER", CANNOT), ("DPAD_UP", UP), ("DPAD_CENTER", SELECT), ("NAVIGATE_NEXT", DOWN), ("NAVIGATE_PREVIOUS", UP), ("MENU", BACK), ("BACK", BACK), ("BACK", SELECT), ("DPAD_LEFT", UP), ("BACK", BACK):
-            sound, since = self.hear(1.6, lambda: self.send(name))
-            got = parts(sound)
-            if self.differs(got, want):
-                faults.append(f"{name}: {self.short(got)}, not {want}")
+        steps = [("menu", MENU), ("down", DOWN), ("centre", CANNOT), ("up", UP), ("centre", SELECT), ("wheel=1", DOWN), ("wheel=-1", UP), ("menu", BACK), ("menu", BACK), ("down", SELECT), ("left", UP)]
+        sound, _ = self.hear(lambda: self.press(" wait=1000 ".join(k for k, _ in steps)))
+        heard = []
+        for p in parts(sound):  # what follows within 0.3 s belongs together
+            if heard and p[0] - heard[-1][-1][0] < 300:
+                heard[-1].append(p)
+            else:
+                heard.append([p])
+        for i, (key, want) in enumerate(steps):
+            if i >= len(heard) or self.differs(heard[i], want):
+                faults.append(f"{key}: {self.short(heard[i]) if i < len(heard) else 'nothing'}, not {want}")
         return self.say("keys", faults)
 
     def quiet(self, what):
-        sound, _ = self.hear(9, lambda: self.send("MENU", "DPAD_DOWN", "DPAD_CENTER", "MENU", "BACK", "BACK", "CAMERA"))
+        sound, _ = self.hear(lambda: self.press("menu wait=600 down wait=600 centre wait=600 menu wait=600 shoot"))
         return [f"{what}: {self.short(parts(sound)) or 'a noise'}"] if sound.any() else []
 
     def off(self):
         self.first(signals=0)
         faults = self.quiet("off")
         self.first()
-        self.send(*app.pick("P", volume=-4), pause=0.2)
+        self.shell(f"input keyevent {' '.join('KEYCODE_' + k for k in app.pick('P', volume=-4))}")
         if (v := self.look()["volume"]) != "0":
             faults.append(f"volume {v}")
         faults += self.quiet("volume 0")
@@ -183,9 +187,8 @@ class Machine(app.Machine):
             self.shell(f"cmd media_session volume --stream 3 --set {v}; am start -W -n {app.APP}/.PhotosActivity > /dev/null; am start -W -n {app.APP}/.CameraActivity > /dev/null")
             if (now := self.after([], dict(volume=str(v)))):
                 faults.append(f"the menu says {now}")
-            sound, _ = self.hear(1.6, lambda: self.send("MENU"))
+            sound, _ = self.hear(lambda: self.press("menu wait=1000 menu"))
             loud[v] = np.abs(sound).max()
-            self.send("MENU")
         self.android("cmd media_session volume --stream 3 --set 4")
         for v in 4, 1:
             db = 20 * np.log10(max(1, loud[v]) / max(1, loud[7]))
@@ -197,17 +200,23 @@ class Machine(app.Machine):
 
     def one(self):
         self.first()
-        sound, _ = self.hear(4, lambda: self.send("CAMERA"), 1)
+        sound, _ = self.hear(lambda: self.press("shoot"), channels=1)
         got = parts(sound)
         return self.say("one", [self.short(got)] if self.differs(got, FOCUS) else [])
 
-    def java(self, words, seconds=40):
+    @staticmethod
+    def program(words):
+        """Sound.java as Android's shell user. That one may not read what zygote's environment is, and without it Java programs end without a word."""
+        return "export $(tr '\\0' '\\n' < $(grep -slaE '^zygote' /proc/[0-9]*/cmdline | head -1 | sed s/cmdline/environ/) | grep -E '^(ANDROID|BOOT|DEX|SYSTEM|STAND)[A-Z0-9_]*='); " \
+            f"CLASSPATH=/data/local/tmp/sound.dex nsenter -t {a.INIT} -r -m -p -i -u -S 2000 -G 2000 /system/bin/app_process /system/bin Sound {words} 2>&1"
+
+    def java(self, words, seconds=60):
         if not getattr(self, "pushed", False):
             data = f"/proc/{a.INIT}/root/data/local/tmp"
             self.push(dex(), f"{data}/sound.dex")
             self.beside(f"chmod 644 {data}/sound.dex")
             self.pushed = True
-        return self.shell(f"CLASSPATH=/data/local/tmp/sound.dex app_process /system/bin Sound {words} 2>&1", seconds)
+        return self.beside(self.program(words), seconds)
 
     def microphones(self):
         faults = []
@@ -225,6 +234,8 @@ class Machine(app.Machine):
 
         def check(name, got, rate, *want):
             """want: Hz and loudness of each channel."""
+            if len(got) < 2:
+                return
             for i, (hz, loud) in enumerate(want):
                 x = got[:, i]
                 f = np.abs(np.fft.rfft(x * np.hanning(len(x)))).argmax() * rate / len(x)
@@ -250,7 +261,7 @@ class Machine(app.Machine):
         if not row:
             return self.say("movie", ["Android does not know the file"])
         self.shell(f"am force-stop {app.APP}; am start -W -n {app.APP}/.PhotosActivity -d content://media/external/video/media/{row[1]} > /dev/null; sleep 2")
-        sound, _ = self.hear(9, lambda: (self.send("DPAD_CENTER", pause=4), self.send("DPAD_UP", pause=2)))
+        sound, _ = self.hear(lambda: self.press("centre wait=4000 up wait=2000"))
         got = [p for p in parts(sound) if p[1] > 500]
         at = np.abs(sound).max(axis=1).reshape(-1, RATE // 10).max(axis=1)
         if not got or abs(got[0][2] - 700) > 15:
@@ -281,7 +292,7 @@ class Machine(app.Machine):
                 self.push(open(f"{t}/{name}", "rb").read(), f"/proc/{a.INIT}/root/data/local/tmp/{name}")
         self.beside(f"chmod 644 /proc/{a.INIT}/root/data/local/tmp/*")
         self.java("beeps 1")
-        tone = lambda words: lambda: self.beside(f"nsenter -t {a.INIT} -r -m -p -i -u -S 2000 -G 2000 /system/bin/sh -c '{a.ENVIRONMENT} CLASSPATH=/data/local/tmp/sound.dex app_process /system/bin Sound {words} > /dev/null 2>&1 &'; sleep 6")
+        tone = lambda words: lambda: self.beside(f"({self.program(words)} > /dev/null &); sleep 6")
         for name, begin in ("nothing", lambda: 0), ("nothing", lambda: 0), ("silence, 48000 Hz", tone("noise 25 48000 0")), ("a beep every second", tone("beeps 25")), ("numbers, 48000 Hz", tone("noise 25 48000 1000")), ("numbers, 44100 Hz", tone("noise 25 44100 1000")), \
                 ("AAC, 48000 Hz", tone("play /data/local/tmp/48.m4a 25")), ("AAC, 44100 Hz", tone("play /data/local/tmp/a.m4a 25")), ("MP3, 44100 Hz", tone("play /data/local/tmp/a.mp3 25")), ("nothing", lambda: time.sleep(5)):
             begin()

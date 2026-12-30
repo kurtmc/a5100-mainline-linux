@@ -19,7 +19,16 @@ import java.io.FileOutputStream;
  * beeps SECONDS                        one each second, as the camera app does it
  */
 public class Sound {
-    public static void main(String[] a) throws Exception {
+    public static void main(String[] a) {
+        try {
+            run(a);
+        } catch (Throwable e) {
+            e.printStackTrace();
+        }
+        System.exit(0);
+    }
+
+    private static void run(String[] a) throws Exception {
         Looper.prepareMainLooper();
         Class<?> c = Class.forName("android.app.ActivityThread");
         Context system = (Context) c.getMethod("getSystemContext").invoke(c.getMethod("systemMain").invoke(null));
@@ -29,7 +38,6 @@ public class Sound {
         else if (a[0].equals("play")) play(shell, a[1], Integer.parseInt(a[2]));
         else if (a[0].equals("noise")) noise(Integer.parseInt(a[1]), Integer.parseInt(a[2]), Integer.parseInt(a[3]));
         else beeps(Integer.parseInt(a[1]));
-        System.exit(0);
     }
 
     private static void record(Context c, int seconds, int channels, int rate, String file) throws Exception {
