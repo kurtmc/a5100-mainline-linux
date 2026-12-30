@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Run functions of a library and of its translation side by side on random registers and memory, and compare what they do: neon_registers_test.py ORIGINAL TRANSLATED [RUNS] [SEED]
+"""Run functions of a library and of its translation side by side on random registers and memory, and compare what they do: neon_functions_test.py ORIGINAL TRANSLATED [RUNS] [SEED]
+neon_functions_test.py conditions [RUNS] [SEED] does that with neon_conditions.s, functions with the cases that went wrong once, and asks neon_places.py about them, too.
 
 Needs the Python package unicorn, an emulator for single functions. The original runs on a processor with NEON. Both get the same registers and random memory:
 addresses, small numbers, floating point numbers. A call writes random values into the registers that it may change, at the same calls the same ones. In every second run only calls of other libraries do that, and those
 inside of the library are followed. Compared are the arguments of all calls, the registers that count at the end, and the memory. Only functions whose code the translation changed are taken. Works for the files of neon_oat.py too.
 Where a run finds no memory, both start again with some there. A run counts if both came to an end; the last line says how many of the changed places the good runs came past.
-In functions by hand (neon_translate.BY_HAND) r12 counts, too, at calls and at the end: they give each other values in it.
-A BAD can be a false alarm: r12 in a compiled function with such a name, a variable on the stack that a call of another library would have filled, or 0 against a number below 2^-126 from VMIN and VMAX (neon.h leaves those to the processor)."""
-import bisect, functools, os, random, struct, sys
+A BAD can be a false alarm: a variable on the stack that a call of another library would have filled, or 0 against a number below 2^-126 from VMIN and VMAX (neon.h leaves those to the processor)."""
+import bisect, functools, os, random, shutil, struct, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_hooks, neon_oat, neon_translate as nt, neon_registers as nr
+import android_hooks, neon_oat, neon_places, neon_translate as nt, neon_registers as nr
 from unicorn import *
 from unicorn.arm_const import *
 
@@ -73,7 +73,7 @@ class Machine:
         uc.mem_map(HOME, 0x1000)
         uc.reg_write(UC_ARM_REG_CP_REG, (15, 0, 0, 1, 0, 0, 2, 0xf << 20))
         uc.reg_write(UC_ARM_REG_FPEXC, 1 << 30)
-        self.fresh, self.extra, self.ends, self.hand = uc.context_save(), set(), ends, set()
+        self.fresh, self.extra, self.ends = uc.context_save(), set(), ends
         uc.hook_add(UC_HOOK_MEM_UNMAPPED, self.unmapped)
         uc.hook_add(UC_HOOK_INTR, self.called)
         uc.hook_add(UC_HOOK_BLOCK, lambda uc, at, size, _: self.block(at, size))
@@ -95,8 +95,7 @@ class Machine:
         if number != 2:
             self.why = f"exception {number}"
             return uc.emu_stop()
-        pc = uc.reg_read(UC_ARM_REG_PC) - BASE
-        self.calls.append(tuple(uc.reg_read(r) for r in ARGS) + ((uc.reg_read(UC_ARM_REG_R12),) if pc in self.hand else ()))
+        self.calls.append(tuple(uc.reg_read(r) for r in (*ARGS, UC_ARM_REG_R12)))
         self.clobber(len(self.calls))
         sp = uc.reg_read(UC_ARM_REG_SP)
         if STACK - STACK_SIZE + 4096 < sp <= STACK:
@@ -163,7 +162,44 @@ class Machine:
         for at, data in self.writable:
             memory[at] = bytes(uc.mem_read(at, len(data)))
         return {"calls": self.calls, "end": self.why, "result": tuple(uc.reg_read(r) for r in ARGS[:2]), "saved": tuple(uc.reg_read(r) for r in SAVED), "d8 to d15": tuple(uc.reg_read(D[k]) for k in range(8, 16)), "memory": memory,
-                "r12": uc.reg_read(UC_ARM_REG_R12) if start & ~1 in self.hand else 0}
+                "r12": uc.reg_read(UC_ARM_REG_R12)}
+
+
+def ends_there(code, entries, pc):
+    """Is the call at pc the last instruction of a function, because it does not return? Then another function, or no code, is behind it. Instructions that do nothing can fill the gap."""
+    at = pc + (2 if code.insns[pc][1] is None else 4)
+    for _ in range(3):
+        if at in entries or at not in code.insns:
+            return True
+        thumb, w, _ = code.insns[at]
+        if not (thumb and w is None and code.half(at) in (0xbf00, 0x46c0) or not thumb and w == 0xe320f000):
+            return False
+        at += 2 if thumb else 4
+    return False
+
+
+def conditions():
+    """Twice: as the walk finds the code, and with all places that a profile could name."""
+    folder, here = tempfile.mkdtemp(prefix="conditions"), os.path.dirname(os.path.abspath(__file__))
+    library, new = f"{folder}/a.so", f"{folder}/b.so"
+    subprocess.run([f"{android_hooks.NDK}/clang", "--target=armv7a-linux-androideabi33", "-shared", "-nostdlib", "-Wl,-s", "-w", "-o", library, f"{here}/neon_conditions.s"], check=True)
+    with open(library, "rb") as f:
+        data = f.read()
+    code = nt.Code(nt.Elf(data))
+    code.follow(code.elf.seeds())
+    known = set(code.insns)
+    neon_places.tables(code)
+    named = [(code.elf.offset(pc), 1) for pc, (thumb, w, _) in code.insns.items() if thumb and w is not None and (pc in code.conditions or pc not in known) and nt.wants(nt.from_thumb(w))]
+    bad = 0
+    for seeds in [], named:
+        result = nt.translate(data, seeds, print)
+        with open(new, "wb") as f:
+            f.write(result)
+        errors, counts = neon_places.check(data, data, result, seeds)
+        print(f"{len(seeds)} places from a profile, {counts[0]} changed instructions, {len(errors)} errors of neon_places.py")
+        bad += len(errors) + counts[3] + subprocess.run([sys.executable, __file__, library, new, *sys.argv[2:]]).returncode
+    shutil.rmtree(folder)
+    return bad > 0
 
 
 def main():
@@ -179,8 +215,8 @@ def main():
     for pc, (thumb, w, _) in code.insns.items():
         if (pc in code.jumps or thumb and w is None and code.half(pc) & 0xff80 == 0x4780 or not thumb and w & 0x0ffffff0 == 0x012fff30) and nr.kind(code, pc) == "call":
             calls.append((pc, thumb, w is not None, any(t in code.insns for t in code.jumps[pc][0]) if pc in code.jumps else False))
-    functions = nr.Functions(code, (), {a for a, t in seeds})
-    ends = {pc + (2 if thumb else 4) for pc, thumb, _, _ in calls if functions.after(pc) is None}  # behind the svc in place of calls that do not return
+    entries = {a for a, _ in seeds}
+    ends = {pc + (2 if thumb else 4) for pc, thumb, _, _ in calls if pc in code.jumps and code.jumps[pc][1] and not code.insns[pc][2] or ends_there(code, entries, pc)}  # behind the svc in place of calls that do not return
     changed = sorted(pc for pc in code.insns if original[elf.offset(pc):elf.offset(pc) + 4] != translated[elf.offset(pc):elf.offset(pc) + 4])
     places = set(changed)
     left = set()  # what the kernel does. It would find d16 to d31 where the translation keeps them, and the emulator does not
@@ -206,11 +242,6 @@ def main():
         around |= group
     outer = sorted(around - set(functions))
     machines = [[Machine(d, calls, ends, own) for d in (original, translated)] for own in (True, False)]
-    # Functions by hand give each other values in r12. In all others it means nothing at a call or at the end.
-    hand = {v & ~1 for n, v in android_hooks.names(elf).items() if not n.startswith("_Z") and nt.BY_HAND.search(n)}
-    hand |= {pc + (2 if thumb else 4) for pc, thumb, _, _ in calls if bisect.bisect(order, pc) and order[bisect.bisect(order, pc) - 1] in hand}
-    for m in (*machines[0], *machines[1]):
-        m.hand = hand
     rng, good, bad, short, kernel, past, why = random.Random(seed), 0, 0, 0, 0, set(), {}
     for n in range(runs):
         f = functions[n % len(functions)] if n < len(functions) * 2 else rng.choice(functions)
@@ -233,7 +264,7 @@ def main():
         if {"long", "stopped"} & {x["end"], y["end"]}:
             short += 1
             continue
-        if any(pc in left for at, size in b.blocks for pc in range(at & ~1, (at & ~1) + size, 2)):
+        if any(pc in left for at, size in b.blocks for pc in range(at & ~1, (at & ~1) + size, 2)) or any(elf.in_text(at & ~1) and at & ~1 not in code.insns for at, _ in b.blocks):  # or code that the walk did not find
             kernel += 1
             continue
         ran = {pc for at, size in a.blocks for pc in range(at & ~1, (at & ~1) + size, 2) if pc in places}
@@ -254,4 +285,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(conditions() if sys.argv[1] == "conditions" else main())

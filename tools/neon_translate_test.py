@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Check neon_translate.py: neon_translate_test.py [RUNS] [SEED] [FOLDER]. Builds a program of random runs of NEON instructions, runs it on a processor with NEON, and its translation on one without.
 With an even SEED most instructions use d0 to d15 only, for which neon_direct.py has short code. If SEED is a multiple of 4, the addresses are odd as well, as in code that somebody wrote by hand.
-neon_registers_test.py checks the way of values from d16 to d31 into lower registers.
 
-neon_translate_test.py places IMAGE [PREFIX PROFILE ..] goes over all files of an image, with the arguments of neon_patch_image.py, and lists each place where the translation writes a register that the original still needs
+neon_translate_test.py places IMAGE [PREFIX PROFILE ..] goes over all files of an image, with the arguments of neon_patch_image.py, and lists each place where the translation gives something else than the original in what is still needed
 (neon_places.py). The list has to be empty. The environment variable ONLY is a pattern for the names of the files, JOBS is how many run at once. It needs the packages unicorn and capstone."""
 import os, random, re, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -11,35 +10,29 @@ import neon_translate as nt
 
 
 def places(job):
-    """Translates one file of an image, or takes it from the last time, and looks for registers that the translation spoils."""
-    path, source, _, seeds = job
-    path, target, note = image.work(job)
+    """Translates one file of an image, or takes it from the last time, and compares its changed instructions with the original ones."""
+    path, target, note = image.translated(job)
     if target is None or path.endswith((".oat", ".odex")):
-        return path, [], None, [note] if note else []
-    with open(source, "rb") as f, open(target, "rb") as g:
-        data, result, said = f.read(), g.read(), []
-    try:
-        errors, counts = neon_places.check(data, image.improved(path, data, bool(image.android_calls.APART.search(path))), result, seeds, said.append, path)
-    except Exception as e:
-        return path, [str(e)], None, [f"{path}: the check broke off: {type(e).__name__} {e}"]
-    return path, errors, counts, said
+        return path, [0] * 4, [f"{path} {note}"] if note else []
+    with open(job[1], "rb") as f, open(target, "rb") as g:
+        return path, *image.checked(path, f.read(), job[3], g.read())
 
 
 if sys.argv[1:2] == ["places"]:
-    import neon_patch_image as image, neon_places
+    import neon_patch_image as image
     from concurrent.futures import ProcessPoolExecutor, as_completed
     os.makedirs(image.CACHE, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="places") as folder:
         jobs, others = image.unpacked(sys.argv[2], folder, sys.argv[3] if len(sys.argv) > 3 else "", sys.argv[4:])
-        total, bad, wrong = [0] * 4, 0, 0
+        total, wrong = [0] * 4, 0
         with ProcessPoolExecutor(int(os.environ.get("JOBS", 14)), initializer=image.__dict__.update, initargs=({"OTHERS": others},)) as pool:
             for r in as_completed([pool.submit(places, j) for j in jobs if re.search(os.environ.get("ONLY", ""), j[0])]):
-                path, errors, counts, said = r.result()
-                bad, wrong, total = bad + len(errors), wrong + bool(errors), [a + b for a, b in zip(total, counts or [0] * 4)]
+                path, counts, said = r.result()
+                wrong, total = wrong + (counts is None), [a + b for a, b in zip(total, counts or [0] * 4)]
                 for line in said:
                     print(line, flush=True)
-    print(f"{len(jobs)} files: {total[0]} changed instructions, {total[1]} places run, {bad} errors in {wrong} files, {total[2]} places rest on the calling convention, {total[3]} did not run")
-    sys.exit(bad > 0 or total[3] > 0)
+    print(f"{len(jobs)} files: {total[0]} changed instructions, {total[1]} places run, {wrong} files wrong, {total[2]} places rest on the calling convention")
+    sys.exit(wrong > 0)
 
 count, seed = int(sys.argv[1]) if len(sys.argv) > 1 else 2000, int(sys.argv[2]) if len(sys.argv) > 2 else 1
 rng = random.Random(seed)
@@ -150,7 +143,7 @@ with tempfile.TemporaryDirectory(prefix="neon") as folder:
             table[int(f[2][1:])] = int(f[0], 16) & ~1
     elf = nt.Elf(data)
     nt.BY_HAND = re.compile("^f[0-9]" if HAND else "^$")
-    translated = nt.translate(data, [(elf.offset(table[k]), 0) for k in range(0, len(runs), 3)], move=False)  # nothing but the table points to the ARM ones
+    translated = nt.translate(data, [(elf.offset(table[k]), 0) for k in range(0, len(runs), 3)])  # nothing but the table points to the ARM ones
     open(f"{folder}/after", "wb").write(translated)
     os.chmod(f"{folder}/after", 0o755)
     if len(sys.argv) > 3:

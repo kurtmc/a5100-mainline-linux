@@ -8,14 +8,15 @@ neon_translate.py IN OUT [--seeds FILE] [--report]
 2. Collect runs of missing instructions that follow each other and that nothing jumps into.
 3. Let the compiler turn neon.h into code for each different run.
 4. Put a jump over the first instruction of each run, to a stub that saves the registers, calls that code, and jumps back behind the run.
-That is the last resort. Before it, neon_registers.py moves values from d16 to d31 into free lower registers, after which many instructions are ones that the processor has, and neon_direct.py knows short code for others.
+That is the last resort. For single instructions among d0 to d15 there can be one that this processor has, and neon_direct.py knows short code for others. The values of d16 to d31 always stay in the thread's page: a place
+for them among d0 to d7 made code faster, but nobody can prove who else has a value there.
 The stubs and the code are in a new segment at the end of the file. The upper registers are where TPIDRURW points: see mainline/neon/neon_emulate.c."""
 import collections, functools, glob, hashlib, heapq, hmac, lzma, os, re, struct, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import neon_direct as direct, neon_registers as registers
+import neon_direct as direct
 PROJECT = os.path.dirname(HERE)
 NEON = f"{PROJECT}/mainline/neon"
 MAX_RUN = 16
@@ -540,13 +541,10 @@ def pieces(items, plans, uses):
 
 
 def describe(key, uses):
-    """What a run needs from outside: (doublewords read, written, core registers read, written, kind of arithmetic). An item (0, mask, "dead") names the doublewords that nobody looks at behind it."""
-    rd = wd = rr = wr = real = dead = 0
+    """What a run needs from outside: (doublewords read, written, core registers read, written, kind of arithmetic). """
+    rd = wd = rr = wr = real = 0
     for item in key:
         if isinstance(item, tuple):
-            if len(item) == 3:
-                dead = item[1]
-                continue
             wd |= 1 << ((item[0] >> 18 & 16) | (item[0] >> 12 & 15))
             continue
         _, a, b, c, d, f, _ = uses.of[item]
@@ -556,7 +554,7 @@ def describe(key, uses):
         wd |= b
         wr |= d
         real = max(real, f)
-    return rd, wd & ~dead, rr, wr, real
+    return rd, wd, rr, wr, real
 
 
 def pushed(rr, wr):
@@ -609,8 +607,6 @@ def c_body(name, key, uses):
     if rr & 0x2000:
         out.append(f"r[13] = (u32)(sv + {len(regs)});")
     for item in key:
-        if isinstance(item, tuple) and len(item) == 3:
-            continue
         if isinstance(item, tuple):
             out.append(f"d[{(item[0] >> 18 & 16) | (item[0] >> 12 & 15)}] = 0x{item[1]:x}ull;")
         elif item in uses.compares:  # these comparisons are done by the VFP unit, whose flags the program may still need
@@ -794,12 +790,7 @@ def extended(out, headers, base, blob):
     return out
 
 
-BY_HAND = re.compile(r"(mem|str)(p?cpy|move|set|cmp|r?chr|n?len|cat)|neon|jsimd|aes|sha\d|sha_|gcm|gmult|ghash|poly1305|chacha|^bn_|h264|hevc|ideo|impeg|ixheaac|vp[89x]|aom|dav1d|opus|celt|silk|^ff_|WebRtc|_a9q|_a15|_a8|armv\d|asm", re.I)
-
-
-def translate(data, extra=(), report=print, move=True):
-    """move=False leaves d16 to d31 where they are, for programs that look at them from outside."""
-    import android_hooks
+def translate(data, extra=(), report=print):
     elf = Elf(data)
     if len(elf.text) == 0:
         return None
@@ -809,35 +800,22 @@ def translate(data, extra=(), report=print, move=True):
     code.follow(seeds)
     wrong = code.overlaps()
     doubtful = code.around(wrong + [pc for off, t in extra if t and (pc := elf.address(off)) is not None and pc not in code.conditions and code.behind_it(pc)])
-    words = {}  # all instructions of the VFP unit and NEON
+    words = {}  # the missing instructions
     for pc, (thumb, w, _) in code.insns.items():
         i = 0 if w is None else from_thumb(w) if thumb else w
-        if i and (wants(i) or i >> 28 != 15 and i & 0x0c000e00 == 0x0c000a00):
+        if i and wants(i):
             words[pc] = i
-    missing = sum(map(wants, words.values()))
-    if not missing:
+    if not words:
         return None
-    entries = {a for a, _ in seeds} | {t for pc, (ts, _) in code.jumps.items() for t in ts if registers.kind(code, pc) == "call"}
-    program = registers.Program(code, words, Uses, wants, PROJECT, entries, doubtful, move)
-    out = bytearray(data)
-    for pc, i in program.changed.items():
-        words[pc] = i
-        out[elf.offset(pc):elf.offset(pc) + 4] = direct.pack(to_thumb(i) if code.insns[pc][0] else i, code.insns[pc][0])
-    uses = Uses({i for i in words.values() if wants(i)})
+    out, uses = bytearray(data), Uses(set(words.values()))
     runs, skipped = find_runs(code, words, uses, elf)
     skipped += sum(len(k) for a, _, k in runs if a in doubtful)
     runs = [r for r in runs if r[0] not in doubtful]
-    by_hand = {program.functions.of[v & ~1] for n, v in android_hooks.names(elf).items() if v & ~1 in program.functions.of and not n.startswith("_Z") and BY_HAND.search(n)}
-    program.look_for_r12(by_hand)
-    stubs, keys, places, counts = [], {}, 0, collections.Counter()
+    stubs, keys, counts = [], {}, collections.Counter()
     for pc, thumb, items in runs:
-        trusted = program.functions.of.get(pc) not in by_hand
-        plans = [direct.plan(i, trusted) if isinstance(i, int) and uses.of[i][1] >> 16 == 0 == uses.of[i][2] >> 16 else None for i in items]
-        free, cut = program.free(pc + 4 * len(items)), pieces(items, plans, uses)
-        for i in items:  # what the run itself does with core registers comes before its end
-            if isinstance(i, int):
-                free -= {r for r in (12, 14) if (uses.of[i][3] | uses.of[i][4]) >> r & 1}
-        short = lambda a, b: direct.code([x for j in range(a, b) for x in plans[j]], thumb, free)
+        plans = [direct.plan(i) if isinstance(i, int) and uses.of[i][1] >> 16 == 0 == uses.of[i][2] >> 16 else None for i in items]
+        short = lambda a, b: direct.code([x for j in range(a, b) for x in plans[j]], thumb)
+        cut = pieces(items, plans, uses)
         for a, b, how in cut:
             if how == "short" and short(a, b) is None:
                 plans[a:b] = [None] * (b - a)
@@ -853,11 +831,7 @@ def translate(data, extra=(), report=print, move=True):
         first, last, parts = cut[0][0], cut[-1][1], []
         for a, b, how in cut:
             if how == "call":
-                dead = ~program.needed(pc + 4 * b - 4)
-                dead = sum(1 << n for n in range(32) if dead >> 2 * n & 3 == 3)
                 key = tuple(items[a:b])
-                dead &= describe(key, uses)[1]
-                key += ((0, dead, "dead"),) if dead else ()
                 keys.setdefault(key, len(keys))
                 parts.append(key)
             elif parts and isinstance(parts[-1], bytes):
@@ -896,9 +870,8 @@ def translate(data, extra=(), report=print, move=True):
     headers = [list(struct.unpack_from("<8I", data, elf.phoff + 32 * k)) for k in range(elf.phnum)]
     if made:
         out = extended(out, headers, base, blob)
-    moved = sum(1 for pc, i in program.changed.items() if not wants(i))
-    report(f"{len(code.insns)} instructions reached, {missing} missing ones: {moved} only needed another register, {counts['same']} got another instruction, {counts['short']} short code, {counts['call']} a function ({len(keys)} different), {skipped} left to the kernel, "
-           f"{len(blob) >> 10} KB added{', new checksum of its code' if seal else ''}{f', nothing changed around {len(wrong)} contradictions' if wrong else ''}. Functions: {', '.join(f'{n} {k}' for k, n in program.reasons.most_common())}")
+    report(f"{len(code.insns)} instructions reached, {len(words)} missing ones: {counts['same']} got another instruction, {counts['short']} short code, {counts['call']} a function ({len(keys)} different), {skipped} left to the kernel, "
+           f"{len(blob) >> 10} KB added{', new checksum of its code' if seal else ''}{f', nothing changed around {len(wrong)} contradictions' if wrong else ''}")
     return bytes(out)
 
 
