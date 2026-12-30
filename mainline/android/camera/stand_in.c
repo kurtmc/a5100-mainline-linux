@@ -176,6 +176,7 @@ int main(int n, char **a)
 			memcpy(&photo, (void *)&l->photo[number % LIVE_PHOTOS], sizeof(photo));
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
+			printf("photo %u looks: style %u, contrast %d, saturation %d, sharpness %d, effect %u\n", number, photo.style, photo.contrast, photo.saturation, photo.sharpness, photo.effect);
 			printf("photo %u light: noise %u, range %u\n", number, photo.noise, photo.range);
 			printf("photo %u measure: red %u, blue %u, amber %d, green %d\n", number, white_wished(&photo, found).red, white_wished(&photo, found).blue, photo.white_amber, photo.white_green);
 			printf("photo %u focus: mode %u, size %u %u, on %u, early %u, by %d, live view holds %u, locked %u at %u %u\n", number, photo.focus, photo.focus_size, photo.focus_high, photo.focus_on, photo.focus_early, photo.focus_by, wish.hold, l->state.lock, l->state.locked.x, l->state.locked.y);

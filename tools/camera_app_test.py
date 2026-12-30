@@ -4,6 +4,7 @@
 camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, started with a.camera=test. The app starts from its first settings for each case, so the cases do not depend on each other.
 "cont", "quick" and "away" are about photos that follow each other faster than their files are made. They hold the shutter button by way of the machine's keyboard.
 The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong.
+"looks" chooses Creative Styles and Picture Effects, and wants to see live view lose its colour.
 The case "dmf" holds the shutter button half way with mainline/initramfs/press.c, which "input keyevent" cannot do, and turns the wheel meanwhile.
 "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "sleep" and "review" ask the app what is open and set after each press (CameraActivity.dump). "buttons" presses the buttons and turns the wheel as the camera's drivers do it, with build/press.
 "speed" is no test: it prints what each press costs (Meter.java)."""
@@ -47,6 +48,11 @@ ORDER = [
     ("noise", "P A S M"),
     ("range", "P A S M"),
     ("white", "P A S M"),
+    ("effect", "P A S M"),
+    ("style", "P A S M"),  # these four without an effect
+    ("contrast", "P A S M"),
+    ("saturation", "P A S M"),  # not in black and white
+    ("sharpness", "P A S M"),
     ("amber", "P A S M"),
     ("green", "P A S M"),
     ("flash", "Auto P A S M"),
@@ -77,8 +83,8 @@ JAVA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mainline/
 
 def places():
     """Where the menu has each setting, {key: (number of the page, row)}, made as Menu.java does it from what the app's source says: NAME = add("KEY", ..) and NAME.on(GROUP, page, row). A setting without a place is on the pages after Camera Settings."""
-    text = open(JAVA + "Settings.java").read()
-    keys = dict(re.findall(r'(\w+) = add\("(\w+)"', text))
+    text = open(JAVA + "Settings.java").read() + open(JAVA + "Looks.java").read()
+    keys = dict(re.findall(r'(\w+) = (?:settings\.)?add\("(\w+)"', text))
     where = {keys[name]: at for name, *at in re.findall(r"\b(\w+)\.on\((\w+), (\d+), (\d+)\)", text) if name in keys}
     lines = [(key, *where.get(key, ("CAMERA", 99, 0))) for key in keys.values()]
     lines += [(f"key{button}", "CUSTOM", 4, 0 if button == 4 else button) for button in range(1, 6)]  # declared in a loop
@@ -191,6 +197,20 @@ FOCUS = {
 }
 
 
+# Case: keys, or the settings that are saved, and what the camera must be asked for: style, contrast, saturation, sharpness, effect
+ANOTHER = ["MENU", "DPAD_UP", "DPAD_CENTER", "DPAD_DOWN", "DPAD_CENTER", "MENU"]  # the menu opens at the contrast, where it was, and the style is above it
+LOOKS = {
+    "style": (pick("P", style=1, contrast=2, saturation=-3, sharpness=1), [1, 2, -3, 1, 0]),
+    "another style": (pick("P", style=1, contrast=2) + ANOTHER, [2, 0, 0, 0, 0]),
+    "and back": (pick("P", style=1, contrast=2) + ANOTHER + ["MENU", "DPAD_CENTER", "DPAD_UP", "DPAD_CENTER", "MENU"], [1, 2, 0, 0, 0]),
+    "saved": (dict(style=3, contrast=-1, contrast3=-1, contrast4=2), [3, -1, 0, 0, 0]),
+    "black and white": (dict(style=5, contrast=1, saturation=2, sharpness=3), [5, 1, 0, 3, 0]),
+    "effect": (pick("P", style=1, effect=9), [0, 0, 0, 0, 9]),
+    "look in Auto": (dict(mode=0, style=1, contrast=2, effect=9), [0, 0, 0, 0, 0]),
+    "look above the picture": (["BACK", "DPAD_LEFT", "DPAD_LEFT"] + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [3, 0, 0, 0, 0]),  # beside the white balance, which is the last one in the row of settings
+}
+
+
 # Keys one after the other, and what has to be open or set then. The menu's first page is Camera Settings 1, its second line Scene Selection, which does not count in P
 WAYS = [
     ("MENU", dict(open="MENU Camera Settings 1, Shoot Mode")),
@@ -231,7 +251,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "shutter", "sleep", "review"]  # functions of Machine
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "shutter", "sleep", "review"]  # functions of Machine
 
 
 def near(got, want):
@@ -596,7 +616,7 @@ class Machine:
         """How many points of live view have the colour of peaking, in the grey half of the picture. The other half has a red bar."""
         time.sleep(1.5)
         with tempfile.TemporaryDirectory() as t:
-            subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30 * PATIENCE, check=True, stdout=subprocess.DEVNULL)
             return sum(good(p) for p in Image.open(f"{t}/s.png").convert("RGB").crop((left, 60, 540, 175)).get_flattened_data())
 
     def peaking(self):
@@ -710,7 +730,7 @@ class Machine:
         stop, box = until(15), (max(x - half, 0), max(y - half, 0), x + half, y + half)
         with tempfile.TemporaryDirectory() as t:
             while time.time() < stop:
-                subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
+                subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30 * PATIENCE, check=True, stdout=subprocess.DEVNULL)
                 if sum(g > 200 and r < 120 and b < 120 for r, g, b in Image.open(f"{t}/s.png").convert("RGB").crop(box).get_flattened_data()) > 60:
                     return True
         return False
@@ -761,6 +781,28 @@ class Machine:
 
     def dmf(self):
         return self.held("dmf", pick("P", focus=DMF), 6, ["NAVIGATE_NEXT"] * 8 + ["NAVIGATE_PREVIOUS"] * 2, photo(20005, 510, 350, distance=1120), ["2 at 500 500", "0 at 0 0"])
+
+    def looks(self):
+        """What the photo is asked for, for each of LOOKS. Then live view: the bars in its lower half must lose their colour with black and white."""
+        printed = lambda: [list(map(int, re.findall(r"-?\d+", l))) for l in re.findall(r"photo \d+ looks: (.*)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())]
+        good = True
+        for case, (keys, want) in LOOKS.items():
+            before = len(printed())
+            self.first(**keys) if isinstance(keys, dict) else self.start(keys)
+            self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA")
+            stop = until(20)  # a photo that comes later would count for the next case
+            while time.time() < stop and len(printed()) == before:
+                time.sleep(0.3)
+            good &= self.say(case, [] if printed()[before:] == [want] else [f"got {printed()[before:]}, not {want}"])
+        for case, style, want in ("live view in colour", 0, True), ("live view in black and white", 5, False):
+            self.first(style=style)
+            stop, coloured = until(12), -1
+            while time.time() < stop and (coloured > 20000) != want or coloured < 0:
+                with tempfile.TemporaryDirectory() as t:
+                    subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30 * PATIENCE, check=True, stdout=subprocess.DEVNULL)
+                    coloured = sum(max(p) - min(p) > 60 for p in Image.open(f"{t}/s.png").convert("RGB").crop((0, 190, 540, 350)).get_flattened_data())
+            good &= self.say(case, [] if (coloured > 20000) == want else [f"{coloured} coloured points"])
+        return good
 
     def run(self, case):
         keys, want, *more = CASES[case]

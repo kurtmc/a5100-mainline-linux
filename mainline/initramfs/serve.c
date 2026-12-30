@@ -169,9 +169,11 @@ static int deliver(unsigned int number, const struct exif *e, const struct live_
 {
 	unsigned char *file = room(JPEG_ROOM);
 	unsigned int begin = now_us(), size, at = 0;
+	static struct style style;
 	char name[40];
 	int fd;
 
+	photo_style = style_make(&style, w) ? &style : 0;
 	use_cores(7);
 	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, w->lines == LINES_16_9 ? w->lines : HEIGHT, w->half <= 2 ? w->half : 0, place);
 	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);

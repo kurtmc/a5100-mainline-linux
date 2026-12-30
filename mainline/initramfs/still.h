@@ -336,6 +336,40 @@ static void lines_read_half(unsigned int *to, const volatile unsigned int *pictu
 
 #include "medium.h"
 
+/*
+ * part_lines() with the photo's look. The look comes last: it is made for a straight picture of the right brightness and size, without noise that its contrast and sharpness would make stronger.
+ * The sharpness of a line needs the ones above and below it, also at the ends of a part. So this reads eight lines ahead, and picture_jpeg() gives the part eight more on both sides.
+ */
+static const unsigned int *part_styled(struct part *p, unsigned int line, unsigned int width)
+{
+	static unsigned int bands[2][8 * WIDTH / 2], above[WIDTH / 2], now, begun;
+	const unsigned int row = width / 2;	/* words */
+	const int sharp = !!photo_style->sharp;
+	unsigned int *here;
+
+	if (!sharp || !begun) {
+		if (sharp && line)
+			memcpy(above, part_lines(p, line - 8) + 7 * row, row * 4);
+		p->band = bands[now];
+		part_lines(p, line);
+		if (sharp && !line)
+			memcpy(above, bands[now], row * 4);
+		begun = 1;
+	}
+	here = bands[now];
+	if (sharp) {
+		now = !now;
+		p->band = bands[now];
+		if (line + 8 < p->high)
+			part_lines(p, line + 8);
+		else	/* nothing below the last one */
+			memcpy(p->band, here + 7 * row, row * 4);
+	}
+	for (unsigned int i = 0; i < 8; i++)
+		style_line(photo_style, here + i * row, here + i * row, sharp ? above : 0, i < 7 ? here + (i + 1) * row : p->band, width, line + i, p->high);
+	return here;
+}
+
 /* The developed picture as a JPEG file. half: 1 for half of its width and height, 2 for the size M (medium.h), else all of it. Each core makes a quarter of it. place: what queue.h needs, or 0 if nobody else wants the picture's memory. Returns the size, or 0. */
 static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half, volatile struct place *place)
 {
@@ -374,9 +408,14 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		j.out = parts + n * PART;
 		j.room = PART;
 		j.size = 0;
+		const unsigned int from = mine.from, to = mine.to;
+		if (photo_style && photo_style->sharp) {
+			mine.from -= from ? 8 : 0;
+			mine.to += to < high ? 8 : 0;
+		}
 		part_begin(&mine);
-		for (unsigned int y = mine.from; y < mine.to; y += 8)
-			jpeg_lines(&j, (const unsigned char *)part_lines(&mine, y), row, 8, last);
+		for (unsigned int y = from; y < to; y += 8)
+			jpeg_lines(&j, (const unsigned char *)(photo_style ? part_styled(&mine, y, row) : part_lines(&mine, y)), row, 8, last);
 		part_end(&mine);
 		jpeg_end(&j, n < CORES - 1 ? 0xffd0 + n : 0xffd9);
 		sizes[n] = j.size <= PART ? j.size : 0;
