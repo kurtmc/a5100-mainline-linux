@@ -123,7 +123,8 @@ class Test:
         self.card()
         self.start()
         self.shoot(2)
-        self.m.shell(f"{self.words}content delete --uri {self.saved()[1][-1]}", 60)
+        # The newest. "on the card" can come in another order
+        self.m.shell(f"{self.words}content delete --uri {max(self.saved()[0], key=lambda u: int(u.split('/')[-1]))}", 60)
         self.app()
         self.shoot(1)
         sums = {n: self.m.android(f"md5sum /data/media/0/DCIM/Card/101MSDCF/{n} | cut -c1-32").split()[-1] for n in ("DSC01235.JPG", "DSC01237.JPG")}

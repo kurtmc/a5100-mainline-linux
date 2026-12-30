@@ -11,7 +11,9 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore.Images.Media;
 import android.util.Log;
+import android.view.View;
 import android.view.WindowManager;
+import android.widget.Button;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -51,6 +53,12 @@ public class ToCardActivity extends Activity {
         if (isDestroyed()) return;
         if (shown != null) shown.dismiss();
         shown = b.setCancelable(false).show();
+        for (int which : new int[] {AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_POSITIVE}) { // the last one there gets the mark
+            Button button = shown.getButton(which);
+            if (button.getVisibility() != View.VISIBLE) continue;
+            button.setFocusableInTouchMode(true); // Android starts in touch mode, where the first press would only mark the button
+            button.requestFocus();
+        }
     }
 
     private void say(String text) {
