@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""The workloads of workloads.py on the real camera, where the time is true. Android must run already (tools/android_camera.py start).
+
+camera.py WORKLOAD.. [--runs=5]   for each: that many runs with their times and the processor time of all programs, then one more with simpleperf for the shares per process, library and function. About a minute each. --rows=N, --no-profile
+camera.py boot                    how long each part of the last start took, from card.sh on (read only: it starts nothing)
+camera.py show FILE [FILE]        a saved result again, or two side by side
+--label=WORD names the file, build/cost/camera-WORKLOAD-WORD.json. For a change that can be switched off: measure, switch, measure with another label, and once more the first one.
+--emulated=NAME                   in a machine of android_card.sh try, to test this program. Those times say nothing about the camera."""
+import json, os, re, statistics, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
+import workloads
+
+ROOT = os.getcwd() if os.path.exists("tools/android_card.sh") else os.path.dirname(os.path.dirname(HERE))  # the workspace that it is started in
+SAVED = f"{ROOT}/build/cost"
+SNAP = r"""cat /proc/uptime; grep '^cpu ' /proc/stat; grep -E '^(pgmajfault|pswpin|pswpout) ' /proc/vmstat; awk '$3 ~ /^(mmcblk[0-9]|vda)$/ {print "disk", $6}' /proc/diskstats; cat /proc/[0-9]*/stat 2> /dev/null"""
+
+
+class Meter:
+    """What the kernel counted between count() and pause()"""
+    profile = None
+
+    def snap(self):
+        text, now = self.root(SNAP), dict(processes={}, read=0)
+        lines = text.split("\n")
+        now["up"] = float(lines[0].split()[0])
+        for l in lines[1:]:
+            if m := re.match(r"(\d+) \((.*)\) \S+ (.*)", l):
+                f = m[3].split()
+                now["processes"][m[1]] = m[2], int(f[10]) + int(f[11])
+            elif l.startswith("cpu "):
+                f = list(map(int, l.split()[1:]))
+                now["busy"], now["waits"] = sum(f[:3]) + sum(f[5:7]), f[4]
+            elif l.startswith("disk "):
+                now["read"] += int(l.split()[1]) / 2048
+            elif l[:2] in ("pg", "ps"):
+                now[l.split()[0]] = int(l.split()[1])
+        return now
+
+    def count(self):
+        self.after = None
+        if self.profile:
+            self.root(f"""(nsenter -t {self.init} -r -m -p -i -u /system/bin/sh -c 'cd /data/local/tmp; rm -f cost.data cost.txt; simpleperf record -a -e cpu-clock -f 1000 --duration {self.profile} -o cost.data > cost.txt 2>&1; echo done >> cost.txt' > /dev/null 2>&1 < /dev/null &); sleep 1.5""")
+        self.before = self.snap()
+
+    def pause(self):
+        if getattr(self, "before", None) and not self.after:
+            self.after = self.snap()
+            if self.profile:
+                self.root(f"""nsenter -t {self.init} -r -m -p -i -u /system/bin/sh -c 'pkill -INT simpleperf'""")
+
+    def used(self):
+        a, b = self.before, self.after
+        each = {}
+        for p, (name, ticks) in b["processes"].items():
+            each[name] = each.get(name, 0) + 10 * (ticks - a["processes"].get(p, (0, 0))[1])
+        return dict(wall=1000 * (b["up"] - a["up"]), busy=10 * (b["busy"] - a["busy"]), read=b["read"] - a["read"], faults=b["pgmajfault"] - a["pgmajfault"], swapped=b["pswpin"] - a["pswpin"], processes={k: v for k, v in each.items() if v > 0})
+
+
+class Camera(Meter):
+    def __init__(self):
+        import android_camera
+        self.session = android_camera.Session()
+        self.init = android_camera.INIT
+        self.session.program("press")
+
+    def root(self, command, seconds=30):
+        return self.session.run(command, seconds)
+
+    def inside(self, command, seconds=30):
+        return self.session.inside(command, seconds)
+
+    def user(self, command, seconds=30):
+        return self.session.inside(command, seconds, 2000)
+
+    def press(self, steps, seconds=20):
+        return self.root(f"/tmp/press {steps}", seconds)
+
+
+def emulated(name):
+    import cost, android_shell
+
+    class Emulated(Meter, cost.Machine):
+        init = android_shell.INIT
+    return Emulated(name)
+
+
+def shares(m, work, rows):
+    """The report of simpleperf: percent of the samples in which a processor did something"""
+    for _ in range(60):
+        if "done" in m.inside("tail -n 1 /data/local/tmp/cost.txt"):
+            break
+        time.sleep(1)
+    else:
+        return {}
+    found = {}
+    for title, keys, only in ("process", "comm", ""), ("library", "dso", ""), ("function", "dso,symbol", ""):
+        text = m.inside(f"cd /data/local/tmp; simpleperf report -i cost.data --sort {keys} --percent-limit 0.3 2>/dev/null | grep -E '^ *[0-9.]+%' | head -{rows * 3}", 120)
+        found[title] = [(float(l.split("%")[0]), re.sub(r"\s\s+", "  ", l.split("%", 1)[1].strip())) for l in text.split("\n") if re.match(r" *[0-9.]+%", l)]
+    m.inside("rm -f /data/local/tmp/cost.data")
+    # what waits in the idle loop is no work
+    idle = sum(p for p, n in found["process"] if n in ("swapper", "unknown")) if any(n == "swapper" for _, n in found["process"]) else 0
+    found["idle"] = idle
+    return found
+
+
+def table(result, rows):
+    good = [r for r in result["runs"] if not r["faults"]]
+    if not good:
+        return print("NO GOOD RUN")
+    unit = good[0]["unit"].removesuffix("s")
+    def line(name, values, word=""):
+        v = sorted(values)
+        print(f"   {name:42} {statistics.median(v):9.1f}   ({v[0]:.1f} to {v[-1]:.1f}) {word}")
+    print(f"{result['name']}: {len(good)} good runs of {len(result['runs'])}, medians")
+    if good[0]["time"]:
+        line("ms, as Android measured it", [r["time"] for r in good])
+    line(f"ms of all four processors per {unit}", [r["busy"] / r["work"] for r in good])
+    line("ms from begin to end", [r["wall"] for r in good])
+    line("MB read from the card", [r["read"] for r in good])
+    line("pages back from zram", [r["swapped"] for r in good])
+    names = {n for r in good for n in r["processes"]}
+    each = sorted(((statistics.median(r["processes"].get(n, 0) / r["work"] for r in good), n) for n in names), reverse=True)
+    print(f"   ms of processor per {unit}, by process: " + ", ".join(f"{n} {v:.0f}" for v, n in each[:12] if v >= 1))
+    for title in "process", "library", "function":
+        if result.get("shares", {}).get(title):
+            print(f"\n   {title}, % of the samples" + (" (idle: swapper)" if title == "process" else ""))
+            print("\n".join(f"   {p:6.2f}%  {n[:110]}" for p, n in result["shares"][title][:rows if title != "function" else 2 * rows]))
+
+
+def run(m, name, times, rows, label, profile):
+    w, runs = workloads.ALL[name], []
+    w.once(m)
+    for i in range(times + profile):
+        m.profile = 60 if i == times else None
+        w.ready(m)
+        m.count()
+        r = w.go(m)
+        m.pause()
+        r |= m.used()
+        if m.profile:
+            found = shares(m, r["work"], rows)
+        else:
+            runs.append(r)
+        print(f"{name} {i + 1 if i < times else 'with simpleperf'}: {r['work']:.4g} {r['unit']}, " + (f"{r['time']} ms, " if r["time"] else "") + f"{r['busy']} ms of processor, {r['read']:.1f} MB read | {', '.join(r['notes'])}" + "".join(f"\n   FAULT {f}" for f in r["faults"]), flush=True)
+    result = dict(name=name, runs=runs, shares=found if profile else {}, when=time.strftime("%F %T"), kernel=m.root("uname -v; cat /proc/cmdline"))
+    os.makedirs(SAVED, exist_ok=True)
+    path = f"{SAVED}/camera-{name}{'-' + label if label else ''}.json"
+    json.dump(result, open(path, "w"))
+    table(result, rows)
+    print(f"saved as {os.path.relpath(path, ROOT)}\n", flush=True)
+    return any(not r["faults"] for r in runs)
+
+
+def boot(m):
+    """The parts of the last start"""
+    begin = re.findall(r"BOOT ([0-9.]+) (.*)", m.root("grep -ah BOOT /tmp/android.log /run/*.log 2>/dev/null"))
+    events = m.inside("logcat -d -b events -v monotonic | grep -E 'boot_progress|sf_stop_bootanim|wm_boot_animation_done|am_proc_start.*(systemui|local.a5100)'")
+    last = None
+    marks = [(float(t), what) for t, what in begin] + [(float(m[1]), m[2][:70]) for m in re.finditer(r"([0-9]+\.[0-9]+) +\d+ +\d+ I (.*)", events)]
+    for at, what in sorted(marks):
+        print(f"{at:8.1f} s  {'+%.1f' % (at - last) if last is not None else '':>7}  {what}")
+        last = at
+
+
+def beside(a, b):
+    """Two results"""
+    for title, of in ("ms, as Android measured it", lambda r: r["time"] or 0), ("ms of processor for each", lambda r: r["busy"] / r["work"]), ("ms from begin to end", lambda r: r["wall"]), ("MB read", lambda r: r["read"]):
+        x, y = (sorted(of(r) for r in k["runs"] if not r["faults"]) for k in (a, b))
+        mx, my = statistics.median(x), statistics.median(y)
+        print(f"{title:30} {mx:9.1f} ({x[0]:.1f} to {x[-1]:.1f})  ->  {my:9.1f} ({y[0]:.1f} to {y[-1]:.1f})  {100 * (my - mx) / mx if mx else 0:+.1f}%{'' if x[-1] < y[0] or y[-1] < x[0] else '   the runs overlap: no difference shown'}")
+    for title in "library", "function":
+        x, y = ({n: p for p, n in k.get("shares", {}).get(title, [])} for k in (a, b))
+        print(f"\n{title}, % of the samples")
+        for n in sorted({*x, *y}, key=lambda n: -abs(x.get(n, 0) - y.get(n, 0)))[:15]:
+            print(f"   {x.get(n, 0):6.2f} -> {y.get(n, 0):6.2f}  {n[:100]}")
+
+
+if __name__ == "__main__":
+    options = dict(a[2:].partition("=")[::2] for a in sys.argv[1:] if a.startswith("--"))
+    words = [a for a in sys.argv[1:] if not a.startswith("--")]
+    rows = int(options.get("rows", 15))
+    if words[:1] == ["show"]:
+        sets = [json.load(open(p if os.path.exists(p) else f"{SAVED}/{p}.json")) for p in words[1:]]
+        sys.exit(beside(*sets) if len(sets) == 2 else table(sets[0], rows))
+    if not words or any(w not in (*workloads.ALL, "boot") for w in words):
+        sys.exit(__doc__ + "\nThe workloads: " + ", ".join(f"{k} ({type(w).__doc__.splitlines()[0]})" for k, w in workloads.ALL.items()))
+    m = emulated(options["emulated"]) if "emulated" in options else Camera()
+    good = [boot(m) is None if w == "boot" else run(m, w, int(options.get("runs", 5)), rows, options.get("label", ""), "no-profile" not in options) for w in words]
+    sys.exit(not all(good))

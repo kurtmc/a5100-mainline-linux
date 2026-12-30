@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""What does the emulated camera do for a task, and what would that cost the real one? Works the plugin tools/cost.c in a machine of android_card.sh try.
+
+cost.py WORKLOAD [RUNS]          one of those in workloads.py, 5 times: a line for each run, medians, and where the cost is. --name=app (the machine), --label=WORD (for the file), --rows=N, --only=PROCESS (tables for one process), --price=near=43,.. (other costs)
+cost.py shell 'COMMAND' [RUNS]   a command as the user shell in Android. --root: as root beside Android
+cost.py boot                     starts a machine and counts from the kernel on until the home screen stands. Takes long. --disk=FILE: a card that Android has run from before, else it is the first start with an empty data.img. The machine then goes on running
+cost.py show FILE [FILE]         the tables of a saved result again, or of two results the difference
+Results are saved in build/cost/WORKLOAD[-LABEL].json.
+
+The columns: ms = what a Cortex-A5 with 504 MHz would need: 2 ns for each instruction and each further word of those that move several, 43 ns for a line from the second cache, 185 ns from memory, 53 ns if it was fetched ahead, and so on (cost.c). The sum is only a guide: compare it with itself.
+M instr = million instructions. near, far, ahead = thousands of lines from the second cache, from memory, from memory but fetched ahead. "code": how much of the ms is waiting for code. calls = how often the function began."""
+import collections, glob, hashlib, json, os, re, socket, statistics, subprocess, sys, time
+import numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
+import android_shell, symbols, workloads
+
+ROOT = os.getcwd() if os.path.exists("tools/android_card.sh") else os.path.dirname(os.path.dirname(HERE))  # the workspace that it is started in
+android_shell.ROOT = f"{ROOT}/build/android"
+SAVED, FILES = f"{ROOT}/build/cost", "/dev/shm/a5100-cost-files"  # the names of functions, for all machines on this computer
+CONTROL = os.environ.get("COST", f"/dev/shm/a5100-swarm-{os.path.basename(ROOT)}/instructions")
+THREAD = np.dtype([("tid", "<u4"), ("tgid", "<u4"), ("name", "S16")])
+COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("none", "<u2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "stream", "none2")])
+PRICES = ["instruction", "near", "far", "store_near", "store_far", "ahead", "walk", "divide", "clock"]
+KERNEL = 0xC0000000
+
+
+def ask(words, seconds=60):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(seconds)
+    try:
+        s.connect(CONTROL + ".ctl")
+        s.sendall(words.encode() + b"\n")
+        got = s.recv(4096).decode().strip()
+    except OSError as e:
+        sys.exit(f"no answer from the plugin at {CONTROL}.ctl ({e}). The machine has to be started with it: see tools/cost.c")
+    if got.startswith("ERROR"):
+        sys.exit(f"the plugin says: {got}")
+    return got
+
+
+class Machine:
+    """The emulated one"""
+
+    def __init__(self, name):
+        self.name, self.slow, self.counting = name, 30, False
+        self.price = ""
+
+    def root(self, command, seconds=30):
+        """As android_shell.shell, which is slow with megabytes"""
+        mark, got, tail = f"end{time.time_ns()}", [], b""
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(f"{android_shell.ROOT}/{self.name}.sh")
+            s.settimeout(1)
+            s.sendall(f"{command}\necho {mark}-$?\n".encode())
+            stop = time.time() + seconds * self.slow
+            while time.time() < stop and not re.search(rf"{mark}-\d+\s".encode(), tail):
+                try:
+                    part = s.recv(1 << 16)
+                except TimeoutError:
+                    s.sendall(b"\n")
+                    continue
+                if not part:
+                    break
+                got.append(part)
+                tail = tail[-60:] + part
+        text = b"".join(got).decode(errors="replace").replace("\r", "")
+        if mark + "-" not in text:
+            print("NO ANSWER to", command[:100], flush=True)
+        return text[:text.find(mark + "-")].strip()
+
+    def get(self, command, seconds=60):
+        """What a command outside Android prints, as bytes, through the machine's network: its console passes only 20 kB a second"""
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(seconds)
+            self.root(f"n=eth0; ip link set $n up; ip rule | grep -q ^1: || ip rule add pref 1 to 10.0.2.0/24 lookup main; ip addr show $n | grep -q 10.0.2.15 || ip addr add 10.0.2.15/24 dev $n; ({command}) 2> /dev/null | nc 10.0.2.2 {server.getsockname()[1]} > /dev/null 2>&1 &", 10)
+            try:
+                s, got = server.accept()[0], []
+                s.settimeout(seconds)
+                while part := s.recv(1 << 20):
+                    got.append(part)
+                return b"".join(got)
+            except TimeoutError:
+                print("NO DATA from", command[:100], flush=True)
+                return b""
+
+    def enter(self, command, seconds, user):
+        quoted = command.replace("'", "'\\''")
+        return self.root(f"nsenter -t {android_shell.INIT} -r -m -p -i -u {'-S 2000 -G 2000 ' if user else ''}/system/bin/sh -c '{android_shell.ENVIRONMENT} {quoted}'", seconds)
+
+    def inside(self, command, seconds=30):
+        return self.enter(command, seconds, False)
+
+    def user(self, command, seconds=30):
+        return self.enter(command, seconds, True)
+
+    def push(self, path, to):
+        """Through the console: only for small files"""
+        import base64
+        text = base64.b64encode(open(path, "rb").read()).decode()
+        self.root(f"rm -f {to}.64")
+        for i in range(0, len(text), 3000):
+            self.root(f"echo {text[i:i + 3000]} >> {to}.64")
+        self.root(f"base64 -d {to}.64 > {to}; rm {to}.64; chmod 755 {to}")
+
+    def press(self, steps, seconds=20):
+        if "yes" not in self.root("[ -x /run/press ] && echo yes"):
+            self.push(f"{ROOT}/build/press", "/run/press")
+        return self.root(f"/run/press {steps}", seconds)
+
+    def count(self):
+        if not getattr(self, "switch", None):
+            self.switch = "0x" + self.root("grep -w __switch_to /proc/kallsyms").split()[0]
+        ask(f"start {self.switch} {self.price}")
+        self.counting = True
+
+    def pause(self):
+        """The end of what counts"""
+        if self.counting:
+            self.counting = False
+            self.answer = ask(f"stop {CONTROL}.result", 300)
+
+    def maps(self):
+        """{process: [(first, last, offset, file)]} of the code that is mapped now, and the names of the processes"""
+        found, names = {}, {}
+        text = self.get("grep -aH . /proc/[0-9]*/cmdline | cut -c1-150; echo ==; grep -HE '^[0-9a-f-]+ ..x' /proc/[0-9]*/maps").decode(errors="replace")
+        lines, _, areas = text.partition("==\n")
+        for m in re.finditer(r"^/proc/(\d+)/cmdline:([^\0\n]+)", lines, re.M):
+            names.setdefault(int(m[1]), m[2])
+        for m in re.finditer(r"^/proc/(\d+)/maps:([0-9a-f]+)-([0-9a-f]+) \S+ ([0-9a-f]+) \S+ \d+ *(.*)", areas, re.M):
+            found.setdefault(int(m[1]), []).append((int(m[2], 16), int(m[3], 16), int(m[4], 16), m[5] or "(memory)"))
+        return found, names
+
+    def kernel(self):
+        """The kernel's functions, for this kernel and the modules of this machine"""
+        stamp = hashlib.md5(self.root("uname -v; cat /proc/modules; cat /proc/sys/kernel/random/boot_id").encode()).hexdigest()
+        path = f"{FILES}/kallsyms-{stamp}"
+        if not os.path.exists(path):
+            text = self.get("grep -E '^[0-9a-f]+ [tTwW] ' /proc/kallsyms | cut -d' ' -f1,3-").decode()
+            open(path, "w").write(text)
+        names = {}
+        for l in open(path):
+            address, _, name = l.strip().partition(" ")
+            if re.fullmatch("[0-9a-f]{8}", address) and not name.startswith("mmio"):  # these are memcpy and memset
+                names.setdefault(int(address, 16) & ~1, (0, name.replace("\t", " ")))
+        return symbols.Table(names)
+
+    def tables(self, wanted):
+        """{file: its functions} for files that a process has mapped, given as {file: process}"""
+        inside = {f: f"/proc/{p}/root{f}" for f, p in wanted.items()}
+        text = self.get("md5sum " + " ".join(f"'{i}'" for i in inside.values()), 120).decode(errors="replace")
+        sums, found = {m[2]: m[1] for m in re.finditer(r"([0-9a-f]{32}) [ *](.*)", text)}, {}
+        for f, i in inside.items():
+            kept = f"{FILES}/{sums.get(i)}"
+            if i not in sums:
+                found[f] = symbols.Table({})
+                continue
+            if not os.path.exists(kept):
+                data = self.fetch(i, f, sums[i])
+                t = symbols.Table.file(data or b"")
+                json.dump([[[int(a), int(e - a), n] for a, e, n in zip(t.starts, t.ends, t.names)], t.loads], open(f"{kept}.{os.getpid()}", "w"))
+                os.rename(f"{kept}.{os.getpid()}", kept)
+            names, loads = json.load(open(kept))
+            found[f] = symbols.Table({a: (s, n) for a, s, n in names}, [tuple(l) for l in loads])
+        return found
+
+    def fetch(self, inside, path, md5):
+        """The file is in one of the images of the card, or it comes through the console"""
+        card = os.environ.get("CARD", f"{ROOT}/build/android/card")
+        for image, tries in ("gpu", [path]), ("system", [path, re.sub("^/apex/", "/system/apex/", path)]), ("vendor", [path.removeprefix("/vendor")]), ("host", [path]):
+            for p in tries:
+                if os.path.exists(f"{card}/{image}.erofs"):
+                    data = subprocess.run(["dump.erofs", "--cat", f"--path={p}", f"{card}/{image}.erofs"], capture_output=True).stdout
+                    if hashlib.md5(data).hexdigest() == md5:
+                        return data
+        data = self.get(f"cat '{inside}'")
+        return data if hashlib.md5(data).hexdigest() == md5 else print("cannot read", path) and None
+
+
+def read(path):
+    data = open(path, "rb").read()
+    magic, threads, counts, size = np.frombuffer(data, "<u4", 4)
+    if magic != 0x74736F63 or size != COUNT.itemsize:
+        sys.exit(f"{path} comes from another version of cost.c")
+    at = 16
+    price = dict(zip(PRICES, map(int, np.frombuffer(data, "<u4", len(PRICES), at))))
+    at += 4 * len(PRICES)
+    t = np.frombuffer(data, THREAD, threads, at)
+    return t, np.frombuffer(data, COUNT, counts, at + t.nbytes), price
+
+
+COLUMNS = ["ms", "code", "instr", "near", "far", "ahead", "store", "walks", "divides"]
+
+
+def columns(c, p):
+    """For each piece of code: ms, ms that go into waiting for code, million instructions, thousand lines and pages"""
+    runs = c["runs"].astype(float)
+    code = c["code_near"] * float(p["near"]) + c["code_far"] * float(p["far"])
+    ns = runs * ((c["instructions"].astype(float) + c["words"]) * p["instruction"] + c["divides"].astype(float) * p["divide"]) + code + c["near"] * float(p["near"]) + c["far"] * float(p["far"]) \
+        + c["store_near"] * float(p["store_near"]) + c["store_far"] * float(p["store_far"]) + c["ahead"] * float(p["ahead"]) + c["walks"] * float(p["walk"])
+    k = lambda *names: sum(c[n].astype(float) for n in names) / 1e3
+    return np.stack([ns / 1e6, code / 1e6, runs * c["instructions"] / 1e6, k("near", "code_near"), k("far", "code_far"), k("ahead"), k("store_near", "store_far"), k("walks"), runs * c["divides"] / 1e3], 1)
+
+
+def short(name):
+    return re.sub(r"^/(system|vendor|apex/[^/]+)/(lib|bin|framework/arm|framework)/", "", name)
+
+
+def analyse(m, path, tables):
+    """Sums of the columns by process, thread, library and function"""
+    threads, c, price = read(path)
+    v = columns(c, price)
+    maps, commands = m.maps()
+    tgid = threads["tgid"][c["thread"]]
+    comm = [t.decode(errors="replace") for t in threads["name"]]
+    main = {int(t["tgid"]): comm[i] for i, t in enumerate(threads) if t["tid"] == t["tgid"]}
+    pieces, process_of = [], {}
+    for g in map(int, np.unique(tgid)):
+        name = commands.get(g) or main.get(g, "?")
+        name = "idle" if g == 0 else os.path.basename(name.split(" ")[0]) if name.startswith("/") else name.split(" ")[0]
+        process_of[g] = name if g in maps or g == 0 else f"[{main.get(g, '?')}]" if g not in commands else name
+    zygote = next((p for p, n in commands.items() if n.startswith("zygote")), None)
+    # which file
+    library, offset, owner = np.full(len(c), -1), np.zeros(len(c), np.int64), {}
+    names = ["kernel", "(not mapped any more)"]
+    index = {n: i for i, n in enumerate(names)}
+    pc = c["pc"].astype(np.int64)
+    kernel = pc >= 0xBF000000
+    library[kernel] = 0
+    offset[kernel] = pc[kernel]
+    for g in map(int, np.unique(tgid)):
+        rows = np.nonzero((tgid == g) & ~kernel)[0]
+        regions = sorted(maps.get(g) or maps.get(zygote) or [])
+        if not len(rows):
+            continue
+        if not regions:
+            library[rows] = 1
+            continue
+        starts = np.array([r[0] for r in regions])
+        n = np.searchsorted(starts, pc[rows], side="right") - 1
+        for k in np.unique(n):
+            some = rows[n == k]
+            if k >= 0:
+                first, last, off, file = regions[k]
+                inside = some[pc[some] < last]
+                i = index.setdefault(file, len(index))
+                if i == len(names):
+                    names.append(file)
+                if g in maps or i not in owner:
+                    owner[i] = g if g in maps else zygote
+                library[inside] = i
+                offset[inside] = pc[inside] - first + off
+        library[rows[library[rows] < 0]] = 1
+    # which function, for the files that count
+    label = np.full(len(c), -1)
+    calls = np.zeros(len(c))
+    labels = []
+    order = sorted(range(len(names)), key=lambda i: -v[library == i, 0].sum())
+    if "kernel" not in tables:
+        tables["kernel"] = m.kernel()
+    new = {names[i]: owner[i] for i in order[:60] if i > 1 and names[i] not in tables and names[i].startswith("/") and "(deleted)" not in names[i]}
+    if new:
+        tables |= m.tables(new)
+    for i in order[:60]:
+        rows = np.nonzero(library == i)[0]
+        if not len(rows) or i == 1:
+            continue
+        t = tables.get(names[i]) or symbols.Table({})
+        where, begins = t.places(offset[rows])
+        used, inverse = np.unique(where, return_inverse=True)
+        label[rows] = np.array([len(labels) + k for k in range(len(used))])[inverse]
+        labels += [f"{short(names[i])}\t{t.names[u] if u >= 0 else '?'}" for u in used]
+        calls[rows] = np.where(begins, c["runs"][rows], 0)
+    total = v.sum(0)
+
+    def group(key, text, extra=None):
+        out = collections.defaultdict(lambda: np.zeros(len(COLUMNS) + 1))
+        for k in np.unique(key):
+            rows = key == k
+            out[text(int(k))] += np.append(v[rows].sum(0), calls[rows].sum())
+        return {k: list(map(float, x)) for k, x in out.items()}
+    # np.unique in a loop is slow for functions: sort them once
+    def fast(key, text):
+        order = np.argsort(key, kind="stable")
+        ks, first = np.unique(key[order], return_index=True)
+        sums = np.add.reduceat(np.column_stack([v, calls])[order], first, axis=0) if len(ks) else []
+        out = collections.defaultdict(lambda: np.zeros(len(COLUMNS) + 1))
+        for k, s in zip(ks, sums):
+            out[text(int(k))] += s
+        return {k: list(map(float, x)) for k, x in out.items()}
+    process = lambda t: process_of[int(threads["tgid"][t])]
+    both = c["thread"].astype(np.int64)
+    return dict(total=list(map(float, total)), process=fast(tgid.astype(np.int64), lambda g: process_of[g]), thread=fast(both, lambda t: f"{process(t)}\t{comm[t]}"),
+                library=fast(both * 4096 + library, lambda k: f"{process(k // 4096)}\t{short(names[k % 4096])}"), function=fast(both * (1 << 32) + label + 1, lambda k: f"{process(k >> 32)}\t{labels[(k & 0xFFFFFFFF) - 1] if k & 0xFFFFFFFF else 'rest' + chr(9) + '?'}"), price=price)
+
+
+def merged(table, process=None):
+    """Without the first word, the process, or only for this one"""
+    out = collections.defaultdict(lambda: np.zeros(len(COLUMNS) + 1))
+    for k, x in table.items():
+        p, _, rest = k.partition("\t")
+        if process is None or p == process:
+            out[rest] += x
+    return out
+
+
+def show(title, table, total, per, rows, calls=False):
+    print(f"\n{title:46.46}   share       ms  M instr    near     far   ahead   store   walks" + ("    calls" if calls else ""))
+    top = sorted(table.items(), key=lambda t: -t[1][0])
+    for name, x in top[:rows]:
+        if x[0] < total * 0.001:
+            break
+        x = np.array(x) / per
+        print(f"{name.replace(chr(9), '  '):46.46} {100 * x[0] * per / total:6.1f}% {x[0]:8.2f} {x[2]:8.2f} " + " ".join(f"{x[i]:7.1f}" for i in (3, 4, 5, 6, 7)) + (f" {x[9]:8.1f}" if calls else ""))
+
+
+def report(runs, rows=25, only=None):
+    """Medians of the runs, and the tables of the middle one"""
+    good = [r for r in runs if not r["faults"]]
+    if not good:
+        return print("NO GOOD RUN")
+    each = lambda f: [f(r) / r["work"] for r in good]
+    unit = good[0]["unit"].removesuffix("s")
+    text = lambda name, v, digits=2: f"{name} {statistics.median(v):.{digits}f} ({min(v):.{digits}f} to {max(v):.{digits}f}, {100 * (max(v) - min(v)) / max(statistics.median(v), 1e-9):.1f}%)"
+    busy = lambda r, i: r["total"][i] - r["process"].get("idle", [0] * 10)[i]
+    print(f"\n{len(good)} good runs, median per {unit} (range):  " + ",  ".join([text("ms", each(lambda r: busy(r, 0))), text("M instructions", each(lambda r: busy(r, 2))), text("k lines from memory", each(lambda r: busy(r, 4)), 1)])
+          + (",  " + text("the machine's clock ms", [r["time"] for r in good], 0) if good[0]["time"] else ""))
+    r = sorted(good, key=lambda r: busy(r, 0) / r["work"])[len(good) // 2]
+    per, total = r["work"], r["total"][0]
+    print(f"Tables: one run, per {unit}")
+    if only is None:
+        show("process", r["process"], total, per, rows)
+    show("thread", {k: x for k, x in r["thread"].items() if only in (None, k.split("\t")[0])}, total, per, rows)
+    show(f"library{' of ' + only if only else ''}", merged(r["library"], only), total, per, rows)
+    f = merged(r["function"], only)
+    keys = list(f)
+    clean = symbols.readable([k.partition("\t")[2] for k in keys])
+    named = collections.defaultdict(lambda: np.zeros(len(COLUMNS) + 1))
+    for k, n in zip(keys, clean):
+        named[f"{n}  [{k.partition(chr(9))[0]}]"] += f[k]
+    show(f"function{' of ' + only if only else ''}", named, total, per, rows * 2, True)
+
+
+def compare(a, b, rows=25, only=None):
+    """What b has more or less than a"""
+    def middle(runs):
+        good = [r for r in runs if not r["faults"]]
+        return sorted(good, key=lambda r: r["total"][0] / r["work"])[len(good) // 2], good
+    (x, gx), (y, gy) = middle(a), middle(b)
+    for name, i, digits in ("ms", 0, 2), ("M instructions", 2, 2), ("k lines from memory", 4, 1):
+        vx, vy = ([(r["total"][i] - r["process"].get("idle", [0] * 10)[i]) / r["work"] for r in g] for g in (gx, gy))
+        mx, my = statistics.median(vx), statistics.median(vy)
+        apart = max(vx) < min(vy) or max(vy) < min(vx)
+        print(f"{name:20} {mx:9.{digits}f} ({min(vx):.{digits}f} to {max(vx):.{digits}f})  ->  {my:9.{digits}f} ({min(vy):.{digits}f} to {max(vy):.{digits}f})   {100 * (my - mx) / mx:+.1f}%{'' if apart else '   the runs overlap: no difference shown'}")
+    for title, key in ("process", "process"), ("library", "library"), ("function", "function"):
+        tx, ty = ((merged(t[key], only) if key != "process" else t[key]) for t in (x, y))
+        d = {k: (np.array(ty.get(k, [0] * 10)) / y["work"] - np.array(tx.get(k, [0] * 10)) / x["work"], np.array(tx.get(k, [0] * 10)) / x["work"]) for k in {*tx, *ty}}
+        print(f"\n{title:60}  before ms  more ms  more M instr  more k far  more calls")
+        keys = sorted(d, key=lambda k: -abs(d[k][0][0]))[:rows]
+        for k, n in zip(keys, symbols.readable([k.replace("\t", "  ") for k in keys])):
+            print(f"{n:60.60} {d[k][1][0]:10.2f} {d[k][0][0]:+8.2f} {d[k][0][2]:+13.3f} {d[k][0][4]:+11.2f} {d[k][0][9]:+11.1f}")
+
+
+def run(m, name, w, times, label="", rows=25, only=None):
+    os.makedirs(FILES, exist_ok=True)
+    runs, tables = [], {}
+    m.pause()
+    if "here" not in m.root("echo here", 1):
+        sys.exit(f"the machine {m.name} does not answer")
+    w.once(m)
+    for i in range(times):
+        w.ready(m)
+        start = time.time()
+        m.count()
+        try:
+            r = w.go(m)
+        finally:
+            m.pause()
+        took = time.time() - start
+        r |= analyse(m, CONTROL + ".result", tables)
+        runs.append(r)
+        idle = r["process"].get("idle", [0] * 10)
+        print(f"{name} {i + 1}: {r['work']:.4g} {r['unit']}, " + (f"{r['time']} ms by the machine's clock, " if r["time"] else "") + f"{r['total'][0] - idle[0]:.0f} ms of processor, {r['total'][2] - idle[2]:.0f} M instructions, {r['total'][4]:.0f} k lines from memory | {', '.join(r['notes'])} ({took:.0f} s)"
+              + "".join(f"\n   FAULT {f}" for f in r["faults"]), flush=True)
+    path = f"{SAVED}/{name}{'-' + label if label else ''}.json"
+    json.dump(runs, open(path, "w"))
+    report(runs, rows, only)
+    print(f"\nsaved as {os.path.relpath(path, ROOT)}")
+    return not all(r["faults"] for r in runs)
+
+
+def boot(name, label, rows, only, disk):
+    """Starts a machine that counts from its first instruction on, waits for the home screen, and leaves it running. emu.sh is not in the repository: it starts android_card.sh try, and not more machines than this computer can bear."""
+    os.makedirs(FILES, exist_ok=True)
+    switch = next(l.split()[0] for l in open(f"{ROOT}/build/k-virt/System.map") if l.endswith(" T __switch_to\n"))
+    env = os.environ | dict(COUNTER="1", COST_START="0x" + switch, LD_PRELOAD=f"{ROOT}/build/instructions.so", LIFE="7200") | (dict(DISK=os.path.abspath(disk)) if disk else {})
+    for f in glob.glob(f"{android_shell.ROOT}/{name}.sh") + [CONTROL + ".ctl"]:
+        if os.path.exists(f):
+            os.remove(f)
+    start = subprocess.Popen(["bash", f"{ROOT}/build/emu.sh", "start"], env=env, stdout=subprocess.DEVNULL)
+    m = Machine(name)
+    while not (os.path.exists(CONTROL + ".ctl") and os.path.exists(f"{android_shell.ROOT}/{name}.sh")):
+        if start.poll() is not None:
+            sys.exit("no machine")
+        time.sleep(1)
+    start.kill()  # it would ask the machine again and again whether it is ready, and that costs, too
+    print(time.strftime("%T"), "the machine starts", flush=True)
+    m.counting, begin = True, time.time()
+    # logcat sleeps until the line comes
+    enter = f"nsenter -t {android_shell.INIT} -r -m -p -i -u /system/bin/sh -c"
+    text = m.root(f"""until {enter} 'PATH=/system/bin logcat -b events -v monotonic -m 1 -e "wm_activity_launch_time.*{workloads.APP}/.HomeActivity"' 2> /dev/null | grep launch_time; do sleep 5; done""", 120)
+    m.pause()
+    r = workloads.result(1, "start", faults=[] if "launch_time" in text else ["no home screen"])
+    events = m.inside("logcat -d -b events -v monotonic | grep -E 'boot_progress|sf_stop_bootanim|wm_boot_animation_done|wm_activity_launch_time'")
+    marks = [(float(a), b) for a, b in re.findall(r"([0-9]+\.[0-9]+) +\d+ +\d+ I (.*)", events)]
+    for at, what in marks:
+        print(f"{at:8.1f} s  {what[:90]}")
+    r["time"], r["marks"] = int(1000 * next((a for a, b in marks if "HomeActivity" in b), 0)), marks
+    r |= analyse(m, CONTROL + ".result", {})
+    print(f"boot: {r['total'][0] - r['process']['idle'][0]:.0f} ms of processor, {r['total'][2]:.0f} M instructions ({time.time() - begin:.0f} s)" + "".join(f"\n   FAULT {f}" for f in r["faults"]))
+    json.dump([r], open(f"{SAVED}/boot{'-' + label if label else ''}.json", "w"))
+    report([r], rows, only)
+    return bool(r["faults"])
+
+
+class Command(workloads.Workload):
+    def __init__(self, command, root):
+        self.command, self.root = command, root
+
+    def go(self, m):
+        out = (m.root if self.root else m.user)(f"{self.command}; echo end $?", 300)
+        return workloads.result(1, "run", None, [out[-200:].replace("\n", " / ")], ["the command failed" if not out.endswith("end 0") else ""])
+
+
+if __name__ == "__main__":
+    options = dict(a[2:].partition("=")[::2] for a in sys.argv[1:] if a.startswith("--"))
+    words = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if not words:
+        sys.exit(__doc__)
+    rows, only = int(options.get("rows", 25)), options.get("only")
+    if words[0] == "show":
+        sets = [json.load(open(p if os.path.exists(p) else f"{SAVED}/{p}.json")) for p in words[1:]]
+        sys.exit(compare(*sets, rows, only) if len(sets) == 2 else report(sets[0], rows, only))
+    m = Machine(options.get("name", "app"))
+    m.price = options.get("price", "").replace(",", " ")
+    if words[0] == "boot":
+        sys.exit(boot(m.name, options.get("label", ""), rows, only, options.get("disk")))
+    if words[0] == "shell":
+        good = run(m, "shell", Command(words[1], "root" in options), int((words[2:] or [5])[0]), options.get("label", ""), rows, only)
+    elif words[0] in workloads.ALL:
+        good = run(m, words[0], workloads.ALL[words[0]], int((words[1:] or [5])[0]), options.get("label", ""), rows, only)
+    else:
+        sys.exit(__doc__)
+    sys.exit(not good)
