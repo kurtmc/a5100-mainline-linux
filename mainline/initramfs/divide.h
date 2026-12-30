@@ -11,3 +11,6 @@ static unsigned int divide(unsigned int a, unsigned int b)
 		}
 	return result;
 }
+
+static inline int ratio(int a, unsigned int b) { return a < 0 ? -(int)divide(-a, b) : (int)divide(a, b); }
+static inline int up_to(int a, int least, int most) { return a < least ? least : a > most ? most : a; }

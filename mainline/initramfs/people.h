@@ -3,6 +3,7 @@
 #include "faces.h"
 #include "subject.h"
 #include "../android/camera/decide.h"
+#include "zones.h"
 
 /* Which one: the same as before if it is still there, otherwise the largest. In a small area, only the ones in there. Returns 1 + its number, or 0. */
 static unsigned int people_choose(const struct live_wish *w, const struct live_face *f, unsigned int n, const struct live_face *before)
@@ -54,12 +55,16 @@ static void people_forget(volatile struct live_state *s)
 	s->faces_looked++;
 }
 
-/* The face gets three quarters of all weights, however small it is. weight: as weights_make() left it, all of them 1 */
-static void people_weigh(unsigned char *weight, const struct live_face *f)
+/* With a face, the metering of all of the picture takes that for what the photographer means. */
+static void people_meter(struct zones *z, struct live_wish w, const volatile struct live_state *s)
 {
-	unsigned int wide, high, x0 = place_points(f->x, f->size, WEIGHT_W, 2, &wide), y0 = place_points(f->y, divide(f->size * 16, 9), WEIGHT_H, 2, &high), each = divide(3 * WEIGHT_W * WEIGHT_H, wide * high);
+	if (s->face_main) {
+		const volatile struct live_face *f = &s->face[s->face_main - 1];
 
-	for (unsigned int y = y0; y < y0 + high; y++)
-		for (unsigned int x = x0; x < x0 + wide; x++)
-			weight[y * WEIGHT_W + x] = each > 255 ? 255 : each + !each;
+		w.focus = FOCUS_ONCE;
+		w.focus_x = f->x;
+		w.focus_y = f->y;
+		w.focus_size = f->size;
+	}
+	zones_place(z, &w);
 }

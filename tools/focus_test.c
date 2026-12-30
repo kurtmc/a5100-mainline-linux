@@ -263,7 +263,7 @@ static void with_face(void)
 static void places(void)
 {
 	static unsigned int picture[320 * 360], sharp[WINDOWS];
-	struct place at[WINDOWS];
+	struct window at[WINDOWS];
 	struct live_face one = { 0 };
 	unsigned int n;
 

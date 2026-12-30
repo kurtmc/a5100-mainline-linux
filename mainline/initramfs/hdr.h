@@ -108,7 +108,8 @@ static void hdr_keep_lines(const volatile unsigned int *p, unsigned int from, un
 	unsigned int *begin = hdr_picture(hdr.left - 1) + from * (HDR_ROW / 2), *at = begin;
 
 	for (; from < to; from++) {
-		copy_lines(band, p + from * WIDTH, sizeof(band));
+		unbend_rough(band, p, from * 2, HEIGHT);
+		unbend_rough(band + WIDTH / 2, p, from * 2 + 1, HEIGHT);
 		for (unsigned int x = 0; x < HDR_ROW; x += 2, at++) {
 			const unsigned int *a = band + x, *b = a + WIDTH / 2;
 			unsigned int colour = bytes02(a[0]) + bytes02(a[1]) + bytes02(b[0]) + bytes02(b[1]) + 0x20002, left = bytes13(a[0]) + bytes13(b[0]), right = bytes13(a[1]) + bytes13(b[1]);
@@ -135,7 +136,10 @@ static void hdr_profiles(const volatile unsigned int *p, unsigned int row, const
 	for (unsigned int y = 0; y < HDR_LINES; y++) {
 		unsigned int sum = 0;
 
-		copy_lines(line, p + y * step * (row / 2), row * 2);
+		if (step == 2)
+			unbend_rough(line, p, y * 2, HEIGHT);
+		else
+			copy_lines(line, p + y * (row / 2), row * 2);
 		for (unsigned int x = 0; x < HDR_ROW; x++) {
 			unsigned int two = bytes13(line[step == 2 ? x : x / 2]), v = step == 2 ? t->bright[finish_tone.bright[((two & 0xffff) + (two >> 16)) * 8] * 16] : x & 1 ? two >> 16 : two & 0xffff;
 

@@ -15,6 +15,7 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 	memcpy(to, (const void *)from, bytes);
 }
 #include "../mainline/initramfs/white.h"
+#include "../mainline/initramfs/unbend.h"
 #include "../mainline/initramfs/hdr.h"
 
 static int bad;
@@ -385,12 +386,74 @@ static void hdrs(void)
 	hdr_end();
 }
 
+/* All that picture_jpeg() does with a photo, or with three. photos: the normal one, the brighter, the darker */
+static void finish_photo(unsigned int *to, unsigned int (*photos)[WIDTH / 2 * HEIGHT], struct finish how, int range)
+{
+	const unsigned int bars[LIVE_BARS] = { 0 };
+
+	hdr_begin(range, bars);
+	for (hdr.left = hdr.steps ? 2 : 0; hdr.left >= 0; hdr.left--) {
+		hdr_exposure((struct exposure){ stops(20000), 2 * STOP, 4 * STOP }, stops(250));
+		finish_set(hdr_finish(how));
+		if (hdr.left)
+			hdr_keep(photos[hdr.left]);
+	}
+	hdr.left = 0;
+	finish_picture(photos[0], HEIGHT);
+	for (int y = 0; y < HEIGHT; y += 8) {
+		unbend_lines(to + y * (WIDTH / 2), photos[0], y, 8, HEIGHT);
+		finish_band(to + y * (WIDTH / 2), photos[0], y, 8, HEIGHT);
+	}
+	if (how.grain || how.lift || hdr.steps)
+		munmap(finish_colours, 3 * DOWN * sizeof(*finish_colours));
+	hdr_end();
+}
+
+/* A bent picture that gets straight on the way (unbend.h) is the same as one that was straight before. */
+static void bent(void)
+{
+	static unsigned int photos[3][WIDTH / 2 * HEIGHT], straight[3][WIDTH / 2 * HEIGHT], one[WIDTH / 2 * HEIGHT], two[WIDTH / 2 * HEIGHT];
+	static const struct { const char *name; struct finish how; int range; } ways[] = { { "nothing", { 0 }, 0 }, { "light", { .light = STOP }, 0 }, { "grain 1", { .grain = 1 }, 0 }, { "grain 3", { .grain = 3 }, 0 }, { "DRO", { .lift = 800 }, 0 },
+		{ "DRO and grain", { .grain = 2, .lift = 500 }, 0 }, { "HDR", { 0 }, RANGE_HDR + 4 } };
+
+	for (int i = 0; i < 3; i++) {
+		take(i == 1 ? 2 * STOP : i ? -2 * STOP : 0, 0, 0, 2, 0);
+		for (int k = 0; k < WIDTH / 2 * HEIGHT; k++)	/* colours, too, with borders that have to stay where they are */
+			if ((k % (WIDTH / 2) / 40 + k / (WIDTH / 2) / 40) & 1)
+				noisy[k] = (noisy[k] & 0xff00ff00) | 0x00b0005a;
+		memcpy(photos[i], noisy, sizeof(noisy));
+		unbend = BEND_ALL;
+		for (int y = 0; y < HEIGHT; y += 8)
+			unbend_lines(straight[i] + y * (WIDTH / 2), photos[i], y, 8, HEIGHT);
+	}
+	CHECK(memcmp(photos, straight, sizeof(photos)), "nothing was bent\n");
+	for (unsigned int k = 0; k < sizeof(ways) / sizeof(*ways); k++) {
+		double differ = 0;
+		int most = 0, far = 0;
+
+		unbend = BEND_ALL;
+		finish_photo(one, photos, ways[k].how, ways[k].range);
+		unbend = 0;
+		finish_photo(two, straight, ways[k].how, ways[k].range);
+		for (int i = 0; i < WIDTH * HEIGHT * 2; i++) {
+			int d = abs(((unsigned char *)one)[i] - ((unsigned char *)two)[i]);
+
+			differ += d / (WIDTH * HEIGHT * 2.);
+			most = d > most ? d : most;
+			far += d > 8;
+		}
+		printf("bent, %s: differs by %.3f, at most %d, %d points by more than 8\n", ways[k].name, differ, most, far);
+		CHECK(k < 2 ? !most : ways[k].range ? differ < .3 && far < WIDTH * HEIGHT / 1000 : most < 9, "bent, %s: differs by %f, %d points by more than 8\n", ways[k].name, differ, far);
+	}
+}
+
 int main(void)
 {
 	tones();
 	noises();
 	ranges();
 	hdrs();
+	bent();
 	printf("%s: %d errors\n", bad ? "BAD" : "good", bad);
 	return !!bad;
 }

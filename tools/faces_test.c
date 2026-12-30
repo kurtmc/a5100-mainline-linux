@@ -83,8 +83,8 @@ static void people(void)
 	volatile struct live_state s = { 0 };
 	struct live_wish w = { .faces = 1 };
 	struct live_face a = { 300, 400, 90 }, b = { 700, 500, 120 }, both[2] = { b, a }, turned[2] = { { 305, 405, 95 }, { 700, 500, 90 } };
-	static unsigned char weight[WEIGHT_W * WEIGHT_H];
-	unsigned int missed = 0, sum = 0, in = 0;
+	static struct zones z;
+	unsigned int missed = 0;
 
 	people_seen(&s, &w, &a, 1, &missed);
 	CHECK(s.faces == 1 && s.face_main == 1 && s.face[0].x == 300, "the only one");
@@ -107,17 +107,16 @@ static void people(void)
 	people_forget(&s);
 	CHECK(!s.faces, "switched off");
 	w.focus_size = w.metering = 0;
+	/* The metering of all of the picture: the zones around the face are what counts, and without a face the middle */
+	people_meter(&z, w, &s);
+	CHECK(z.place[4 * ZONES_W + 7] > 12 && z.place[4 * ZONES_W + 8] > 12 && !z.place[1 * ZONES_W + 14], "without a face the middle counts");
 	for (int size = 60; size < 700; size += 90) {
-		struct live_face f = { 900, 100, size };
-
-		weights_make(weight, &w);
-		people_weigh(weight, &f);
-		sum = in = 0;
-		for (int i = 0; i < WEIGHT_W * WEIGHT_H; i++) {
-			sum += weight[i];
-			in += weight[i] > 1 ? weight[i] : 0;
-		}
-		CHECK(sum < 66000 && (size > 500 || in * 2 > sum), "a face of %d has %u of the weight %u", size, in, sum);
+		s.face_main = 2;
+		*(struct live_face *)&s.face[1] = (struct live_face){ 906, 167, size };	/* the middle of the zone 14, 1 */
+		people_meter(&z, w, &s);
+		for (int i = 0; i < ZONES; i++)
+			CHECK(z.place[i] <= z.place[1 * ZONES_W + 14], "a face of %d: zone %d counts more", size, i);
+		CHECK(z.place[1 * ZONES_W + 14] > 12 && !z.place[7 * ZONES_W + 1] && (size > 400 || !z.place[4 * ZONES_W + 7]), "a face of %d: %u", size, z.place[1 * ZONES_W + 14]);
 	}
 }
 

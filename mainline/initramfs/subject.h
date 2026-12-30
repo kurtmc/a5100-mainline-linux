@@ -3,7 +3,7 @@
 #include "autofocus.h"
 #include "../android/camera/shared.h"
 
-struct place { unsigned int x, y, wide, high; };	/* the middle and the size, in thousandths of the picture's width and height */
+struct window { unsigned int x, y, wide, high; };	/* the middle and the size, in thousandths of the picture's width and height */
 
 /* Whether the camera chooses what is sharp in there */
 static int place_parts(const volatile struct live_wish *w)
@@ -12,7 +12,7 @@ static int place_parts(const volatile struct live_wish *w)
 }
 
 /* Where to look, as up to WINDOWS places line by line. A large place is nine smaller ones, and if the camera shall decide it is 5 x 3 places, nearly all of the picture. one: a face, or what is followed, and nothing else counts then if it has a size. Returns how many there are. */
-static unsigned int places_wished(const volatile struct live_wish *w, const struct live_face *one, struct place *to)
+static unsigned int places_wished(const volatile struct live_wish *w, const struct live_face *one, struct window *to)
 {
 	unsigned int wide = w->focus_size, high = w->focus_high ? w->focus_high : wide, x = w->focus_x, y = w->focus_y, across = 3, down = 3, n = 0;
 
@@ -24,7 +24,7 @@ static unsigned int places_wished(const volatile struct live_wish *w, const stru
 		wide = 850, high = 780, x = y = 500, across = 5;
 	for (unsigned int j = 0; j < down; j++)
 		for (unsigned int i = 0; i < across; i++)	/* beyond the edge it is a very large number, place_points() takes the last place there */
-			to[n++] = (struct place){ x + divide(wide * (2 * i + 1), 2 * across) - wide / 2, y + divide(high * (2 * j + 1), 2 * down) - high / 2, divide(wide, across), divide(high, down) };
+			to[n++] = (struct window){ x + divide(wide * (2 * i + 1), 2 * across) - wide / 2, y + divide(high * (2 * j + 1), 2 * down) - high / 2, divide(wide, across), divide(high, down) };
 	return n;
 }
 
@@ -39,7 +39,7 @@ static unsigned int place_points(unsigned int middle, unsigned int size, unsigne
 }
 
 /* How much neighbouring points differ in each of these places: 640x360 UYVY. In relation to the brightness of all of them, so that this does not count. */
-static void sharpness(const unsigned int *picture, const struct place *at, unsigned int count, volatile unsigned int *sharp)
+static void sharpness(const unsigned int *picture, const struct window *at, unsigned int count, volatile unsigned int *sharp)
 {
 	unsigned int light = 0, points = 0, sum[WINDOWS], many[WINDOWS], step = count > 9 ? 2 : 1;	/* many lines: every second one is enough, and quicker */
 
