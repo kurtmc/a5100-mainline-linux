@@ -72,31 +72,30 @@ final class Views {
 
         /** What a photo would get now, in the order of the rows. */
         void show(String... values) {
-            boolean same = true;
             for (int i = 0; i < shown.length; i++) {
-                same &= values[i].equals(shown[i]);
+                if (!values[i].equals(shown[i])) invalidate(0, TOP + ROW * i, getWidth(), TOP + ROW * (i + 1));
                 shown[i] = values[i];
             }
-            if (!same) invalidate(0, 0, getWidth(), BUTTON - 40);
         }
 
         // Another thread calls these, too.
         void say(String m) {
             if (m.equals(message)) return;
             message = m;
-            postInvalidate();
+            postInvalidate(0, BUTTON + 36, getWidth(), BUTTON + 58);
         }
 
         /** So many photos are not saved yet. */
         void busy(int photos) {
             if (busy == photos) return;
             busy = photos;
-            postInvalidate();
+            postInvalidate(0, BUTTON - 37, getWidth(), BUTTON + 37);
         }
 
         void last(Bitmap b) {
+            int high = Math.max(b.getHeight(), last == null ? 0 : last.getHeight());
             last = b;
-            postInvalidate();
+            postInvalidate(0, getHeight() - 6 - high, getWidth(), getHeight());
         }
 
         @Override
