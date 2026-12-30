@@ -30,6 +30,8 @@ service.sf.prime_shader_cache=0
 debug.sf.enable_layer_caching=0
 debug.sf.disable_client_composition_cache=1
 debug.sf.predict_hwc_composition_strategy=0
+# SurfaceFlinger keeps a record of what all windows did for the makers of Android.
+debug.sf.enable_transaction_tracing=0
 ro.surface_flinger.supports_background_blur=0
 ro.sf.blurs_are_expensive=1
 log.tag.CompositionEngine=S
