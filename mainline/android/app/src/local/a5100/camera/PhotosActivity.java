@@ -625,18 +625,19 @@ public class PhotosActivity extends Activity {
 
         // Work for the other threads. Each photo is asked for once until it is there.
 
-        /** How a photo was taken: in short, the focal length, and the rest. */
+        /** How a photo was taken: in short, the focal length, the rest, and the focal length alone. */
         private void askFacts(Shot shot) {
-            shot.facts = new String[] {"", "", ""};
+            shot.facts = new String[] {"", "", "", ""};
             smallWork.execute(() -> {
-                String[] s = {"no details", "", ""};
+                String[] s = {"no details", "", "", ""};
                 try (ParcelFileDescriptor f = files.openFileDescriptor(shot.uri, "r")) {
                     ExifInterface e = new ExifInterface(f.getFileDescriptor());
                     double time = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0), aperture = e.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0), focal = e.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0), more = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_BIAS_VALUE, 0);
                     int iso = e.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, 0), mode = e.getAttributeInt(ExifInterface.TAG_EXPOSURE_PROGRAM, 0), metering = e.getAttributeInt(ExifInterface.TAG_METERING_MODE, 0);
                     int film = e.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0);
                     s[0] = (time > 0 ? Settings.timeName(Math.round(time * 1e9)) + "   " : "") + (aperture > 0 ? "F" + Settings.apertureName((float) aperture) + "   " : "") + (iso > 0 ? "ISO " + iso + "   " : "") + Settings.thirds((int) Math.round(more * 3));
-                    s[1] = (focal > 0 ? Math.round(focal) + " mm" : "") + (film > 0 ? "   as " + film + " mm on film" : "");
+                    s[3] = focal > 0 ? Math.round(focal) + " mm" : "";
+                    s[1] = s[3] + (film > 0 ? "   as " + film + " mm on film" : "");
                     s[2] = (mode > 0 && mode < 5 ? "-MPAS".charAt(mode) + "   " : "") + (metering == 5 ? "Multi   " : metering == 2 ? "Center   " : metering == 3 ? "Spot   " : "") + ((e.getAttributeInt(ExifInterface.TAG_FLASH, 0) & 1) != 0 ? "Flash   " : "")
                             + (e.getAttributeInt(ExifInterface.TAG_WHITE_BALANCE, 0) == 0 ? "AWB" : "WB set");
                 } catch (IOException | RuntimeException e) {
@@ -1001,7 +1002,7 @@ public class PhotosActivity extends Activity {
                 words(c, (open + 1) + "/" + n + "     " + s.name, 10, 18, Paint.Align.LEFT);
                 words(c, s.quality() + s.width + "x" + s.height, getWidth() - 10, 18, Paint.Align.RIGHT);
                 if (s.kept) key(c, getWidth() - 116, 4, 18);
-                foot(c, s.movie ? Player.time(s.length) : s.facts[0] + "   " + s.facts[1].split("   ")[0], TIME.format(s.taken));
+                foot(c, s.movie ? Player.time(s.length) : s.facts[0] + "   " + s.facts[3], TIME.format(s.taken));
             }
         }
 
