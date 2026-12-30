@@ -263,6 +263,10 @@ static void job_end(struct sugilite *s, struct sugilite_job *job, int error)
 	pm_runtime_put_autosuspend(s->drm.dev);
 }
 
+static bool hurry = true;
+module_param(hurry, bool, 0444);
+MODULE_PARM_DESC(hurry, "the program that puts the windows together goes before the others, and the thread that starts jobs before all programs");
+
 /* The next step begins here and not in the interrupt, as a job does: whether the chip can take one so soon has never been tried. */
 static void step_next(struct work_struct *work)
 {
@@ -952,10 +956,6 @@ static int gem_sync_ioctl(struct drm_device *drm, void *data, struct drm_file *f
 
 /* Device */
 
-static bool hurry = true;
-module_param(hurry, bool, 0444);
-MODULE_PARM_DESC(hurry, "the program that puts the windows together goes before the others");
-
 static int file_open(struct drm_device *drm, struct drm_file *file)
 {
 	struct sugilite *s = to_sugilite(drm);
@@ -1079,7 +1079,11 @@ static int sugilite_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 	INIT_WORK(&s->step, step_next);
-	s->queue = devm_alloc_ordered_workqueue(dev, "sugilite", WQ_MEM_RECLAIM);
+	/*
+	 * 0.1 ms of work for a job, but the chip stands still until it is done. No real-time priority: whoever follows the
+	 * sensor goes first. /sys/bus/workqueue/devices/sugilite/cpumask keeps it off that program's core as well.
+	 */
+	s->queue = devm_alloc_ordered_workqueue(dev, "sugilite", WQ_MEM_RECLAIM | WQ_SYSFS | (hurry ? WQ_HIGHPRI : 0));
 	if (!s->queue)
 		return -ENOMEM;
 	sched.submit_wq = s->queue;

@@ -472,6 +472,60 @@ static unsigned int while_busy(unsigned int *worst)
 	*worst = took[TRIES - 1];
 	return took[TRIES / 2];
 }
+/*
+ * A stand-in for the program that follows the sensor: SCHED_FIFO 10 on core 3, up every millisecond. How often is it late while other programs draw all the time?
+ */
+static void follow(void)
+{
+	enum { WAKES = 1000, SPIN = 6, DRAW = 3 };
+	unsigned int size = 128 << 16 | 640;
+	struct drm_sugilite_step s[4] = {
+		{ .kind = SUGILITE_FILL, .fill = { memory.address, memory.address + 64, 0, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } },
+		{ .kind = SUGILITE_COPY, .copy = { memory.address + TILES, memory.address + BACK, size, size, SUGILITE_COPY_TO_TILES } },
+	};
+	static unsigned int late[WAKES];
+	unsigned int *jobs = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+
+	s[2] = s[0]; s[3] = s[0];
+	for (int drawing = 0; drawing < 2; drawing++) {
+		int others[SPIN + DRAW], n = 0, first = 10;
+		unsigned int over[3] = { 0 }, most = 0;
+		unsigned long third = 8;
+		long long next[2];
+
+		*jobs = 0;
+		for (; n < SPIN; n++)
+			if (!(others[n] = fork())) {
+				syscall(__NR_setpriority, PRIO_PROCESS, 0, -10);
+				for (;;) asm volatile("");
+			}
+		for (; drawing && n < SPIN + DRAW; n++)
+			if (!(others[n] = fork())) {
+				syscall(__NR_setpriority, PRIO_PROCESS, 0, -10);
+				for (;;) { ended(submit_steps(s, 4, "small steps"), "small steps"); __atomic_add_fetch(jobs, 1, __ATOMIC_RELAXED); }
+			}
+		syscall(__NR_sched_setaffinity, 0, sizeof(third), &third);
+		if (syscall(__NR_sched_setscheduler, 0, 1 /* SCHED_FIFO */, &first))
+			printf("BAD  no priority\n");
+		syscall(__NR_clock_gettime64, 1, next);
+		for (int i = 0; i < WAKES; i++) {
+			long long now[2];
+
+			next[1] += 1000000;
+			if (next[1] >= 1000000000) next[0]++, next[1] -= 1000000000;
+			while (syscall(__NR_clock_nanosleep_time64, 1, 1 /* a time, not a pause */, next, NULL)) ;
+			syscall(__NR_clock_gettime64, 1, now);
+			late[i] = divide((unsigned int)((now[0] - next[0]) * 1000000000 + now[1] - next[1]), 1000);
+			over[0] += late[i] > 50; over[1] += late[i] > 100; over[2] += late[i] > 500;
+			if (late[i] > most) most = late[i];
+		}
+		first = 0; syscall(__NR_sched_setscheduler, 0, 0, &first); third = 15; syscall(__NR_sched_setaffinity, 0, sizeof(third), &third);
+		while (n--) kill(others[n], SIGKILL), waitpid(others[n], NULL, 0);
+		printf("     %s: of %d wake-ups %u late by 0.05 ms, %u by 0.1 ms, %u by 0.5 ms, worst %u us; %u jobs\n",
+		       drawing ? "with jobs " : "no drawing", WAKES, over[0], over[1], over[2], most, *jobs);
+		result(drawing ? "who follows the sensor is never late" : "who follows the sensor is never late without drawing (if not, the test says nothing)", over[0], 0, 0, 0);
+	}
+}
 static void newer(void)
 {
 	struct drm_version v = { 0 };
@@ -497,11 +551,9 @@ static void newer(void)
 	for (int i = 0; i < 5; i++) { unsigned int t = only_looked(); if (t < best) best = t; }
 	printf("     %u us for the lines, with a program that only looked\n", best);
 	result("nobody waits for a program that only looked", best > 50000, 0, 0, 0);
-	unsigned int app = done_before(0), hurry = done_before(1), usual, worst;
+	unsigned int app = done_before(0), hurry = done_before(1);
 	printf("     of 8 waiting jobs of an app %u are done before the one of another app, and %u before the one of the program for the windows\n", app, hurry);
 	result("windows are put together before other jobs that wait", hurry > 4, 0, 0, 0);
-	usual = while_busy(&worst);
-	printf("     6 steps while all processors are busy: %u us, at worst %u\n", usual, worst);
 }
 
 /*
@@ -635,6 +687,17 @@ int main(int argc, char **argv)
 	}
 	if (argc > 1 && argv[1][0] == 'p') {	/* gputest pictures: only that */
 		pictures();
+		goto end;
+	}
+	if (argc > 1 && argv[1][0] == 'b') {	/* gputest busy: only that, and only where the clock counts instructions, see tools/gpu_test.sh */
+		unsigned int worst, usual = while_busy(&worst);
+
+		printf("     6 steps while all processors are busy: %u us, at worst %u\n", usual, worst);
+		result("the chip does not wait for busy processors", worst > 5000, 0, 0, 0);
+		goto end;
+	}
+	if (argc > 1 && argv[1][0] == 's') {	/* gputest sensor: the same */
+		follow();
 		goto end;
 	}
 	copies(64, 32);
