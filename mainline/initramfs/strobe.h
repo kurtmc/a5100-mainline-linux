@@ -406,14 +406,14 @@ static const char *strobe_missing(const struct live *l, const struct strobe_watc
 	       strobe_photo.x.time < stops(FLASH_LEAST) ? "the time is too short" : 0;
 }
 
-/* Live view goes on until it has nothing to do for 3 ms, which is enough for a message. After more than one picture it has to do without: the CA does not wait for ever. */
+/* Live view goes on until it has nothing to do for 3 ms, which is enough for a message. Not cycle_free(): the messages stay at the places after a sync where they were tried. After more than one picture it has to do without: the CA does not wait for ever. */
 static void strobe_gap(struct live *l, struct strobe_watch *w, const volatile struct live_shared *s)
 {
 	unsigned int begin = now_us();
 
 	do
 		strobe_turn(l, w, s);
-	while (cycle_free(&l->c) < 3000 && now_us() - begin < 45000);
+	while (cycle_quiet(&l->c, 3000, HALF_PERIOD) < 3000 && now_us() - begin < 45000);
 }
 
 /* Everything of a photo with the flash that comes before the photo. Returns 1 if the photo has to be taken now with shutter.ops, 0 if it is one without the flash. Live view has to stop afterwards, its light is not the right one. */

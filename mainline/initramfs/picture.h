@@ -341,14 +341,17 @@ static void load(const unsigned int (*list)[2], unsigned int n, unsigned int oth
 	}
 }
 
-/* Microseconds in which cycle_step has nothing to do. 0 until the sensor's marks have come, 0.95 and 1.19 ms after a sync, and in the last half millisecond before the next step or sync. */
-static unsigned int cycle_free(const struct cycle *c)
+/* Microseconds in which cycle_step has nothing to do. 0 in the first "from" us after a sync, and in the last half millisecond before the next step or sync. period: when that sync comes */
+static unsigned int cycle_quiet(const struct cycle *c, unsigned int from, unsigned int period)
 {
 	unsigned int row = c->half ? 1 : c->sony_order ? 2 : 0, us = (ticks() - c->sync_at) / 2;
-	unsigned int due = c->next < plan_steps[row] ? plan[row][c->next].us : c->period ? c->period : HALF_PERIOD;
+	unsigned int due = c->next < plan_steps[row] ? plan[row][c->next].us : period;
 
-	return c->synced == 1 && us > 1300 && us + 500 < due ? due - us - 500 : 0;
+	return c->synced == 1 && us > from && us + 500 < due ? due - us - 500 : 0;
 }
+
+/* How long the program can sleep. The sensor's marks come 0.95 and 1.19 ms after a sync. */
+static unsigned int cycle_free(const struct cycle *c) { return cycle_quiet(c, 1300, c->period ? c->period : HALF_PERIOD); }
 
 /* Call this all the time. Does what is due and returns that step, or NOTHING. */
 static int cycle_step(struct cycle *c, int send)
