@@ -179,12 +179,12 @@ void *new_malloc(size_t size)
 /* A block that is freed a second time while it is in stock would go to two owners. */
 static inline void put(struct stock *s, unsigned int kind, void *p)
 {
-	unsigned int top = s->of[kind].top, at;
-	for (at = s->of[kind].first; at != top; at += 4)
-		if (AT(s, at) == p)
+	void **top = &AT(s, s->of[kind].top), **first = &AT(s, s->of[kind].first), **at = top;
+	while (at != first)
+		if (*--at == p)
 			abort();
-	AT(s, top) = p;
-	s->of[kind].top = top + 4;
+	*top = p;
+	s->of[kind].top += 4;
 }
 
 SLOW static void slow_free(void *p)
