@@ -4,9 +4,10 @@
 Waydroid's image has compiled code for a few apps only. Settings, Files, Google's and all others are read by an interpreter there, and 19 of the 31 libraries that every app uses too.
 This runs the image's own compiler (dex2oat32) under qemu-arm-static, with a small change (without_neon() below) because this processor has no NEON. It needs vendor/android/tree2, bubblewrap and qemu-arm-static.
 - The libraries of all apps become one boot image. Zygote maps it, with its classes ready to use, and each app gets it from zygote.
-- Each app and each part of the system server becomes an .odex (its code), a .vdex (which checks are done), and an .art (its classes, linked) if there is a profile for it.
-mainline/android/profile/PACKAGE.prof says what the app uses while it starts, android_profile.py records it. That code comes first in the file, so that a start reads little from the card.
-The result goes to build/android/compiled, and build_android_files.sh puts it into the image and calls this script. What did not change comes from build/android/dex, so only the first run takes long (about 20 minutes).
+- Each app and each part of the system server becomes an .odex (its code), a .vdex (which checks are done), and for some an .art (its classes, linked).
+mainline/android/profile/PACKAGE.prof says what is used, android_profile.py records it. Then only that is compiled, and without a profile as much as Waydroid had compiled. The camera has 657 MB of memory: with everything
+compiled a start read 26 % more from the card, because the additional code threw other files out of the memory.
+The result goes to build/android/compiled, and build_android_files.sh puts it into the image and calls this script. What did not change comes from build/android/dex, so only the first run takes long (about 10 minutes).
 NAME: only these, for a try (boot, services.jar, Settings.apk ...). All others must fit to the boot image, or Android ignores them. -n: say what is to be done."""
 import concurrent.futures, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,7 +20,7 @@ OWN = B + "/system-files"
 PROFILES = P + "/mainline/android/profile"
 KEEP = B + "/dex"
 OUT = os.environ.get("OUT", B + "/compiled")
-FILTER = os.environ.get("FILTER")  # "speed-profile" compiles only what a profile names, a quarter of the size. "verify" compiles nothing, for android_profile.py: only the interpreter counts what is used
+FILTER = os.environ.get("FILTER")  # for a try, instead of what app() chooses: "speed" compiles everything, 390 MB instead of 100. "verify" compiles nothing, for android_profile.py: only the interpreter counts what is used
 ART = "/apex/com.android.art"
 READY = "Settings.apk", "DocumentsUI.apk", "Gallery2.apk", "A5100Camera.apk", "services.jar"  # these get an .art: it makes a start shorter and takes a few MB of memory in the process, so not for what always runs behind them
 JOBS = int(os.environ.get("JOBS", 6))
@@ -145,13 +146,13 @@ def boot(tool):
     paths = ["--runtime-arg", "-Xbootclasspath:" + path, "--runtime-arg", "-Xbootclasspath-locations:" + path]
     profiles, key = profile("boot")
     words = [x for j in jars for x in ("--dex-file=" + j, "--dex-location=" + j)] + paths + profiles + [
-        "--image=/x/boot.art", "--oat-file=/x/boot.oat", "--oat-location=/system/framework/boot.oat", "--compiler-filter=" + (FILTER or "speed"), "--base=0x70000000", "--dirty-image-objects=/system/etc/dirty-image-objects", "--abort-on-hard-verifier-error"]
+        "--image=/x/boot.art", "--oat-file=/x/boot.oat", "--oat-location=/system/framework/boot.oat", "--compiler-filter=" + (FILTER or "speed-profile"), "--base=0x70000000", "--dirty-image-objects=/system/etc/dirty-image-objects", "--abort-on-hard-verifier-error"]
     key = digest(tool, COMMON, words, key, [file_sum(j) for j in jars])
     return paths, keep(lambda t: [n for n in os.listdir(t) if n.startswith("boot")], key, lambda t: dex2oat(words, t, " ".join(jars), JOBS))
 
 
 def jobs():
-    """All other Java code of the image: (its place there, where its compiled code is looked for, the libraries that it sees)"""
+    """All other Java code of the image: (its place there, where its compiled code is looked for, the libraries that it sees, how much of it Waydroid has compiled)"""
     unwanted = [l.strip() for l in open(P + "/mainline/android/system-remove.txt") if l.startswith("/")]
     for top, _, files in os.walk(TREE + "/system"):
         for n in sorted(files):
@@ -163,15 +164,16 @@ def jobs():
             else:
                 base = f"{inner.removesuffix('/oat/arm')}/{n[:-5]}"
                 place = next(base + e for e in (".apk", ".jar") if os.path.exists(TREE + base + e))
-            yield place, f"{inner}/{n[:-5]}", context(android_oat.Oat(open(f"{top}/{n}", "rb").read()))
+            words = android_oat.Oat(open(f"{top}/{n}", "rb").read())
+            yield place, f"{inner}/{n[:-5]}", context(words), words.words["compiler-filter"]
     # the apps in Android's modules come without compiled code
     for top, _, files in os.walk(TREE + "/system/apex"):
         for n in sorted(files):
             place = "/apex" + top[len(TREE + "/system/apex"):] + "/" + n
             if n.endswith(".apk") and "classes.dex" in zipfile.ZipFile(f"{top}/{n}").namelist():
                 window = "#".join(f"PCL[/system/system_ext/framework/androidx.window.{x}.jar]" for x in ("extensions", "sidecar"))  # its manifest asks for them, and Android rejects the code if they are not named
-                yield place, "/system/framework/oat/arm/" + place[1:].replace("/", "@") + "@classes", "PCL[]" + "{%s}" % window * (n == "PermissionController.apk")
-    yield "/system/app/A5100Camera/A5100Camera.apk", "/system/app/A5100Camera/oat/arm/A5100Camera", "PCL[]"
+                yield place, "/system/framework/oat/arm/" + place[1:].replace("/", "@") + "@classes", "PCL[]" + "{%s}" % window * (n == "PermissionController.apk"), "verify"
+    yield "/system/app/A5100Camera/A5100Camera.apk", "/system/app/A5100Camera/oat/arm/A5100Camera", "PCL[]", "speed"
 
 
 def user(place):
@@ -192,11 +194,12 @@ def all_of(place, work):
 
 
 def app(job, tool, paths, image_key):
-    place, target, libs = job
+    place, target, libs, shipped = job
     own = os.path.exists(OWN + place)  # our app changes with each version, and it is small
     profiles, profile_key = (["--profile-file=/x/all.prof"], None) if own else profile(user(place))
+    filter_ = FILTER or ("speed-profile" if profiles else shipped)
     words = ["--dex-file=" + ("/own" if own else "") + place, "--dex-location=" + place, "--oat-location=" + target + ".odex", "--class-loader-context=" + libs, *paths, "--boot-image=/compiled/system/framework/boot.art",
-             "--oat-file=/x/r.odex", "--output-vdex=/x/r.vdex", "--compiler-filter=" + (FILTER or "speed"), "--compilation-reason=prebuilt", *profiles] + (["--app-image-file=/x/r.art"] if profiles and FILTER != "verify" and os.path.basename(place) in READY else [])
+             "--oat-file=/x/r.odex", "--output-vdex=/x/r.vdex", "--compiler-filter=" + filter_, "--compilation-reason=prebuilt", *profiles] + (["--app-image-file=/x/r.art"] if profiles and FILTER != "verify" and os.path.basename(place) in READY else [])
     needs = [file_sum(x) for x in (place, *re.findall(r"/[^:\[\]*#;]+", libs)) if os.path.exists(outside(x))]
 
     def make(t):
