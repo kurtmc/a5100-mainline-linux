@@ -1,14 +1,18 @@
 /*
  * What the camera program (outside Android, it works the hardware) and the camera service (inside Android) share: a folder on a RAM disk with
  *   live       this structure, then three pictures of live view, from LIVE_START on
- *   photo.jpg  the last photo. The camera program writes another file and renames it.
+ *   photo-K.jpg  finished photos. Number n has K = n % LIVE_PHOTOS. The camera program writes another file and renames it, the reader deletes it.
  */
 #pragma once
 #define LINES_16_9 3376	/* as Sony's software does it */
-#define LIVE_MAGIC 0x4876694c
+#define LIVE_MAGIC 0x4876694d
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 #define LIVE_BARS 64
+#define LIVE_PHOTOS 6	/* so many can be on their way at once, from the wish to the finished file */
+#define LIVE_FACES 8	/* as many as Sony's software shows */
+#define FOCUS_ON_ONE 0x8000	/* in focus_windows: on a face, or on what is followed */
+struct live_face { unsigned int x, y, size; };	/* the middle, and the width: thousandths of the picture's width, and of its height for y */
 
 enum { METER_ALL, METER_CENTRE, METER_SPOT };
 enum { HOLD_EXPOSURE = 1, HOLD_WHITE = 2 };
@@ -29,17 +33,30 @@ struct live_wish {
 	unsigned int effect;			/* Picture Effect, the rows after the styles. 0: none. With one, the style does not count */
 	unsigned int hold;			/* HOLD_: stays as it is now */
 	unsigned int metering, spot_x, spot_y;	/* METER_SPOT: where, in thousandths of the picture */
+	/* White balance, finer than kelvin */
+	unsigned int white_red, white_blue;	/* gains (initramfs/white.h), instead of kelvin. 0: none */
+	int white_amber, white_green;		/* fine tuning, in steps, on top of any white balance. Below 0: to blue and to magenta */
+	unsigned int white_measure;		/* another number: measure the middle of the picture. The answer is in the state, and nothing else changes */
+	unsigned int bend_follows;		/* 1: the hardware's tables against bent lines follow the zoom (initramfs/bend.h). Not proved, so Android never asks for it */
 	unsigned int iso_least, iso_most;	/* what the camera may choose. 0: ISO 100 and 3200 */
 	unsigned int noise;			/* what is done against it from ISO 1000 on */
 	unsigned int range;			/* RANGE_ */
 	unsigned int focus, distance;		/* FOCUS_BY_HAND: distance in thousandths of a dioptre, 0 is far away */
 	unsigned int focus_x, focus_y, focus_size;	/* what to look at, in thousandths. Size 0: the camera decides */
 	unsigned int focus_start, focus_stop;	/* one more each time */
+	unsigned int focus_high;		/* the height of that place, in thousandths of the picture's height. 0: the same number as focus_size */
+	unsigned int focus_on;			/* 1: after focus_start it goes on following the subject, until focus_stop. 0: it stays where it was sharp */
+	unsigned int focus_early;		/* 1: focus before focus_start too, whenever the picture has changed and is calm again. The lens moves for it */
+	unsigned int faces;			/* 1: look for faces. The focus is on one if focus_size is 0 or a large place, and the exposure is for it with METER_ALL */
+	unsigned int lock, lock_x, lock_y;	/* another number each time: follow what is at this place, in thousandths, and focus on it. 0: nothing */
+	int focus_by;				/* FOCUS_ONCE, after a search: the photographer corrects what was found, thousandths of a dioptre. 0 when a search begins */
 	unsigned int flash;
 	int zoom;				/* 1: closer, 2: closer and fast, -1 and -2: wider, 0: rests */
 	unsigned int quality;			/* of the photo's JPEG file */
 	unsigned int lines;			/* of the photo, from its middle: LINES_16_9. Anything else: all */
-	unsigned int half;			/* 1: the photo gets half of the width and height */
+	unsigned int half;			/* 1: the photo gets half of the width and height. 2: 4240x2832, the size M */
+	int warmer;				/* the photo's white balance: so many mired away from the one above, below 0 for colder */
+	unsigned int time_first, time_most;	/* for what the camera decides. In the dark it raises the ISO before it makes the time longer than time_first. 0: its own choice */
 	unsigned int closer, closer_x, closer_y;	/* 2 to 8: live view shows a part, so many times larger, around this place in thousandths. The exposure is not measured meanwhile */
 };
 
@@ -49,7 +66,15 @@ struct live_state {
 	unsigned int photo_us, photo_iso, photo_aperture;	/* what a photo would get now */
 	int off, settled;					/* how much brighter than metered it would become, thirds of a stop. settled: it stays like this */
 	unsigned int focus, focus_number, distance;		/* FOCUS_RESTS and so on, and the last focus_start that this is about */
+	unsigned int focus_windows;				/* a bit for each part of the picture that the focus was found with, the places of subject.h in their order, or FOCUS_ON_ONE */
+	unsigned int lock;					/* live_wish.lock while it is followed. 0: nothing, or it is lost */
+	struct live_face locked;				/* where it is */
+	unsigned int faces, face_main, faces_looked;		/* how many, 1 + the number of the one that counts or 0, and one more each time that this may have changed */
+	struct live_face face[LIVE_FACES];
 	unsigned int focal, flash_ready;			/* focal: tenths of a millimetre */
+	unsigned int moving;					/* thousandths of the picture that changed since the last measurement */
+	int backlit;						/* the middle is so many thirds of a stop darker than a bright rest */
+	unsigned int white_measured, white_red, white_blue;	/* the last white_measure that is done, and the gains that make the middle grey. 0: it was too dark, too bright or too colourful */
 	unsigned int bars[LIVE_BARS];				/* how many points of the picture are how bright */
 };
 
@@ -65,9 +90,11 @@ struct live_shared {
 	/* The service writes these. */
 	volatile unsigned int wanted;		/* counts up while somebody looks at live view */
 	volatile unsigned int wishes;		/* one more before and after each change of "wish": odd while it is not complete */
-	volatile struct live_wish wish, photo;	/* for live view, and for the photo that is wanted next */
-	volatile unsigned int photo_wanted;	/* one more for each photo, after "photo" was filled in */
-	/* The camera program answers here. */
-	volatile unsigned int photo_done;	/* photo_wanted of the photo that is finished */
-	volatile unsigned int photo_error;	/* the same, if it did not work */
+	volatile struct live_wish wish, photo[LIVE_PHOTOS];	/* for live view, and for the photos: number n has [n % LIVE_PHOTOS] */
+	volatile unsigned int photo_wanted;	/* one more for each photo, after its wish was filled in. Never more than LIVE_PHOTOS above photo_done */
+	/* The camera program answers here. Photos are taken and finished in the order of their numbers. */
+	volatile unsigned int photo_began;	/* the last one that the sensor takes or has taken. Until then it waits, for the focus or for the memory */
+	volatile unsigned int photo_taken;	/* the last one that needs the sensor no more, whether it worked or not */
+	volatile unsigned int photo_done;	/* the last one that is finished, whether it worked or not */
+	volatile unsigned int photo_error[LIVE_PHOTOS];	/* [n % LIVE_PHOTOS] is n if number n did not work. Then there is no file */
 };

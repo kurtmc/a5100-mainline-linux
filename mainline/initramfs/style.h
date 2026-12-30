@@ -3,7 +3,7 @@
  * The look of a photo and of live view: Sony's Creative Styles with contrast, saturation and sharpness, and those Picture Effects that need no more than a table for the brightness, eight factors for the colours,
  * the points next to each other and the distance from the middle.
  *
- * Every look is a row in "looks". style_make() makes tables from it and from what the photographer set. style_line() gives them to a line of U Y V Y, full range: the same function for the photo (photo_styled in still.h) and
+ * Every look is a row in "looks". style_make() makes tables from it and from what the photographer set. style_line() gives them to a line of U Y V Y, full range: the same function for the photo (part_styled in still.h) and
  * for live view (style_live), so both look the same. tools/style_test.c checks that. It takes 28 instructions for two points, 32 more with sharpness, 23 more with dark corners.
  */
 #include "divide.h"

@@ -89,25 +89,26 @@ static struct live_wish wish(int style, int contrast, int saturation, int sharpn
 static void compare_finished(volatile unsigned int *memory, const unsigned int *live, struct live_wish w, int half, int lines, struct finish how)
 {
 	static struct style s, *now;
-	unsigned int high = half ? lines / 2 : lines, row = half ? HALF_ROW : WIDTH, wrong = 0, size;
+	const int medium = half == 2, worked = medium || unbend || how.light || how.grain || how.lift;
+	unsigned int high = medium ? lines == HEIGHT ? MEDIUM_HEIGHT : MEDIUM_16_9 : half ? lines / 2 : lines, row = medium ? MEDIUM_WIDTH : half ? HALF_ROW : WIDTH, wrong = 0, size;
 	static unsigned int whole[WIDTH * HEIGHT / 2];
 	static unsigned char out[1 << 20];
 	const unsigned int *all = (const unsigned int *)memory + (HEIGHT - lines) / 2 * (WIDTH / 2);
 
 	got_each = (high / CORES + 7) & ~7u;
 	got_line = 0;
-	if (how.light || how.grain || how.lift) {	/* what finish.h makes of the photo is what the look starts from */
+	if (worked) {	/* what all others make of the photo is what the look starts from */
 		photo_style = 0;
 		finish_set(how);
-		CHECK(picture_jpeg(out, sizeof(out), 95, 0, lines, half), "no photo\n");
+		CHECK(picture_jpeg(out, sizeof(out), 95, 0, lines, half, 0), "no photo\n");
 		memcpy(whole, got, high * row * 2);
-		CHECK(half || memcmp(whole, all, high * row * 2), "nothing was finished\n");
+		CHECK(half || memcmp(whole, all, high * row * 2), "nothing was done\n");
 	}
 	finish_set(how);
 	photo_style = now = style_make(&s, &w) ? &s : 0;
-	size = picture_jpeg(out, sizeof(out), 95, 0, lines, half);
+	size = picture_jpeg(out, sizeof(out), 95, 0, lines, half, 0);
 	CHECK(size, "no photo\n");
-	if (how.light || how.grain || how.lift)
+	if (worked)
 		;
 	else if (half)
 		for (unsigned int y = 0; y < high; y += 8)
@@ -123,9 +124,9 @@ static void compare_finished(volatile unsigned int *memory, const unsigned int *
 			style_line(now, line, here, above, y + 1 < high ? here + row / 2 : here, row, y, high);
 		wrong += !!memcmp(now ? line : here, got + y * row * 2, row * 2);
 	}
-	CHECK(!wrong, "style %u %d %d %d effect %u, half %d, %d lines, light %d, grain %d, lift %d: %u lines of the photo differ\n", w.style, w.contrast, w.saturation, w.sharpness, w.effect, half, lines, how.light, how.grain, how.lift, wrong);
+	CHECK(!wrong, "style %u %d %d %d effect %u, half %d, %d lines, light %d, grain %d, lift %d, bend %d: %u lines of the photo differ\n", w.style, w.contrast, w.saturation, w.sharpness, w.effect, half, lines, how.light, how.grain, how.lift, unbend, wrong);
 	/* and the middle of the first copies of live view in the photo against style_live() itself, if the place does not matter */
-	if (half || how.light || how.grain || how.lift || (now && now->corners))
+	if (half || worked || (now && now->corners))
 		return;
 	wrong = 0;
 	for (unsigned int y = 1; y + 1 < H; y++) {
@@ -252,11 +253,19 @@ int main(void)
 	compare(memory, live, wish(0, 0, 0, 0, 0), 1, LINES_16_9);
 	compare(memory, live, wish(0, 0, 0, 0, 1), 1, LINES_16_9);
 
-	/* The look comes after more light, less noise and lighter dark parts, and takes none of them away */
+	compare(memory, live, wish(1, 1, 1, 2, 0), 2, HEIGHT);
+	compare(memory, live, wish(0, 0, 0, 0, 1), 2, LINES_16_9);
+
+	/* The look comes after more light, less noise, lighter dark parts and straight lines, and takes none of them away */
 	compare_finished(memory, live, wish(1, 1, 1, 2, 0), 0, HEIGHT, (struct finish){ .light = STOP, .grain = 3, .lift = 500 });
 	compare_finished(memory, live, wish(3, 0, 0, 0, 0), 0, LINES_16_9, (struct finish){ .grain = 1 });
 	compare_finished(memory, live, wish(5, 0, 0, 0, 0), 0, HEIGHT, (struct finish){ .light = STOP / 2 });
 	compare_finished(memory, live, wish(0, 0, 0, 0, 1), 1, HEIGHT, (struct finish){ .grain = 2, .lift = LIFT_AUTO });
+	unbend = BEND_ALL;
+	compare_finished(memory, live, wish(0, 0, 0, 0, 1), 0, LINES_16_9, (struct finish){ .grain = 3, .lift = 300 });
+	compare_finished(memory, live, wish(1, 0, 0, 1, 0), 2, HEIGHT, (struct finish){ .grain = 2 });
+	compare_finished(memory, live, wish(4, 0, 0, 0, 0), 1, HEIGHT, (struct finish){ .light = STOP });
+	unbend = 0;
 
 	for (int l = 0; l < STYLES + EFFECTS; l++) {	/* for the comparison with the other processor */
 		w = l < STYLES ? wish(l, 2, 1, l - 3, 0) : wish(0, 0, 0, 0, l - STYLES + 1);

@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -39,7 +40,7 @@ final class Views {
         private final Pick pick;
         private final Runnable take, look;
         private String message = "";
-        private boolean busy;
+        private int busy;
         private Bitmap last;
         private int looked = -1;
         private boolean held;
@@ -86,9 +87,10 @@ final class Views {
             postInvalidate();
         }
 
-        void busy(boolean b) {
-            if (busy == b) return;
-            busy = b;
+        /** So many photos are not saved yet. */
+        void busy(int photos) {
+            if (busy == photos) return;
+            busy = photos;
             postInvalidate();
         }
 
@@ -114,9 +116,10 @@ final class Views {
             text.setStrokeWidth(4);
             c.drawCircle(x, BUTTON, 34, text);
             text.setStyle(Paint.Style.FILL);
-            text.setColor(busy ? 0xff804000 : 0xffe07000);
+            text.setColor(busy > 0 ? 0xff804000 : 0xffe07000);
             c.drawCircle(x, BUTTON, 27, text);
-            c.drawText("", 0, 0, text);
+            text.setColor(Color.WHITE);
+            if (busy > 0) c.drawText(Integer.toString(busy), x, BUTTON + 7, text);
             small.setColor(Color.LTGRAY);
             c.drawText(message, x, BUTTON + 51, small);
             Bitmap b = last;
@@ -150,8 +153,9 @@ final class Views {
             super(c);
             this.settings = settings;
             this.pick = pick;
-            all = new Setting[] {settings.drive, settings.focus, settings.area, settings.distance, settings.flash, settings.metering, settings.white, settings.kelvin,
-                    settings.looks.effect, settings.looks.style};
+            all = new Setting[] {settings.scene, settings.drive, settings.focus, settings.area, settings.distance, settings.flash, settings.metering,
+                    settings.looks.effect, settings.looks.style,
+                    settings.white, settings.kelvin};
         }
 
         /** Draws again, if a setting changed what it shows. */
@@ -160,10 +164,10 @@ final class Views {
             names = new ArrayList<>();
             now.clear();
             for (Setting s : all) {
-                if (!settings.counts(s) || s == settings.white && at == null && settings.counts(settings.kelvin)) continue;
+                if (!settings.counts(s) && !(at == null && s.isHeld()) || s == settings.white && at == null && settings.counts(settings.kelvin)) continue;
                 if (at == null && settings.looks.plain(s)) continue;
                 now.add(s);
-                names.add(s == settings.looks.effect && s.value() == 0 ? "Effect off" : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name());
+                names.add(s == settings.looks.effect && s.value() == 0 ? "Effect off" : s == settings.area ? s.name().replace("Flexible ", "") : s == settings.drive ? Drive.name(settings) : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s == settings.white || s == settings.kelvin ? s.name() + settings.balance.tuning() : s.name());
             }
             if (!names.equals(before)) invalidate();
         }
@@ -173,6 +177,7 @@ final class Views {
             if (yes == (at != null)) return;
             at = yes ? settings.drive : null;
             look();
+            if (yes && !now.contains(at)) at = now.get(0); // a scene has chosen it
             invalidate();
         }
 
@@ -286,14 +291,15 @@ final class Views {
 
     /** Lines and marks on the picture: the grid, the focus frame, the histogram, the seconds of the self-timer. */
     static final class Marks extends View {
+        private static final int OTHER = 0xffa0a0a0; // a face that does not count
         static final int IDLE = Color.WHITE, SHARP = 0xff40ff40, NOT_FOUND = 0xffff5030, MOVED = ORANGE;
         private static final int BARS_W = 130, BARS_H = 64, BARS_RIGHT = CameraActivity.FREE_WIDTH - 8;
         private final Paint line = paint(90, Paint.Align.CENTER);
         private final Settings settings;
-        private int colour, seconds;
-        private int[] bars;
+        private int colour, windows, seconds;
+        private int[] bars, faces = {0}, locked = {0, 0, 0, 0};
         private long looked;
-        private float frameX, frameY, half;
+        private Rect drawn = new Rect(); // around all frames
 
         Marks(Context c, Settings settings) {
             super(c);
@@ -302,35 +308,49 @@ final class Views {
 
         /** Draws again, if a setting changed what it shows: it lies over all of live view, so nothing costs more. */
         void look() {
-            long now = settings.grid.at() * 31L + settings.shape.at();
-            now = (now * 31 + settings.area.at()) * 31 + settings.info.at();
+            long now = (settings.grid.at() * 31L + settings.shape.at()) * 31 + settings.info.at();
+            now = now * 31 + (settings.mode.value() == Settings.AUTO && settings.recognised != null ? settings.recognised.name.hashCode() : 0);
             now = ((now * 11 + settings.closer) * 1001 + settings.closerX) * 1001 + settings.closerY;
             if (now != looked) invalidate();
-            else if (colour != 0) {
-                invalidateFrame();
-                place();
-                invalidateFrame();
-            }
             looked = now;
+            framesChanged();
         }
 
-        private void invalidateFrame() {
-            invalidate((int) (frameX - half) - 4, (int) (frameY - half) - 4, (int) (frameX + half) + 4, (int) (frameY + half) + 4);
+        /** Draws the parts again where a frame was or is. */
+        private void framesChanged() {
+            Rect now = new Rect(), r;
+            for (int i = 1; i <= faces.length / 3; i++) now.union(around(faces[3 * i - 2], faces[3 * i - 1], faces[3 * i]));
+            if (settings.locks()) now.union(lockFrame(100));
+            if (colour != 0) now.union(settings.place.place(settings.area.value()));
+            r = new Rect(drawn);
+            r.union(now);
+            drawn = now;
+            if (!r.isEmpty()) invalidate(r.left * getWidth() / 1000 - 4, r.top * getHeight() / 1000 - 4, r.right * getWidth() / 1000 + 4, r.bottom * getHeight() / 1000 + 4);
         }
 
-        /** The colour of the focus frame, 0 for none. */
-        void frame(int colour) {
-            if (this.colour == colour) return;
+        /** The colour of the focus frame, 0 for none, and what is sharp in it. */
+        void frame(int colour, int windows) {
+            if (this.colour == colour && this.windows == windows) return;
             this.colour = colour;
-            place();
-            invalidateFrame();
+            this.windows = windows;
+            framesChanged();
         }
 
-        private void place() {
-            int area = settings.area.value(), w = getWidth(), h = getHeight();
-            half = (area == Settings.WIDE ? 240 : area) * w / 2000f;
-            frameX = Math.max(half + 2, Math.min(w - half - 2, area == Settings.SPOT ? settings.spotX * w / 1000f : w / 2f));
-            frameY = Math.max(half + 2, Math.min(h - half - 2, area == Settings.SPOT ? settings.spotY * h / 1000f : h / 2f));
+        /** See faces() in service.cc. */
+        void faces(int[] f) {
+            faces = f;
+            framesChanged();
+        }
+
+        /** See Settings.LOCKED. */
+        void locked(int[] l) {
+            locked = l;
+            framesChanged();
+        }
+
+        /** Where the camera will lock on, or has done so. */
+        private Rect lockFrame(int size) {
+            return around(locked[0] != 0 ? locked[1] : 500, locked[0] != 0 ? locked[2] : 500, size);
         }
 
         void seconds(int s) {
@@ -341,6 +361,24 @@ final class Views {
         void bars(int[] b) {
             bars = b;
             invalidate(BARS_RIGHT - BARS_W - 4, getHeight() - BARS_H - 90, BARS_RIGHT + 4, getHeight() - 80);
+        }
+
+        /** The corners of a frame around this part of the picture, in thousandths. The lines are inside of it. */
+        private void corners(Canvas c, Rect p, int colour) {
+            float left = p.left * getWidth() / 1000f + 1.5f, right = p.right * getWidth() / 1000f - 1.5f, top = p.top * getHeight() / 1000f + 1.5f, bottom = p.bottom * getHeight() / 1000f - 1.5f, arm = Math.max(8, (bottom - top) / 6);
+            line.setStrokeWidth(3);
+            line.setColor(colour);
+            for (int i = 0; i < 4; i++) {
+                float x = i % 2 == 0 ? left : right, y = i < 2 ? top : bottom;
+                c.drawLine(x, y, x + (i % 2 == 0 ? arm : -arm), y, line);
+                c.drawLine(x, y, x, y + (i < 2 ? arm : -arm), line);
+            }
+        }
+
+        /** A square with this middle and width, in thousandths. */
+        private Rect around(int x, int y, int size) {
+            int down = size * getWidth() / getHeight() / 2;
+            return new Rect(x - size / 2, y - down, x + size / 2, y + down);
         }
 
         @Override
@@ -371,17 +409,21 @@ final class Views {
                     c.drawLine(0, y, w, y, line);
                 }
             }
-            if (colour != 0) {
-                place();
-                line.setStrokeWidth(3);
-                line.setColor(colour);
-                for (int sx = -1; sx < 2; sx += 2)
-                    for (int sy = -1; sy < 2; sy += 2) {
-                        float cx = frameX + sx * half, cy = frameY + sy * half, arm = Math.max(8, half / 3);
-                        c.drawLine(cx, cy, cx - sx * arm, cy, line);
-                        c.drawLine(cx, cy, cx, cy - sy * arm, line);
-                    }
+            if (settings.mode.value() == Settings.AUTO && settings.recognised != null) {
+                line.setStyle(Paint.Style.FILL);
+                line.setTextSize(17);
+                line.setColor(Color.WHITE);
+                c.drawText(settings.recognised.name, CameraActivity.FREE_WIDTH - 50, Strip.HEIGHT + 22, line);
+                line.setTextSize(90);
+                line.setStyle(Paint.Style.STROKE);
             }
+            int one = colour == SHARP && windows == FocusArea.ON_ONE ? SHARP : IDLE;
+            for (int i = 1; i <= faces.length / 3; i++) corners(c, around(faces[3 * i - 2], faces[3 * i - 1], faces[3 * i]), i != faces[0] || locked[0] != 0 ? OTHER : one);
+            if (settings.locks()) { // two frames, one inside the other
+                for (int size = 100; size >= 80; size -= 20) corners(c, lockFrame(size), locked[0] != 0 ? one : OTHER);
+            }
+            if (colour == SHARP) for (Rect r : settings.place.parts(settings.area.value(), windows)) corners(c, r, colour);
+            else if (colour != 0) corners(c, settings.place.place(settings.area.value()), colour);
             line.setStyle(Paint.Style.FILL);
             if (seconds > 0) {
                 line.setColor(Color.WHITE);

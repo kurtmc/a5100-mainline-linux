@@ -9,8 +9,8 @@ final class Keys {
     /** The control wheel is pressed at four sides and in the middle, and turned. */
     static final int UP = 0, DOWN = 1, LEFT = 2, RIGHT = 3, CENTRE = 4, HELP = 5, MENU = 6, WHEEL = 7;
 
-    /** What is open. PICTURE: nothing, the photographer looks at the scene. FN: the row of settings above the picture. SPOT: the arrows move the focus spot. CLOSER: the magnifier. MENU, and VALUES of a line in it. */
-    enum Where { PICTURE, DIAL, FN, SPOT, CLOSER, MENU, VALUES }
+    /** What is open. PICTURE: nothing, the photographer looks at the scene. FN: the row of settings above the picture. SPOT: the arrows move the focus spot. CLOSER: the magnifier. FIELD: the fine tuning of the white balance. MENU, and VALUES of a line in it. */
+    enum Where { PICTURE, DIAL, FN, SPOT, CLOSER, FIELD, MENU, VALUES }
 
     enum Do {
         NOTHING, DISP, OWN, DONE, LARGER, OPEN, BACK, OPEN_MENU, CLOSE,
@@ -34,6 +34,7 @@ final class Keys {
         /* FN */      {Do.VALUE, Do.VALUE, Do.ITEM,  Do.ITEM,  Do.OPEN,   Do.CLOSE, Do.OPEN_MENU, Do.VALUE},
         /* SPOT */    {Do.MOVE,  Do.MOVE,  Do.MOVE,  Do.MOVE,  Do.CLOSE,  Do.CLOSE, Do.OPEN_MENU, Do.MAIN},
         /* CLOSER */  {Do.MOVE,  Do.MOVE,  Do.MOVE,  Do.MOVE,  Do.LARGER, Do.CLOSE, Do.OPEN_MENU, Do.MAIN},
+        /* FIELD */   {Do.MOVE,  Do.MOVE,  Do.MOVE,  Do.MOVE,  Do.DONE,   Do.CLOSE, Do.OPEN_MENU, Do.VALUE},
         /* MENU */    {Do.ITEM,  Do.ITEM,  Do.PAGE,  Do.PAGE,  Do.OPEN,   Do.CLOSE, Do.CLOSE,     Do.ITEM},
         /* VALUES */  {Do.VALUE, Do.VALUE, Do.BACK,  Do.NOTHING, Do.OPEN,   Do.CLOSE, Do.BACK,      Do.VALUE},
     };

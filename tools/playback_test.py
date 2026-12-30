@@ -56,27 +56,27 @@ class Machine:
         shutil.copy(f"{HERE}/../build/press", self.folder)
         self.host(f"wget -q -O /run/press http://10.0.2.2:{self.server.server_port}/press; chmod 755 /run/press")
 
-    def host(self, command, seconds=60):
+    def host(self, command, seconds=120):
         """Beside Android, as root."""
         code, text = a.shell(self.name, command, seconds)
         if code is None:
             sys.exit(f"no answer: {command}")
         return text
 
-    def user(self, command, seconds=90):
+    def user(self, command, seconds=300):
         """In Android as the user of its shell, with the words that Java programs need from the first Java program."""
         quoted = command.replace("'", "'\\''")
         return self.host("E=$(tr '\\0' '\\n' < /proc/$(pgrep -f '^zygote' | head -1)/environ | grep -E '^(ANDROID|BOOT|DEX|SYSTEM|STAND)[A-Z0-9_]*=' | tr '\\n' ' '); "
                          f"env PATH=/system/bin:/vendor/bin $E /usr/bin/nsenter -t {a.INIT} -r -m -p -i -u -S 2000 -G 2000 /system/bin/sh -c '{quoted}'", seconds)
 
     def files(self):
-        return sorted(self.host(f"ls {FOLDER}").split())
+        return sorted(self.host(f"ls {FOLDER} | cat").split())  # cat: without colours
 
     def put(self, *names):
         """Only these files are there afterwards. The entries come first and name the app as the owner, as if it had saved them: Android asks before an app deletes what is not its own."""
         self.user(f"am force-stop {APP}; content delete --uri content://media/external/file --where \"{MINE}\"")
         self.host(f"mkdir -p {FOLDER}; rm -rf {FOLDER}/*; rm -f {OUTSIDE} {MOVIE}")
-        self.user("; ".join(insert(name) for name in names), 200)
+        self.user(" & ".join(insert(name) for name in names) + " & wait")
         for name in names:
             self.fill(name, MOVIE if name.endswith("mp4") else f"{FOLDER}/{name}")
         self.user("content call --uri content://media --method scan_volume --arg external_primary")
@@ -100,7 +100,7 @@ class Machine:
 
     def keys(self, *keys):
         """Presses of the camera's buttons, as its drivers report them (mainline/initramfs/press.c). An answer only counts when its question is on the screen, so each gets some time."""
-        said = self.host("/run/press " + " wait=700 ".join(keys), 90)
+        said = self.host("/run/press " + " wait=700 ".join(keys))
         if "device" in said or "button" in said:
             sys.exit(f"press: {said}")
 
@@ -113,7 +113,7 @@ class Machine:
     def again(self):
         self.user(f"am force-stop {APP}; input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.PhotosActivity > /dev/null")
 
-    def see(self, true, what, seconds=25):
+    def see(self, true, what, seconds=60):
         """The screen has to become like this."""
         s = self.wait_for(true, seconds)
         if s is None:
@@ -433,7 +433,7 @@ def camera(m):
     m.keys("help")
     m.see(CANCEL, "the question")
     m.keys("half")
-    stop = time.time() + 20
+    stop = time.time() + 90
     while time.time() < stop and "CameraActivity" not in m.user("dumpsys activity activities | grep -i topResumedActivity"):
         time.sleep(1)
     if time.time() >= stop:

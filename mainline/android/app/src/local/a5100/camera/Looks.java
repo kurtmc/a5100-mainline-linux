@@ -13,12 +13,14 @@ final class Looks {
             "Partial Yellow", "High Contr. Mono"};
     private static final int BLACK_AND_WHITE = 5;
 
+    private final Settings settings;
     final Setting style, contrast, saturation, sharpness, effect;
     private final Setting[] changes;
     private final int[][] kept = new int[STYLES.length][]; // the changes of each style
     private int of; // the style whose changes are in the settings now
 
     Looks(Settings settings, SharedPreferences saved) {
+        this.settings = settings;
         effect = settings.add("effect", "Picture Effect", count(EFFECTS.length, 0), EFFECTS, 0);
         style = settings.add("style", "Creative Style", count(STYLES.length, 0), STYLES, 0);
         contrast = settings.add("contrast", "Contrast", count(STEPS.length, -3), STEPS, 0);
@@ -66,9 +68,14 @@ final class Looks {
         return s == effect || s == style || s == contrast || s == saturation || s == sharpness;
     }
 
+    /** Whether the photographer chooses the look in this mode. */
+    boolean on() {
+        return settings.mode.value() != Settings.AUTO && settings.mode.value() != Settings.SCENE;
+    }
+
     /** As in Sony's software: with an effect there is no style, and black and white has no saturation. */
     boolean counts(Setting s) {
-        return s == effect || effect.value() == 0 && !(s == saturation && style.value() == BLACK_AND_WHITE);
+        return on() && (s == effect || effect.value() == 0 && !(s == saturation && style.value() == BLACK_AND_WHITE));
     }
 
     /** Why one of these does not count now, although the mode has them. */
@@ -81,11 +88,11 @@ final class Looks {
         return s == effect ? effect.value() == 0 : s == style && style.value() == 0 && contrast.value() == 0 && saturation.value() == 0 && sharpness.value() == 0;
     }
 
-    void into(CaptureRequest.Builder b, boolean on) {
-        b.set(LOOK, new int[] {now(style, on), now(contrast, on), now(saturation, on), now(sharpness, on), now(effect, on)});
+    void into(CaptureRequest.Builder b) {
+        b.set(LOOK, new int[] {now(style), now(contrast), now(saturation), now(sharpness), now(effect)});
     }
 
-    private int now(Setting s, boolean on) {
-        return on && counts(s) ? s.value() : 0;
+    private int now(Setting s) {
+        return counts(s) ? s.value() : 0;
     }
 }

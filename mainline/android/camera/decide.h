@@ -1,6 +1,7 @@
 #pragma once
 /* What the camera does about the photographer's wishes. Shared by the camera program (initramfs/serve.c) and by the one that stands in for it in the emulator (stand_in.c). */
 #include "../../initramfs/light.h"
+#include "../../initramfs/white.h"
 #include "shared.h"
 
 #define ISO(gain)	((divide(amount((gain) + 8 * STOP) * 25, 64) + 5) / 10 * 10)
@@ -56,6 +57,18 @@ static struct limits limits_of(const volatile struct live_shared *s)
 	return (struct limits){ stops(s->time_least), time_steady(s->state.focal), stops(500000), stops(AUTO_ISO) - stops(100), aperture_stops(s->widest), aperture_stops(s->narrowest) };
 }
 
+/* What a scene mode wants instead of the camera's own limits. What the photographer set by hand is not touched. */
+static void limits_wished(struct limits *l, const struct live_wish *w, int time_most)
+{
+	if (w->time_most)
+		l->time_most = stops(w->time_most) < time_most ? stops(w->time_most) : time_most;
+	if (l->time_most < l->time_least)
+		l->time_most = l->time_least;
+	if (w->time_first)
+		l->time_steady = stops(w->time_first);
+	l->time_steady = l->time_steady < l->time_least ? l->time_least : l->time_steady > l->time_most ? l->time_most : l->time_steady;
+}
+
 /* The exposure of a photo, if BRIGHTNESS needs this much light. *off: how much brighter than that it will be. */
 static struct exposure decide(const struct live_wish *w, int need, const volatile struct live_shared *s, int *off)
 {
@@ -76,9 +89,18 @@ static struct exposure decide(const struct live_wish *w, int need, const volatil
 		set.aperture = set.aperture == FREE && l.wide != l.narrow ? FREE : l.wide;
 	if (set.aperture > l.narrow)
 		set.aperture = l.narrow;
+	limits_wished(&l, w, stops(s->time_most));
 	e = expose(need + w->brighter * THIRD, set, &l);
 	*off = light_of(e) - need;
 	return e;
+}
+
+/* The gains for live view and for a photo. automatic: what the camera found */
+static struct white white_wished(const struct live_wish *w, struct white automatic)
+{
+	struct white is = w->white_red ? white_limit((struct white){ w->white_red, w->white_blue }) : w->kelvin ? white_kelvin(w->kelvin) : automatic;
+
+	return white_tuned(is, w->white_amber, w->white_green);
 }
 
 static int thirds(int s) { return s < 0 ? -((-s + THIRD / 2) / THIRD) : (s + THIRD / 2) / THIRD; }
