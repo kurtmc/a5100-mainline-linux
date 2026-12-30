@@ -346,6 +346,15 @@ final class Settings {
         e.putInt("spotX", place.x).putInt("spotY", place.y).putInt("zone", place.zone).apply();
     }
 
+    /** Whether the photographer has answered the question if the app may use the microphones. */
+    boolean wasAsked() {
+        return saved.getBoolean("askedSound", false);
+    }
+
+    void asked() {
+        saved.edit().putBoolean("askedSound", true).apply();
+    }
+
     /** Whether it makes a difference now, with this camera and in this mode. */
     boolean counts(Setting s) {
         int m = mode.value();
