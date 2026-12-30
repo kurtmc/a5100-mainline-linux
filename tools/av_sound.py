@@ -38,7 +38,7 @@ class Sound(avrun.Machine):
         self.stub(0x5dd5f0, lambda m: 0)  # its log
         self.stub(0x5dd5b8, lambda m: 0)
         self.stub(0x128fc0, self.clock)
-        self.regs[0xf3400148] = 0x3c0014
+        self.regs[0xf3400148] = 0x114  # as read on the camera
 
     def no_message(self, m):
         self.put(self.uc.reg_read(UC_ARM_REG_R1), 0)
@@ -137,7 +137,7 @@ def parts():
     out = {}
     m = Sound()
     m.put(0x43eeea00, 0)  # "not started yet"
-    m.regs.pop(0xf3400148)
+    m.regs[0xf3400148] = 0x100  # that this bit is there from the beginning is a guess
     out['start'] = m.run(0x3c2f08, AUDIO, 0, 0, 0, 0)
     out['clock off'] = m.run(0x5df4cc, 0x14)
 
@@ -238,8 +238,43 @@ LEFT_OUT = [
 ADDED = [('record play', (BLOCK + at, v)) for at, v in ((0x1400, RING), (0x1404, BYTES), (0x140c, RING))]  # Sony plays the ring that it records, the driver another one
 
 
+# One start and then these: Sony's software starts the block once and never again, and the driver does that too if it finds the clock on
+DAYS = 'play|record|play off play|play off record|record off record|record off play|play off record off record off play off'.split('|')
+
+
+def after(day, mine):
+    """The registers of the block at the end of such a day: Sony's, ours. And its divider"""
+    first, block = Sound(), lambda regs: {a: v for a, v in regs.items() if BLOCK <= a < BLOCK + 0x4000 and v}
+    first.put(0x43eeea00, 0)
+    first.regs[0xf3400148] = 0x100
+    first.run(0x3c2f08, AUDIO, 0, 0, 0, 0)
+    m, regs = Sound(), dict(mine['start'])
+    m.regs.update(first.regs)
+    m.run(0x3c2860, m.get(0x43eefde4))
+    for what in day.split():
+        if what == 'play':
+            m.order(0x101, 3, RING, BYTES, 2, 0)
+            m.tick(4)
+            m.order(0x10e, 0, 1, RING2, BYTES, RING2, FOREVER, 0)
+        elif what == 'record':
+            m.order(0x102, 3, 0, 0, 0, 0, 0, 0)
+            m.order(0x101, 2, RING, BYTES, 2, 0)
+        else:
+            m.order(0x101, 0)
+        m.tick(5)
+        for part in {'play': ('play', 'play start'), 'record': ('record', 'record play'), 'off': ('off',)}[what]:
+            regs.update(mine[part])
+    return block(m.regs), block(regs), m.regs[0xf3400148]
+
+
 def check(sony):
     mine, bad = ours(), 0
+    for day in DAYS:
+        want, have, divider = after(day, mine)
+        differ = {a for a in want | have if want.get(a) != have.get(a)}
+        same = not differ and divider == 0x114
+        bad += not same
+        print('%s after %s: %d registers, %d differ, divider %x' % ('good' if same else 'BAD ', day, len(want), len(differ), divider), ' '.join('%x' % a for a in sorted(differ)[:8]))
     for name in sony:
         want, have = ([k for k, _ in itertools.groupby(x[name])] for x in (sony, mine))
         for words, known in ((want, LEFT_OUT), (have, ADDED)):
