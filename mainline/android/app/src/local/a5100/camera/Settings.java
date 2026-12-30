@@ -174,9 +174,13 @@ final class Settings {
         distance.on(CAMERA, 3, 3);
         brighter.on(CAMERA, 3, 6);
         iso.on(CAMERA, 3, 7);
+        isoLeast.on(CAMERA, 3, 8);
+        isoMost.on(CAMERA, 3, 9);
         metering.on(CAMERA, 4, 1);
         white.on(CAMERA, 4, 2);
         kelvin.on(CAMERA, 4, 3);
+        range.on(CAMERA, 4, 4);
+        noise.on(CAMERA, 5, 3);
         assist.on(CUSTOM, 1, 2);
         grid.on(CUSTOM, 1, 4);
         peaking.on(CUSTOM, 2, 5);
