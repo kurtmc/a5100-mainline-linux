@@ -568,7 +568,7 @@ class Runner:
     def unmapped(self, uc, access, at, size, value, _):
         if access == UC_MEM_FETCH_UNMAPPED:
             self.gone = at  # a return
-        if access == UC_MEM_FETCH_UNMAPPED or len(self.extra) > 40:
+        if access == UC_MEM_FETCH_UNMAPPED or len(self.extra) > 400:  # libvpx has 320 loads in one piece, each in another page
             return False
         for page in {at & ~0xfff, at + size - 1 & 0xfffff000} - set(self.extra):
             try:
