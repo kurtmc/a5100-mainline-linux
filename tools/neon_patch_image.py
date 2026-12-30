@@ -4,10 +4,10 @@
 PROFILE is what the kernel shows in /sys/kernel/debug/neon/profile, PREFIX is where the image is mounted in the paths there ("" for the system image, "/vendor" for the vendor image).
 The other images in the folder of IN.img must be there too: a call may only go straight to a function when no other library has one of that name (android_calls.py).
 Works without root: debugfs reads the files from the image and puts the new ones in with the same owner, mode and labels. Compiled Java code (.odex, .oat) goes through neon_oat.py."""
-import collections, hashlib, os, re, shutil, subprocess, sys, tempfile, time
+import collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_calls, android_crypto, android_divide, android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_oat, neon_translate
+import android_calls, android_crypto, android_divide, android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_oat, neon_places, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
@@ -62,7 +62,41 @@ def improved(path, data, apart):
     return bytes(new)
 
 
+CHECKED_BY = hashlib.sha256(TOOL + open(f"{neon_translate.PROJECT}/tools/neon_places.py", "rb").read()).digest()
+
+
+def checked(path, data, seeds, result):
+    """Does each changed place of the new file give what the original gives (neon_places.py)? Returns the counts, or None if something is wrong, and what is to be said. Takes minutes for a large file, so the answer is kept
+    under the checksum of the file and of the check."""
+    kept = f"{CACHE}/{hashlib.sha256(CHECKED_BY + repr((path, seeds, sorted(OTHERS))).encode() + hashlib.sha256(data).digest() + result).hexdigest()}.checked"
+    if not os.path.exists(kept):
+        said, counts = [], None
+        try:
+            errors, counts = neon_places.check(data, improved(path, data, bool(android_calls.APART.search(path))), result, seeds, said.append, path)
+            if errors or counts[3]:
+                said, counts = [*said, f"{path}: {len(errors)} places are wrong, {counts[3]} did not run"], None
+        except Exception as e:
+            said.append(f"{path}: the check broke off: {type(e).__name__} {e}")
+        with open(f"{kept}.{os.getpid()}", "w") as f:
+            json.dump([counts, said], f)
+        os.replace(f"{kept}.{os.getpid()}", kept)
+    with open(kept) as f:
+        return json.load(f)
+
+
 def work(job):
+    """Translate one file, or take the result from the last time, and check it. A file with a wrong place does not come out of here."""
+    path, target, note = translated(job)
+    if target and not path.endswith((".odex", ".oat")):
+        with open(job[1], "rb") as f, open(target, "rb") as g:
+            counts, said = checked(path, f.read(), job[3], g.read())
+        if counts is None:
+            os.remove(target)
+            return path, None, "WRONG " + "\n".join(said)
+    return path, target, note
+
+
+def translated(job):
     """Translate one file, or take the result from the last time."""
     path, source, target, seeds = job
     notes, data = [], open(source, "rb").read()
@@ -160,6 +194,8 @@ def main():
                     failed.append(f"{path} {note}")
         print(f"{len(jobs)} files, {len(done)} translated, {len(failed)} failed, {sum(1 for j in jobs if j[3])} with places from the profile, {time.time() - start:.0f} s")
         print("\n".join(failed))
+        if any(" WRONG " in f for f in failed):
+            sys.exit("NOT GOOD: a translated file does something else than the original. No image was made.")
         shutil.copyfile(source, f"{out}.new")
         size = os.path.getsize(source) + int(grown * 1.1) + (64 << 20) & ~0xfffff
         os.truncate(f"{out}.new", size)
