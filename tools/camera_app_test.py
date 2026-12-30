@@ -2,10 +2,11 @@
 """Works the camera app in the emulator with its buttons, and compares what the stand-in for the camera (mainline/android/camera/stand_in.c) prints for each photo with what was set.
 
 camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, started with a.camera=test. The app starts from its first settings for each case, so the cases do not depend on each other.
+"cont", "quick" and "away" are about photos that follow each other faster than their files are made. They hold the shutter button by way of the machine's keyboard.
 The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong.
 "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "sleep" and "review" ask the app what is open and set after each press (CameraActivity.dump). "buttons" presses the buttons and turns the wheel as the camera's drivers do it, with build/press.
 "speed" is no test: it prints what each press costs (Meter.java)."""
-import base64, os, re, subprocess, sys, tempfile, time
+import base64, json, os, re, socket, subprocess, sys, tempfile, time
 from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
@@ -14,11 +15,19 @@ APP = "local.a5100.camera"
 # The modes in which each setting counts. M with ISO Auto.
 ORDER = [
     ("mode", "Auto P A S M"),
+    ("scene", "SCN"),
     ("time", "S M"),
     ("aperture", "A M"),
     ("iso", "P A S M"),
     ("brighter", "P A S M"),
     ("drive", "Auto P A S M"),
+    ("timer", "Auto P A S M"),  # these five only with the drive modes that they belong to
+    ("step", "Auto P A S M"),
+    ("series", "Auto P A S M"),
+    ("whiteStep", "Auto P A S M"),
+    ("order", "Auto P A S M"),
+    ("lock", "Auto P A S M"),
+    ("lockHalf", "Auto P A S M"),
     ("focus", "Auto P A S M"),
     ("area", "Auto P A S M"),
     ("metering", "P A S M"),
@@ -48,7 +57,7 @@ ORDER = [
     ("key4", "Auto P A S M"),
     ("key5", "Auto P A S M"),
 ]
-MODES = ["Auto", "P", "A", "S", "M"]
+MODES = ["Auto", "P", "A", "S", "M", "SCN"]
 JAVA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mainline/android/app/src/local/a5100/camera/")
 
 
@@ -78,7 +87,7 @@ def pick(mode, **steps):
     """Keys that go through the menu: a mode, then so many values down (or up, below 0) for each setting."""
     keys, page, row = ["MENU"], 0, 0
     for name, by in {"mode": MODES.index(mode) - 1, **steps}.items():
-        if mode not in dict(ORDER)[name].split():
+        if name != "mode" and mode not in dict(ORDER)[name].split():
             raise ValueError(f"{name} does not count in {mode}")
         if not by:
             continue
@@ -92,11 +101,11 @@ def pick(mode, **steps):
     return keys + ["MENU"]
 
 
-def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, half=0, x=None, y=None, noise=2, range=0):
-    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y, noise=noise, range=range)
+def photo(us=None, iso=None, f=None, off=None, white=0, flash=0, quality=95, distance=None, lines=None, half=0, x=None, y=None, noise=2, range=0, warmer=0, first=0, most=0, iso_most=None):
+    return dict(us=us, iso=iso, f=f, off=off, white=white, flash=flash, quality=quality, distance=distance, lines=lines, half=half, x=x, y=y, noise=noise, range=range, warmer=warmer, first=first, most=most, iso_most=iso_most)
 
 
-# The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be
+# The scene needs 8000 us at f/1 and ISO 100: 1/50 s at f/3.5 and ISO 500 (f/3.5 is 3.56 in exact thirds of a stop). Case: keys, what each photo must be, how often the shutter button is pressed if it is not once, and what the stand-in's scene is like if it is not the usual one
 CASES = {
     "first": ([], [photo(20005, 510, 350, 0, distance=1000)]),
     "auto": (pick("Auto"), [photo(20005, 510, 350, 0)]),
@@ -116,26 +125,48 @@ CASES = {
     "long": (pick("S", time=-6), [photo(62500, 160, 350, 0)]),
     "manual": (pick("M", time=6, aperture=0, iso=1), [photo(3906, 100, 560, -18)]),
     "shift": (["NAVIGATE_NEXT"] * 3, [photo(20005, None, 500, 0)]),
-    "bracket": (pick("P", drive=6), [photo(20005, 510, 350, 0), photo(20005, 250, 350, -3), photo(20005, 1010, 350, 3)]),
-    "timer": (pick("P", drive=3), [photo(20005, 510, 350, 0)]),
+    "bracket": (pick("P", drive=4, step=2), [photo(20005, 510, 350, 0), photo(20005, 250, 350, -3), photo(20005, 1010, 350, 3)]),
+    "bracket5": (pick("P", drive=4, step=1, series=1, order=1), [photo(20005, None, 350, off) for off in (-4, -2, 0, 2, 4)]),
+    "bracket_m": (pick("M", time=6, aperture=0, iso=1, drive=4, step=2), [photo(3906, 100, 560, -18), photo(1953, 100, 560, -21), photo(7812, 100, 560, -15)]),  # nothing is left for the camera to choose: the time has to change
+    "bracket_far": (pick("P", brighter=6, drive=4, step=4), [photo(None, None, 350, off) for off in (6, -3, 15)]),  # from +2 EV on, 3 EV to both sides
+    "bracket_one": (pick("P", drive=5, step=2), [photo(20005, None, 350, off) for off in (0, -3, 3, 0)], 4),
+    "bracket_white": (pick("P", drive=6, whiteStep=1), [photo(20005, 510, 350, 0, warmer=w) for w in (0, -20, 20)]),
+    "timer": (pick("P", drive=2, timer=1), [photo(20005, 510, 350, 0)]),
+    "timer3": (pick("P", drive=3), [photo(20005, 510, 350, 0)] * 3),
+    # Scene modes. At f/3.5 the scene needs 1/10 s at ISO 100
+    "portrait": (pick("SCN"), [photo(10000, 1010, 350, 0, first=10000, most=33333)]),
+    "sports": (pick("SCN", scene=1), [photo(3190, 3200, 350, 0, first=2000, most=16667)]),
+    "macro": (pick("SCN", scene=2), [photo(8000, 3200, 560, 0, first=8000, most=33333)]),
+    "landscape": (pick("SCN", scene=3), [photo(20005, 510, 350, 0, iso_most=800)]),
+    "sunset": (pick("SCN", scene=4), [photo(20005, 400, 350, -1, white=6000)]),
+    "night": (pick("SCN", scene=5), [photo(158700, 400, 350, -3, most=2000000, iso_most=400)], 1, "50000 0 0 1000"),
+    "night_portrait": (pick("SCN", scene=6), [photo(20005, 510, 350, 0, flash=2, most=250000)]),
+    "wheel_scene": (pick("SCN") + ["NAVIGATE_NEXT"] * 3 + ["BACK"], [photo(20005, 510, 350, 0, iso_most=800)]),
+    "back_from_scene": (pick("SCN", scene=1) + ["MENU", "DPAD_UP", "DPAD_CENTER"] + ["DPAD_UP"] * 4 + ["DPAD_CENTER", "MENU"], [photo(20005, 510, 350, 0)]),  # what the scene has preset is gone in P
+    # What the mode Auto recognises
+    "auto_backlight": (pick("Auto"), [photo(20005, 810, 350, 2)], 1, "8000 0 8 1000"),
+    "auto_moving": (pick("Auto"), [photo(4000, 2540, 350, 0, first=4000)], 1, "8000 400 0 1000"),
+    "auto_near": (pick("Auto"), [photo(8000, 3200, 560, 0, first=8000)], 1, "8000 0 0 4000"),
+    "p_moving": ([], [photo(20005, 510, 350, 0)], 1, "8000 400 0 1000"),  # only Auto does this
     "daylight": (pick("P", white=1), [photo(20005, 510, 350, 0, white=5200)]),
     "flash": (pick("P", flash=2), [photo(20005, None, 350, flash=2)]),
     "end": (["NAVIGATE_PREVIOUS"] * 3 + ["NAVIGATE_NEXT"], [photo(20005, None, 400, 0)]),  # f/3.5 is the widest: clicks beyond it must not count
     "wide": (pick("P", shape=1), [photo(20005, 510, 350, 0, lines=3376)]),
-    "small": (pick("P", size=1, quality=1), [photo(20005, 510, 350, 0, quality=85, half=1)]),
+    "medium": (pick("P", size=1), [photo(20005, 510, 350, 0, half=2)]),
+    "small": (pick("P", size=2, quality=1), [photo(20005, 510, 350, 0, quality=85, half=1)]),
     "touch": (["TAP 100 300"], [photo(20005, None, 350, 0, lines=0, x=156, y=833)]),  # comes back in thousandths of live view, by way of Android's pixels of the photo
     "far": (pick("P", focus=2) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)]),
 }
 
 
-# Keys one after the other, and what has to be open or set then. The menu's first page is Camera Settings 1, its second line Shutter speed, which does not count in P
+# Keys one after the other, and what has to be open or set then. The menu's first page is Camera Settings 1, its second line Scene Selection, which does not count in P
 WAYS = [
     ("MENU", dict(open="MENU Camera Settings 1, Shoot Mode")),
-    ("DPAD_DOWN", dict(open="MENU Camera Settings 1, Shutter speed")),
-    ("DPAD_CENTER", dict(open="MENU Camera Settings 1, Shutter speed")),
+    ("DPAD_DOWN", dict(open="MENU Camera Settings 1, Scene Selection")),
+    ("DPAD_CENTER", dict(open="MENU Camera Settings 1, Scene Selection")),
     ("DPAD_UP DPAD_UP", dict(open="MENU Camera Settings 1, Quality")),
     ("NAVIGATE_NEXT", dict(open="MENU Camera Settings 1, Shoot Mode")),
-    ("DPAD_RIGHT", dict(open="MENU Camera Settings 2, Drive")),
+    ("DPAD_RIGHT", dict(open="MENU Camera Settings 2, Drive Mode")),
     ("DPAD_LEFT DPAD_LEFT", dict(open="MENU Setup 2, Wi-Fi")),
     ("DPAD_RIGHT DPAD_CENTER", dict(open="VALUES Camera Settings 1, Shoot Mode, P")),
     ("DPAD_DOWN DPAD_DOWN", dict(open="VALUES Camera Settings 1, Shoot Mode, S", mode="P")),
@@ -155,13 +186,13 @@ WAYS = [
 ]
 # What a custom key does, by the words of Keys.java
 DOES = {
-    "": dict(open="PICTURE"), "standard": dict(open="DIAL mode"), "fn": dict(open="FN drive"), "last": dict(open="DIAL iso"), "timer": dict(open="PICTURE", drive="Timer 10 s"),
+    "": dict(open="PICTURE"), "standard": dict(open="DIAL mode"), "fn": dict(open="FN drive"), "last": dict(open="DIAL iso"), "timer": dict(open="PICTURE", drive="Self-timer"),
     "aelToggle": dict(open="PICTURE", held="true"), "aelHold": dict(open="PICTURE", held="false"), "magnifier": dict(open="CLOSER"), "afMf": dict(open="PICTURE", focus="MF"), "afMfHold": dict(open="PICTURE", focus="AF-S"), "afOn": dict(open="PICTURE"),
 }
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=2) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=2) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"]}
-OTHERS = ["closer", "peaking", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "sleep", "review"]  # functions of Machine
+OTHERS = ["cont", "quick", "away", "presets", "ael", "closer", "peaking", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "sleep", "review"]  # functions of Machine
 
 
 def near(got, want):
@@ -182,14 +213,91 @@ class Machine:
 
     def printed(self):
         text = open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
+        drive = [dict(zip("warmer wait first most iso_most".split(), map(int, d))) for d in re.findall(r"photo \d+ drive: warmer (-?\d+), (\d+) photos wait, first (\d+), most (\d+), ISO most (\d+)", text)]
         light = [dict(noise=int(n), range=int(r)) for n, r in re.findall(r"photo \d+ light: noise (\d+), range (\d+)", text)]  # printed after each photo
-        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m)), **more) for more, m in zip(light,
+        return [dict(zip("us iso f off white flash quality distance lines half x y".split(), map(int, m)), **more, **driven) for more, driven, m in zip(light, drive,
                 re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text))]
 
     def start(self, keys):
         self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
         self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
         self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; input keyevent {' '.join('KEYCODE_' + k for k in keys)}")
+
+    def scene(self, words):
+        a.shell(self.name, f"echo {words} > /dev/a5100/new-scene; mv /dev/a5100/new-scene /dev/a5100/scene")
+
+    def saved(self):
+        return int(self.android("ls /data/media/0/DCIM/Camera | wc -l").split()[-1])
+
+    def hold(self, seconds):
+        """The shutter button stays down. "volumedown" is the one that both QEMU and the app know."""
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(f"{a.ROOT}/{self.name}.qmp")
+            answers = s.makefile()
+            answers.readline()
+            for down, wait in (None, 0), (True, seconds), (False, 0):
+                key = dict(type="key", data=dict(down=down, key=dict(type="qcode", data="volumedown")))
+                s.sendall(json.dumps(dict(execute="qmp_capabilities") if down is None else {"execute": "input-send-event", "arguments": dict(events=[key])}).encode() + b"\n")
+                answers.readline()
+                time.sleep(wait)
+
+    def several(self, case, keys, do, least):
+        """At least so many photos come from what "do" does. All of them are saved, and most were taken while the file of another one was still being made."""
+        before, files = len(self.printed()), self.saved()
+        self.start(keys)
+        time.sleep(1.2)
+        do()
+        time.sleep(1.5)
+        got = self.printed()[before:]
+        stop, new = time.time() + 5 + 4 * len(got), 0
+        while time.time() < stop and new < len(got):
+            time.sleep(1)
+            new = self.saved() - files
+        waited = sum(g["wait"] > 0 for g in got)
+        good = least <= len(got) == new == len(self.printed()) - before and waited >= least - 1
+        print("good" if good else "BAD ", case, f"{len(got)} photos, {waited} of them while others waited for their files, {new} saved", flush=True)
+        return good
+
+    def cont(self):
+        return self.several("cont", pick("P", drive=1), lambda: self.hold(5), 6)
+
+    def quick(self):
+        return self.several("quick", [], lambda: self.shell("; sleep 0.7; ".join(["input keyevent KEYCODE_CAMERA"] * 3)), 3)
+
+    def away(self):
+        """Playback comes before the files are ready."""
+        return self.several("away", [], lambda: self.shell("input keyevent KEYCODE_CAMERA; sleep 0.7; input keyevent KEYCODE_CAMERA; sleep 0.7; input keyevent KEYCODE_MEDIA_PLAY_PAUSE"), 2)
+
+    def presets(self):
+        """What a scene or HDR has chosen is shown, and no button changes it. The photographer's own choice comes back."""
+        faults = []
+        for settings, keys, want in [
+                (dict(drive=100, range=12), "", dict(drive="Single Shooting")), (None, "DPAD_LEFT", dict(open="PICTURE")), (None, "BACK", dict(open="FN focus")), (dict(drive=100), "", dict(drive="Cont. Bracket")),
+                (dict(mode=5, scene=1), "", dict(drive="Cont. Shooting", focus="AF-C", flash="Off")), (None, "BACK", dict(open="FN scene")), (None, "DPAD_RIGHT", dict(open="FN area")), (None, "BACK DPAD_LEFT", dict(open="PICTURE"))]:
+            if settings:
+                self.first(**settings)
+            if wrong := self.after(keys.split(), want):
+                faults.append(f"{settings or ''} {keys}: {wrong}, not {want}")
+        return self.say("presets", faults)
+
+    def ael(self):
+        """AEL with the focus: what was sharp stays so, whatever comes in front of the camera. If it only holds the exposure, the photo focuses again."""
+        faults = []
+        for lock, want in (1, 1000), (0, 2000):
+            self.first(key4=self.words().index("aelToggle"), lock=lock)
+            before = len(self.printed())
+            if wrong := self.after(["DPAD_CENTER"], dict(held="true")):
+                faults.append(f"not held: {wrong}")
+            time.sleep(2)
+            self.scene("8000 0 0 2000")
+            self.shell("sleep 1; input keyevent KEYCODE_CAMERA")
+            stop = time.time() + 15
+            while time.time() < stop and len(self.printed()) <= before:
+                time.sleep(0.3)
+            self.scene("8000 0 0 1000")
+            if [g["distance"] for g in self.printed()[before:]] != [want]:
+                faults.append(f"lock {lock}: {self.printed()[before:]}, not at {want}")
+        return self.say("ael", faults)
 
     def look(self):
         """What the app says is open and set."""
@@ -244,7 +352,7 @@ class Machine:
                 if wrong := self.after([KEYS[b]], want):
                     faults.append(f"{KEYS[b]} with {w or 'nothing'}: {wrong}, not {want}")
                 back = KEYS[b] if w in ("timer", "aelToggle", "afMf") else "FOCUS"  # a second press ends these, half a press of the shutter button all others
-                if wrong := self.after([back], dict(open="PICTURE", held="false", focus="AF-S", drive="Single")):
+                if wrong := self.after([back], dict(open="PICTURE", held="false", focus="AF-S", drive="Single Shooting")):
                     faults.append(f"{KEYS[b]} with {w or 'nothing'}, then {back}: {wrong}")
         return self.say("keys", faults)
 
@@ -415,15 +523,20 @@ class Machine:
         return good
 
     def run(self, case):
-        keys, want = CASES[case]
+        keys, want, *more = CASES[case]
+        presses, scene = more + [1, None][len(more):]
+        if scene:
+            self.scene(scene)
         self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
         self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
         before = len(self.printed())
-        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; " + (f"input {keys[0].lower()}; " if keys and keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}; " if keys else "") + "sleep 1.2; input keyevent KEYCODE_CAMERA", 60)
+        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; " + (f"input {keys[0].lower()}; " if keys and keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}; " if keys else "") + ("sleep 4; " if scene else "sleep 1.2; ") + "; sleep 0.8; ".join(["input keyevent KEYCODE_CAMERA"] * presses), 60)
         stop = time.time() + 12 + 6 * len(want)
         while time.time() < stop and len(self.printed()) < before + len(want):
             time.sleep(0.3)
         got = self.printed()[before:]
+        if scene:
+            self.scene("8000 0 0 1000")
         good = len(got) == len(want) and all(near(g[k], v) if k != "off" else v is None or g[k] == v for g, w in zip(got, want) for k, v in w.items())
         print("good" if good else "BAD ", case, "" if good else f"\n   got  {got}\n   want {want}", flush=True)
         return good

@@ -45,6 +45,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -84,13 +85,18 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     // What is going on
     private final Runnable allAgain = () -> look(1);
     private boolean looking; // at a part of the picture, until a button ends it
-    private boolean halfPressed, pressed, letGo, asked, moving, busy; // asked: the camera has not yet answered to a new wish for the focus. letGo: the button is up again, but a photo still waits for the focus. moving: the arrows move the focus spot
+    private boolean halfPressed, pressed, letGo, asked, moving; // asked: the camera has not yet answered to a new wish for the focus. letGo: the button is up again, but a photo still waits for the focus. moving: the arrows move the focus spot
     private int focusState, photoAperture;
     private Runnable afterFocus; // the photo that waits for the focus
     private int countdown;
-    private final ArrayDeque<Integer> waiting = new ArrayDeque<>(); // photos to come, each with its change of the exposure in thirds of a stop
+    private static final int MOST_PHOTOS = 6; // as LIVE_PHOTOS in mainline/android/camera/shared.h
+    private final ArrayDeque<Drive.Photo> waiting = new ArrayDeque<>(); // photos to come
+    private int sent, taken, unsaved; // since the camera was opened: photos that it was asked for, those that need the sensor no more, and those without a finished file
+    private boolean going, leaving; // going: photos follow each other. leaving: the camera gets closed when all photos are saved
+    private int single; // Single Bracket: the next photo's place in the series
     private Setting lastDial;
     private boolean held; // the exposure stays as it is (AEL)
+    private final Recognition recognition = new Recognition();
     private int holder = -1; // the button that does this as long as it is pressed
     private int autofocus = Settings.FOCUS_ONCE; // where AF/MF Ctrl Toggle goes back to
     private float lensAt; // dioptres
@@ -225,7 +231,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     protected void onDestroy() {
-        thread.quitSafely();
+        if (!leaving) thread.quitSafely();
         super.onDestroy();
     }
 
@@ -291,29 +297,46 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     /** The camera service has ended. It comes back by itself. */
     private void again() {
         stop();
+        shut();
         main.postDelayed(this::start, 1500);
     }
 
     private void stop() {
-        session = null;
-        preview = null;
-        if (camera != null) camera.close();
-        camera = null;
         waiting.clear();
         main.removeCallbacks(telling);
         toTell = false;
         afterFocus = null;
-        halfPressed = pressed = letGo = asked = held = false;
-        countdown = 0;
-        if (settings == null) return;
-        busy(false);
-        column.hold(false);
+        halfPressed = pressed = letGo = asked = held = going = false;
+        countdown = single = 0;
+        if (marks != null) marks.seconds(0);
+        if (column != null) column.hold(false);
+        leaving = session != null && unsaved > 0;
+        if (!leaving) {
+            shut();
+            return;
+        }
+        try {
+            session.stopRepeating();
+        } catch (CameraAccessException | IllegalStateException e) {
+            shut();
+        }
+    }
+
+    private void shut() {
+        session = null;
+        preview = null;
+        if (camera != null) camera.close();
+        camera = null;
+        leaving = false;
+        sent = taken = unsaved = 0;
+        if (column != null) column.busy(0);
+        if (isDestroyed()) thread.quitSafely();
     }
 
     @SuppressWarnings("deprecation") // as above
     private void look() {
         if (photos == null) {
-            photos = ImageReader.newInstance(PHOTO_WIDTH, PHOTO_HEIGHT, ImageFormat.JPEG, 1);
+            photos = ImageReader.newInstance(PHOTO_WIDTH, PHOTO_HEIGHT, ImageFormat.JPEG, 2);
             photos.setOnImageAvailableListener(this::save, background);
         }
         CameraDevice device = camera;
@@ -344,16 +367,19 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** Live view follows the settings from now on. The camera hears it after the screen was drawn, because Android takes some ms for it, and only once if more presses wait. */
     private void tell() {
-        if (toTell || session == null) return;
+        if (toTell || session == null || leaving) return;
         toTell = true;
         main.post(telling);
     }
 
     private void tellNow() {
         toTell = false;
-        if (session == null || isDark()) return;
+        if (session == null || leaving || isDark()) return;
         settings.into(preview, 0);
-        preview.set(CaptureRequest.CONTROL_AE_LOCK, held || halfPressed && settings.focus.value() != Settings.FOCUS_FOLLOW);
+        boolean same = going && Drive.isBracket(settings); // the photos of a bracket only differ by what it changes
+        int half = settings.lockHalf.value();
+        preview.set(CaptureRequest.CONTROL_AE_LOCK, held || same || halfPressed && (half == Settings.HALF_ON || half == Settings.HALF_AUTO && settings.focus.value() != Settings.FOCUS_FOLLOW));
+        preview.set(CaptureRequest.CONTROL_AWB_LOCK, same);
         try {
             session.setRepeatingRequest(preview.build(), new Watch(), main);
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
@@ -379,6 +405,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         @Override
         public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request, TotalCaptureResult result) {
             if (session != s) return;
+            Integer photo = result.get(Settings.TAKEN);
+            if (photo != null && photo > taken) {
+                taken = photo;
+                next();
+            }
             Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
             if (request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_IDLE) asked = false;
             else if (!asked) { // else this picture is from before the camera heard about the focus
@@ -390,6 +421,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             if (lens != null) lensAt = lens;
             frame();
             if (result.getFrameNumber() % 5 != 0) return;
+            if (settings.mode.value() == Settings.AUTO && unsaved == 0 && focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN && recognition.look(result, settings)) {
+                show();
+                tell();
+            }
             Long time = result.get(Settings.PHOTO_TIME);
             Integer iso = result.get(Settings.PHOTO_ISO), off = result.get(Settings.OFF);
             Float aperture = result.get(Settings.PHOTO_APERTURE);
@@ -416,6 +451,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         Keys.Where where = where();
         out.println("a5100 open: " + where + (where == Keys.Where.DIAL ? " " + dial.of().key : where == Keys.Where.FN ? " " + strip.of().key : menu.isOpen() ? " " + menu.where() : ""));
         out.println("a5100 held: " + held);
+        out.println("a5100 unsaved: " + unsaved);
         out.println("a5100 dark: " + isDark());
         out.println("a5100 reviewing: " + (reviewed.getVisibility() == View.VISIBLE));
         for (Setting s : settings.all) out.println("a5100 " + s.key + ": " + s.name());
@@ -430,21 +466,33 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             marks.seconds(0);
             return;
         }
-        if (session == null || busy || !waiting.isEmpty()) return;
+        if (session == null || leaving || afterFocus != null || !waiting.isEmpty()) { // a photo that is only waiting for its file keeps nobody from taking the next one
+            column.say("busy");
+            return;
+        }
         close();
-        int d = settings.drive.value();
-        if (d == Settings.TIMER_2 || d == Settings.TIMER_10) {
-            countdown = d;
+        countdown = Drive.seconds(settings);
+        if (countdown > 0) {
             count();
             return;
         }
-        if (d > Settings.BRACKET) waiting.addAll(Arrays.asList(0, Settings.BRACKET - d, d - Settings.BRACKET));
-        else waiting.add(0);
-        if (!settings.canFocus || focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) next();
+        if (!settings.canFocus || focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) go();
         else {
-            afterFocus = this::next;
+            afterFocus = this::go;
             main.postDelayed(this::focusIsDone, FOCUS_PATIENCE);
         }
+    }
+
+    /** Takes the photos of the drive mode. */
+    private void go() {
+        List<Drive.Photo> photos = Drive.photos(settings);
+        if (settings.drive.value() == Drive.BRACKET_ONE) {
+            waiting.add(photos.get(single));
+            single = (single + 1) % photos.size();
+        } else waiting.addAll(photos);
+        going = true;
+        if (Drive.isBracket(settings)) tell();
+        next();
     }
 
     private void focusIsDone() {
@@ -465,20 +513,28 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 return;
             }
             marks.seconds(0);
-            waiting.add(0);
-            next();
+            go();
         }, 1000);
     }
 
+    /** The next photo, if the camera has taken the last one. The file of that one is still being made, and as many wait as the camera has room for. */
     private void next() {
-        if (busy || session == null || waiting.isEmpty()) return;
-        int brighter = waiting.poll();
+        if (!going || session == null || unsaved > 0 && taken < sent || unsaved >= MOST_PHOTOS) return;
+        if (waiting.isEmpty() && settings.drive.value() == Drive.MANY && pressed) waiting.add(Drive.PLAIN);
+        if (waiting.isEmpty()) {
+            going = false;
+            if (Drive.isBracket(settings)) tell();
+            return;
+        }
         if (toTell) tellNow();
-        busy(true);
+        Drive.Photo photo = waiting.poll();
+        sent++;
+        column.busy(++unsaved);
+        column.say(settings.drive.value() == Drive.BRACKET_ONE ? (single == 0 ? Drive.photos(settings).size() : single) + "/" + Drive.photos(settings).size() : "");
         try {
             CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             b.addTarget(photos.getSurface());
-            settings.into(b, brighter);
+            photo.into(b, settings);
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override
                 public void onCaptureFailed(CameraCaptureSession s, CaptureRequest request, CaptureFailure failure) {
@@ -494,22 +550,20 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             }, main);
         } catch (CameraAccessException | IllegalStateException e) {
             Log.e(TAG, "no photo", e);
-            busy(false);
+            waiting.clear();
+            finished();
         }
     }
 
+    /** A photo was saved, or there will be none. */
     private void finished() {
-        busy(false);
-        if (session == null) return;
-        if (settings.drive.value() == Settings.MANY && pressed && waiting.isEmpty()) waiting.add(0);
+        if (unsaved == 0) return; // it is from before the camera was closed
+        column.busy(--unsaved);
+        if (leaving && unsaved == 0) {
+            shut();
+            start();
+        }
         next();
-    }
-
-    private void busy(boolean b) {
-        busy = b;
-        if (column == null) return;
-        if (b) column.say("");
-        column.busy(b);
     }
 
     /** Writes the photo into Android's photo collection, where Google Photos finds it. Runs beside live view. */
@@ -519,7 +573,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             if (image == null) return;
             ByteBuffer jpeg = image.getPlanes()[0].getBuffer();
             ContentValues v = new ContentValues();
-            v.put(MediaStore.Images.Media.DISPLAY_NAME, "A5100_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".jpg");
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, "A5100_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date()) + ".jpg");
             v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
             v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/Camera");
             v.put(MediaStore.Images.Media.IS_PENDING, 1);
@@ -559,7 +613,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         Bitmap b = new ExifInterface(new ByteArrayInputStream(jpeg)).getThumbnailBitmap();
         if (b == null) return;
         main.post(() -> {
-            if (!resumed || halfPressed || countdown > 0 || isDark() || where() != Keys.Where.PICTURE) return; // the photographer is already doing something else
+            if (!resumed || unsaved > 1 || !waiting.isEmpty() || halfPressed || countdown > 0 || isDark() || where() != Keys.Where.PICTURE) return; // the photographer is already doing something else
             reviewed.setImageBitmap(b);
             reviewed.setVisibility(View.VISIBLE);
             main.removeCallbacks(endReview);
@@ -593,7 +647,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void sleep() {
-        if (session == null || busy || countdown > 0 || halfPressed || !waiting.isEmpty()) { // it works
+        if (session == null || unsaved > 0 || countdown > 0 || halfPressed || !waiting.isEmpty()) { // it works
             awake();
             return;
         }
@@ -624,6 +678,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     /** Another value was chosen. */
     private void changed() {
         settings.shift = 0;
+        settings.preset();
+        single = 0;
         if (dial.of() == settings.distance && settings.assist.value() != 0 && !looking) {
             settings.closer = 2;
             main.removeCallbacks(allAgain);
@@ -668,7 +724,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** It has a value, but the camera chooses it. */
     private void refuse(Setting s) {
-        column.say(s == settings.time ? "set mode S" : s == settings.aperture ? "set mode A" : s == settings.distance ? "set focus MF" : s == settings.area ? "not in MF" : "not in " + settings.mode.name());
+        column.say(s == settings.scene ? "set mode SCN" : s == settings.timer ? "set timer" : s == settings.series || s == settings.step || s == settings.order || s == settings.whiteStep ? "set bracket" : s == settings.drive && s.isHeld() && settings.mode.value() != Settings.SCENE ? "not with HDR"
+                : s == settings.time ? "set mode S" : s == settings.aperture ? "set mode A" : s == settings.distance ? "set focus MF" : s == settings.area ? "not in MF" : "not in " + settings.mode.name());
     }
 
     private void pick(Setting s) {
@@ -724,7 +781,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     // Fingers
 
     private void touchShutter() {
-        if (countdown == 0 && !busy) half(true);
+        if (countdown == 0 && waiting.isEmpty()) half(true);
         take();
         if (countdown == 0) half(false);
     }
@@ -780,6 +837,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         halfPressed = down;
         if (down) close();
         tell();
+        if (held && settings.lock.value() != 0) return; // the focus stays
         trigger(down ? CaptureRequest.CONTROL_AF_TRIGGER_START : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
         if (down && settings.canFocus && settings.focus.value() == Settings.FOCUS_ONCE) focusState = CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN; // until the camera says more
         frame();
@@ -874,8 +932,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 break;
             case Keys.LAST: pick(settings.counts(lastDial) ? lastDial : settings.drive); break;
             case Keys.TIMER:
-                settings.drive.set(settings.drive.value() == Settings.TIMER_10 ? Settings.ONE : Settings.TIMER_10);
-                changed();
+                if (settings.drive.isHeld()) refuse(settings.drive);
+                else {
+                    settings.drive.set(settings.drive.value() == Drive.TIMER ? Drive.ONE : Drive.TIMER);
+                    changed();
+                }
                 break;
             case Keys.AEL_TOGGLE: hold(!held); break;
             case Keys.AEL_HOLD: hold(true); break;
@@ -909,7 +970,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** From autofocus to focus by hand, where the lens stays as it is, and back. */
     private void otherFocus() {
-        if (!settings.canFocus) return;
+        if (!settings.counts(settings.focus)) {
+            refuse(settings.focus);
+            return;
+        }
         boolean byHand = settings.focus.value() == Settings.FOCUS_BY_HAND;
         if (!byHand) {
             autofocus = settings.focus.value();
@@ -919,11 +983,13 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         changed();
     }
 
-    /** The exposure stays as it is, or follows the light again. */
+    /** AEL: the exposure stays as it is now, or follows the light again. If the setting says so, the camera focuses, and the focus stays as well. */
     private void hold(boolean yes) {
+        if (held == yes) return;
         held = yes;
         column.hold(yes);
         tell();
+        if (settings.lock.value() != 0 && !halfPressed) trigger(yes ? CaptureRequest.CONTROL_AF_TRIGGER_START : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
     }
 
     private void reset(boolean everything) {

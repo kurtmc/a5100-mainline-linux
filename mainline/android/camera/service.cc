@@ -71,6 +71,7 @@ enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_AP
     OWN_ISO_LEAST, OWN_ISO_MOST,
     OWN_NOISE,
     OWN_RANGE,
+    OWN_WARMER, OWN_TIME_FIRST, OWN_TIME_MOST, OWN_TAKEN, OWN_MOVING, OWN_BACKLIT,
     OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE,
     OWN_ZEBRA,
     OWN_END };
@@ -79,6 +80,8 @@ static const struct { const char* name; int type; char use; } OWN[] = {  // use:
     {"isoLeast", TYPE_INT32, 'q'}, {"isoMost", TYPE_INT32, 'q'},
     {"noise", TYPE_INT32, 'q'},
     {"range", TYPE_INT32, 'q'},
+    {"warmer", TYPE_INT32, 'q'}, {"timeFirst", TYPE_INT32, 'q'}, {"timeMost", TYPE_INT32, 'q'}, {"taken", TYPE_INT32, 'r'},  // as in shared.h, times in us. taken: photos of this app that need the sensor no more
+    {"moving", TYPE_INT32, 'r'}, {"backlit", TYPE_INT32, 'r'},
     {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
     {"able", TYPE_INT32, 'c'},
     {"zebra", TYPE_INT32, 'q'},
@@ -258,6 +261,7 @@ static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     for (uint32_t t : {OWN_ISO_LEAST, OWN_ISO_MOST}) p.set<int32_t>(t, {0});
     p.set<int32_t>(OWN_NOISE, {NOISE_NORMAL});
     p.set<int32_t>(OWN_RANGE, {RANGE_OFF});
+    for (uint32_t t : {OWN_WARMER, OWN_TIME_FIRST, OWN_TIME_MOST}) p.set<int32_t>(t, {0});
     p.set<float>(OWN_APERTURE, {0});
     p.set<int32_t>(OWN_ZEBRA, {0});
     p.bytes(ANDROID_CONTROL_AE_LOCK, {0});
@@ -344,25 +348,42 @@ class Hardware {
         std::atomic_thread_fence(std::memory_order_acquire);
         return last ? reinterpret_cast<uint8_t*>(shared) + LIVE_START + size_t(shared->width) * shared->height * 2 * (last % LIVE_PICTURES) : nullptr;
     }
-    // Takes a photo. Returns the size of the JPEG, or a negative number.
-    int photo(uint8_t* to, int room, const live_wish& w, const std::atomic<bool>& stop) {
-        unsigned number = shared->photo_wanted + 1;
-        memcpy(const_cast<live_wish*>(&shared->photo), &w, sizeof w);
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-        shared->photo_wanted = number;
-        for (int64_t end = now() + 60000000000ll; shared->photo_done != number;) {
-            if (shared->photo_error == number || stop || now() > end) return -1;
+    // Asks for a photo and returns its number, or 0. The camera takes it while the files of the photos before it are still made. Android has a buffer for each photo that it asks for, LIVE_PHOTOS in all,
+    // so there is a place for it, unless an app has gone and left photos behind.
+    unsigned ask(const live_wish& w, const std::atomic<bool>& stop) {
+        while (shared->photo_wanted - shared->photo_done >= LIVE_PHOTOS) {
+            if (stop) return 0;
             shared->wanted++;
             usleep(10000);
         }
-        int fd = ::open(FOLDER "photo.jpg", O_RDONLY | O_CLOEXEC), got = 0;
+        unsigned number = shared->photo_wanted + 1;
+        unlink(file(number).c_str());
+        memcpy(const_cast<live_wish*>(&shared->photo[number % LIVE_PHOTOS]), &w, sizeof w);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        shared->photo_wanted = number;
+        return number;
+    }
+    // Waits for its file. Returns the size of the JPEG, or a negative number.
+    int photo(unsigned number, uint8_t* to, int room, const std::atomic<bool>& stop) {
+        for (int64_t end = now() + 90000000000ll; !number || int(shared->photo_done - number) < 0;) {
+            if (!number || stop || now() > end) return -1;
+            shared->wanted++;
+            usleep(10000);
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (shared->photo_error[number % LIVE_PHOTOS] == number) return -1;
+        int fd = ::open(file(number).c_str(), O_RDONLY | O_CLOEXEC), got = 0;
         if (fd < 0) return -1;
         for (ssize_t n; got < room && (n = read(fd, to + got, room - got)) > 0;) got += n;
         close(fd);
+        unlink(file(number).c_str());  // it lies in memory
         return got && got < room ? got : -1;
     }
+    static std::string file(unsigned number) { return FOLDER "photo-" + std::to_string(number % LIVE_PHOTOS) + ".jpg"; }
+    unsigned taken() { return shared->photo_taken; }
 };
 static Hardware hardware;
+static_assert(sizeof(live_shared) <= LIVE_START);
 
 // What an app asks for, in the camera program's words
 
@@ -400,7 +421,7 @@ static live_wish wish_of(const Settings& s, const live_wish& before, const live_
         w.time_us = s.get<int64_t>(OWN_TIME, 0) / 1000;
         w.iso = s.get<int32_t>(OWN_ISO, 0);
         w.aperture = s.get<float>(OWN_APERTURE, 0) * 100 + .5f;
-        w.brighter = std::min(std::max(s.get<int32_t>(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0), -MOST_STEPS), +MOST_STEPS);
+        w.brighter = std::min(std::max(s.get<int32_t>(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0), -2 * MOST_STEPS), +2 * MOST_STEPS);  // a bracket goes on from there
         if (s.get<uint8_t>(ANDROID_CONTROL_AE_LOCK, 0)) w.hold |= HOLD_EXPOSURE;
     }
     bool single = s.get<uint8_t>(ANDROID_FLASH_MODE, ANDROID_FLASH_MODE_OFF) == ANDROID_FLASH_MODE_SINGLE;
@@ -425,6 +446,8 @@ static live_wish wish_of(const Settings& s, const live_wish& before, const live_
     w.zoom = s.get<int32_t>(OWN_ZOOM, 0);
     w.lines = s.get<int32_t>(OWN_LINES, 0);
     w.half = s.get<int32_t>(OWN_HALF, 0);
+    w.warmer = s.get<int32_t>(OWN_WARMER, 0);
+    w.time_first = s.get<int32_t>(OWN_TIME_FIRST, 0), w.time_most = s.get<int32_t>(OWN_TIME_MOST, 0);
     int closer = s.get<int32_t>(OWN_CLOSER, 0);  // how much << 24, across << 12, down
     w.closer = closer >> 24, w.closer_x = closer >> 12 & 0xfff, w.closer_y = closer & 0xfff;
     w.quality = s.get<uint8_t>(ANDROID_JPEG_QUALITY, 95);
@@ -515,7 +538,7 @@ class Session : public BnCameraDeviceSession {
         std::vector<uint8_t> settings;
         struct Out { int stream; int64_t id; std::shared_ptr<Mapped> to; ndk::ScopedFileDescriptor fence; };
         std::vector<Out> outs;
-        live_wish wish;
+        unsigned photo;  // its number for the camera program
     };
     std::shared_ptr<ICameraDeviceCallback> android;
     std::mutex lock;
@@ -529,6 +552,7 @@ class Session : public BnCameraDeviceSession {
     std::thread worker, saver;
     unsigned last = 0;
     bool finger = false;
+    unsigned first_photo = 0, last_photo = 0;  // the numbers of this session's photos
 
     void error(int frame, int stream, ErrorCode code) {
         NotifyMsg m;
@@ -572,6 +596,10 @@ class Session : public BnCameraDeviceSession {
         if (w.focus == FOCUS_ONCE) return ANDROID_CONTROL_AF_STATE_INACTIVE;
         return is.focus == FOCUS_SEARCHES ? ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN : is.focus == FOCUS_SHARP ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED : ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED;
     }
+    int taken() {
+        int n = first_photo ? int(hardware.taken() - first_photo) + 1 : 0;
+        return std::min(std::max(n, 0), int(last_photo - first_photo) + 1);
+    }
     void serve(Work& w) {
         const camera_metadata_t* asked = reinterpret_cast<const camera_metadata_t*>(w.settings.data());
         Settings settings{asked};
@@ -604,6 +632,9 @@ class Session : public BnCameraDeviceSession {
         m.set<int32_t>(OWN_PHOTO_ISO, {int32_t(is.photo_iso)});
         m.set<float>(OWN_PHOTO_APERTURE, {is.photo_aperture / 100.f});
         m.set<int32_t>(OWN_OFF, {is.off});
+        m.set<int32_t>(OWN_TAKEN, {taken()});
+        m.set<int32_t>(OWN_MOVING, {int32_t(is.moving)});
+        m.set<int32_t>(OWN_BACKLIT, {is.backlit});
         m.set<float>(OWN_FOCAL, {is.focal / 10.f});
         m.set<int32_t>(OWN_FLASH_READY, {int32_t(is.flash_ready)});
         m.put(OWN_BARS, is.bars, LIVE_BARS);
@@ -624,8 +655,12 @@ class Session : public BnCameraDeviceSession {
                 poll(&p, 1, 3000);
             }
             if (good && o.to->format == HAL_PIXEL_FORMAT_BLOB) {
+                madvise(o.to->at, o.to->size, MADV_REMOVE);  // the memory of the photo that was in this buffer, until the new one comes
+                unsigned number = hardware.ask(wish, flushing);
+                if (number) last_photo = number;
+                if (!first_photo) first_photo = number;
                 std::lock_guard<std::mutex> l(lock);
-                Work photo{w.number, {}, {}, wish};
+                Work photo{w.number, {}, {}, number};
                 photo.outs.push_back(std::move(o));
                 photos.push_back(std::move(photo));
                 news.notify_all();
@@ -647,11 +682,11 @@ class Session : public BnCameraDeviceSession {
     void save(Work& w) {
         const Work::Out& o = w.outs[0];
         int64_t start = now();
-        CameraBlob end{CameraBlobId::JPEG, flushing ? -1 : hardware.photo(o.to->at, o.to->size - int(sizeof(CameraBlob)), w.wish, flushing)};
+        CameraBlob end{CameraBlobId::JPEG, flushing ? -1 : hardware.photo(w.photo, o.to->at, o.to->size - int(sizeof(CameraBlob)), flushing)};
         bool good = end.blobSizeBytes > 0;
         if (good) memcpy(o.to->at + o.to->width - sizeof end, &end, sizeof end);  // Android looks for it at the end of the width it asked for
         else error(w.number, o.stream, ErrorCode::ERROR_BUFFER);
-        SAY("photo: %d bytes after %lld ms", end.blobSizeBytes, (long long)(now() - start) / 1000000);
+        SAY("photo %u: %d bytes after %lld ms", w.photo, end.blobSizeBytes, (long long)(now() - start) / 1000000);
         CaptureResult r = result(w.number);
         r.outputBuffers.push_back(answer(o, good));
         send(r);
@@ -723,7 +758,7 @@ class Session : public BnCameraDeviceSession {
             h.overrideFormat = s.format == PixelFormat::IMPLEMENTATION_DEFINED ? PixelFormat::RGBA_8888 : s.format;
             h.producerUsage = BufferUsage::CPU_WRITE_OFTEN;
             h.consumerUsage = BufferUsage(0);
-            h.maxBuffers = blob ? 1 : 3;
+            h.maxBuffers = blob ? LIVE_PHOTOS : 3;
             h.overrideDataSpace = s.dataSpace;
             h.supportOffline = false;
             out->push_back(h);
@@ -760,7 +795,7 @@ class Session : public BnCameraDeviceSession {
         for (auto& r : requests) {
             if (!r.settings.metadata.empty()) settings = r.settings.metadata;
             if (settings.empty() || r.outputBuffers.empty() || r.inputBuffer.streamId >= 0) return refuse(Status::ILLEGAL_ARGUMENT);
-            Work w{r.frameNumber, settings, {}, {}};
+            Work w{r.frameNumber, settings, {}, 0};
             for (auto& b : r.outputBuffers) {
                 auto& known = buffers[{b.streamId, b.bufferId}];
                 if (!b.buffer.fds.empty()) known = std::make_shared<Mapped>(b.buffer);

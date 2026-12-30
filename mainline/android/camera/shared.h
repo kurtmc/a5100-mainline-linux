@@ -1,7 +1,7 @@
 /*
  * What the camera program (outside Android, it works the hardware) and the camera service (inside Android) share: a folder on a RAM disk with
  *   live       this structure, then three pictures of live view, from LIVE_START on
- *   photo.jpg  the last photo. The camera program writes another file and renames it.
+ *   photo-K.jpg  finished photos. Number n has K = n % LIVE_PHOTOS. The camera program writes another file and renames it, the reader deletes it.
  */
 #pragma once
 #define LINES_16_9 3376	/* as Sony's software does it */
@@ -9,6 +9,7 @@
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 #define LIVE_BARS 64
+#define LIVE_PHOTOS 6	/* so many can be on their way at once, from the wish to the finished file */
 
 enum { METER_ALL, METER_CENTRE, METER_SPOT };
 enum { HOLD_EXPOSURE = 1, HOLD_WHITE = 2 };
@@ -36,7 +37,9 @@ struct live_wish {
 	int zoom;				/* 1: closer, 2: closer and fast, -1 and -2: wider, 0: rests */
 	unsigned int quality;			/* of the photo's JPEG file */
 	unsigned int lines;			/* of the photo, from its middle: LINES_16_9. Anything else: all */
-	unsigned int half;			/* 1: the photo gets half of the width and height */
+	unsigned int half;			/* 1: the photo gets half of the width and height. 2: 4240x2832, the size M */
+	int warmer;				/* the photo's white balance: so many mired away from the one above, below 0 for colder */
+	unsigned int time_first, time_most;	/* for what the camera decides. In the dark it raises the ISO before it makes the time longer than time_first. 0: its own choice */
 	unsigned int closer, closer_x, closer_y;	/* 2 to 8: live view shows a part, so many times larger, around this place in thousandths. The exposure is not measured meanwhile */
 };
 
@@ -47,6 +50,8 @@ struct live_state {
 	int off, settled;					/* how much brighter than metered it would become, thirds of a stop. settled: it stays like this */
 	unsigned int focus, focus_number, distance;		/* FOCUS_RESTS and so on, and the last focus_start that this is about */
 	unsigned int focal, flash_ready;			/* focal: tenths of a millimetre */
+	unsigned int moving;					/* thousandths of the picture that changed since the last measurement */
+	int backlit;						/* the middle is so many thirds of a stop darker than a bright rest */
 	unsigned int bars[LIVE_BARS];				/* how many points of the picture are how bright */
 };
 
@@ -62,9 +67,10 @@ struct live_shared {
 	/* The service writes these. */
 	volatile unsigned int wanted;		/* counts up while somebody looks at live view */
 	volatile unsigned int wishes;		/* one more before and after each change of "wish": odd while it is not complete */
-	volatile struct live_wish wish, photo;	/* for live view, and for the photo that is wanted next */
-	volatile unsigned int photo_wanted;	/* one more for each photo, after "photo" was filled in */
-	/* The camera program answers here. */
-	volatile unsigned int photo_done;	/* photo_wanted of the photo that is finished */
-	volatile unsigned int photo_error;	/* the same, if it did not work */
+	volatile struct live_wish wish, photo[LIVE_PHOTOS];	/* for live view, and for the photos: number n has [n % LIVE_PHOTOS] */
+	volatile unsigned int photo_wanted;	/* one more for each photo, after its wish was filled in. Never more than LIVE_PHOTOS above photo_done */
+	/* The camera program answers here. Photos are taken and finished in the order of their numbers. */
+	volatile unsigned int photo_taken;	/* the last one that needs the sensor no more, whether it worked or not */
+	volatile unsigned int photo_done;	/* the last one that is finished, whether it worked or not */
+	volatile unsigned int photo_error[LIVE_PHOTOS];	/* [n % LIVE_PHOTOS] is n if number n did not work. Then there is no file */
 };

@@ -39,7 +39,7 @@ final class Views {
         private final Pick pick;
         private final Runnable take, look;
         private String message = "";
-        private boolean busy;
+        private int busy;
         private Bitmap last;
         private int looked = -1;
         private boolean held;
@@ -86,9 +86,10 @@ final class Views {
             postInvalidate();
         }
 
-        void busy(boolean b) {
-            if (busy == b) return;
-            busy = b;
+        /** So many photos are not saved yet. */
+        void busy(int photos) {
+            if (busy == photos) return;
+            busy = photos;
             postInvalidate();
         }
 
@@ -114,9 +115,10 @@ final class Views {
             text.setStrokeWidth(4);
             c.drawCircle(x, BUTTON, 34, text);
             text.setStyle(Paint.Style.FILL);
-            text.setColor(busy ? 0xff804000 : 0xffe07000);
+            text.setColor(busy > 0 ? 0xff804000 : 0xffe07000);
             c.drawCircle(x, BUTTON, 27, text);
-            c.drawText("", 0, 0, text);
+            text.setColor(Color.WHITE);
+            if (busy > 0) c.drawText(Integer.toString(busy), x, BUTTON + 7, text);
             small.setColor(Color.LTGRAY);
             c.drawText(message, x, BUTTON + 51, small);
             Bitmap b = last;
@@ -150,7 +152,7 @@ final class Views {
             super(c);
             this.settings = settings;
             this.pick = pick;
-            all = new Setting[] {settings.drive, settings.focus, settings.area, settings.distance, settings.flash, settings.metering, settings.white, settings.kelvin};
+            all = new Setting[] {settings.scene, settings.drive, settings.focus, settings.area, settings.distance, settings.flash, settings.metering, settings.white, settings.kelvin};
         }
 
         /** Draws again, if a setting changed what it shows. */
@@ -159,9 +161,9 @@ final class Views {
             names = new ArrayList<>();
             now.clear();
             for (Setting s : all) {
-                if (!settings.counts(s) || s == settings.white && at == null && settings.counts(settings.kelvin)) continue;
+                if (!settings.counts(s) && !(at == null && s.isHeld()) || s == settings.white && at == null && settings.counts(settings.kelvin)) continue;
                 now.add(s);
-                names.add(s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name());
+                names.add(s == settings.drive ? Drive.name(settings) : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name());
             }
             if (!names.equals(before)) invalidate();
         }
@@ -171,6 +173,7 @@ final class Views {
             if (yes == (at != null)) return;
             at = yes ? settings.drive : null;
             look();
+            if (yes && !now.contains(at)) at = now.get(0); // a scene has chosen it
             invalidate();
         }
 
@@ -300,6 +303,7 @@ final class Views {
         void look() {
             long now = settings.grid.at() * 31L + settings.shape.at();
             now = (now * 31 + settings.area.at()) * 31 + settings.info.at();
+            now = now * 31 + (settings.mode.value() == Settings.AUTO && settings.recognised != null ? settings.recognised.name.hashCode() : 0);
             now = ((now * 11 + settings.closer) * 1001 + settings.closerX) * 1001 + settings.closerY;
             if (now != looked) invalidate();
             else if (colour != 0) {
@@ -366,6 +370,14 @@ final class Views {
                     float y = h / 2f + (i / (float) n - .5f) * high;
                     c.drawLine(0, y, w, y, line);
                 }
+            }
+            if (settings.mode.value() == Settings.AUTO && settings.recognised != null) {
+                line.setStyle(Paint.Style.FILL);
+                line.setTextSize(17);
+                line.setColor(Color.WHITE);
+                c.drawText(settings.recognised.name, CameraActivity.FREE_WIDTH - 50, Strip.HEIGHT + 22, line);
+                line.setTextSize(90);
+                line.setStyle(Paint.Style.STROKE);
             }
             if (colour != 0) {
                 place();
