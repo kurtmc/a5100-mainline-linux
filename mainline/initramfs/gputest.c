@@ -5,6 +5,7 @@
 #include "divide.h"
 #include "../drivers/sugilite/sugilite_drm.h"
 #include <linux/sync_file.h>
+#include <linux/dma-buf.h>
 
 #define ROOM	(8u << 20)
 
@@ -21,7 +22,7 @@ static unsigned int us(void)
 	return (unsigned int)t[0] * 1000000u + divide((unsigned int)t[1], 1000);
 }
 
-static int may_fail;
+static int may_fail, chained;
 
 /* Starts a job and waits for it. The time in microseconds. If one fails, there is no point in going on. */
 static unsigned int run(struct drm_sugilite_submit *job, const char *what)
@@ -220,6 +221,116 @@ static void speed(void)
 	t = copy(LINES, 4 * 1048576, 368 << 16 | 640, 368 << 16 | 640, SUGILITE_COPY_TO(SUGILITE_RGBA4), "screen to RGBA4"); printf("screen, 640x368, from tiles to RGBA4 lines in %u us\n", t);
 }
 
+/* Several steps in one job: each needs what the one before it wrote, so that they cannot run in another order or at once. Many times, because the pause between two steps is short. */
+static unsigned int last_step(unsigned int i) { return i < 0x400 ? 0x11ab11ef : 0; }
+static int submit_steps(struct drm_sugilite_step *steps, unsigned int count, const char *what)
+{
+	struct drm_sugilite_submit_steps job = { .steps = (unsigned long)steps, .count = count, .flags = SUGILITE_FENCE_OUT };
+
+	if (ioctl(fd, DRM_IOCTL_SUGILITE_SUBMIT_STEPS, &job))
+		printf("BAD  %s: refused, error %d\n", what, errno), exit(1);
+	return job.fence_fd;
+}
+static void ended(int fence, const char *what)
+{
+	struct sync_file_info info = { .num_fences = 0 };
+	struct pollfd p = { .fd = fence, .events = POLLIN };
+
+	if (poll(&p, 1, 5000) != 1 || ioctl(fence, SYNC_IOC_FILE_INFO, &info) || (info.status != 1 && !may_fail))
+		printf("BAD  %s: the job failed, status %d\n", what, info.status), exit(1);
+	close(fence);
+}
+static void steps(void)
+{
+	unsigned int a = memory.address, size = height << 16 | width, wrong = bad, t, first, second;
+	struct drm_sugilite_step fills[4] = {
+		{ .kind = SUGILITE_FILL, .fill = { a, a + 0x2000, 0, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } },
+		{ .kind = SUGILITE_FILL, .fill = { a, a + 0x1000, 0x11111111, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } },
+		{ .kind = SUGILITE_FILL, .fill = { a, a + 0x1000, 0x89abcdef, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(5) } },
+	};
+	struct drm_sugilite_step mixed[4] = {
+		{ .kind = SUGILITE_FILL, .fill = { a + TILES, a + BACK + 0x100000, 0, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } },
+		{ .kind = SUGILITE_COPY, .copy = { a + LINES, a + TILES, size, size, SUGILITE_COPY_TO_TILES } },
+		{ .kind = SUGILITE_COPY, .copy = { a + TILES, a + BACK, size, size, 0 } },
+		{ .kind = SUGILITE_FILL, .fill = { a + TILES, a + TILES + 0x1000, 0, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } },
+	};
+
+	for (unsigned int i = 0; i < width * height; i++)
+		at[LINES / 4 + i] = lined(i);
+	for (int i = 0; i < 200 && bad == wrong; i++) {
+		first = submit_steps(fills, 3, "fills"); second = submit_steps(mixed, 4, "fill, copy, copy, fill");	/* the second one waits in the chip's driver */
+		ended(first, "fills"); ended(second, "fill, copy, copy, fill");
+		if (i == 199 || at[0] != last_step(0) || at[0x3ff] != last_step(0x3ff) || at[0x400] || at[BACK / 4 + width * height - 1] != lined(width * height - 1)) {
+			check("three fills in one job", 0, 0x800, last_step);
+			check("fill, copy to tiles, copy to lines, fill in one job", BACK, width * height, lined);
+		}
+	}
+	t = us();
+	for (int i = 0; i < 100; i++)
+		ended(submit_steps(fills, 3, "fills"), "fills");
+	printf("time of a job with three small fills: %u us\n", divide(us() - t, 100));
+	fills[2].fill.end = 0;
+	struct drm_sugilite_submit_steps job = { .steps = (unsigned long)fills, .count = 3 };
+	result("a job with a wrong step is refused", !ioctl(fd, DRM_IOCTL_SUGILITE_SUBMIT_STEPS, &job), 0, 0, 1);
+}
+
+/* A shared picture that holds tiles becomes lines when the processor asks for it, also in another program */
+static unsigned int (*at_lines)(unsigned int);
+static unsigned int untiled(unsigned int bytes, int share)
+{
+	struct drm_sugilite_gem_new a = { .size = 640 * 368 * 4, .flags = SUGILITE_BO_CACHED };
+	struct drm_prime_handle p = { .flags = O_CLOEXEC | O_RDWR };
+	struct dma_buf_sync begin = { DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ }, end = { DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ };
+	unsigned int format = bytes == 2 ? SUGILITE_RGBA4 : SUGILITE_RGBA8, words = 640 * 368 * bytes >> 2, wrong = 0, t;
+	volatile unsigned int *m;
+
+	width = 640; height = 368; at_lines = bytes == 2 ? lined_4444 : lined;
+	if (ioctl(fd, DRM_IOCTL_SUGILITE_GEM_NEW, &a) || (p.handle = a.handle, ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &p)))
+		printf("BAD  no shared picture, error %d\n", errno), exit(1);
+	m = mmap(0, a.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, a.offset);
+	struct drm_sugilite_gem_info blank = { .handle = a.handle }, before = blank, after = blank;
+	struct drm_sugilite_gem_tiles tiles = { .handle = a.handle, .tiles = 368 << 16 | 640, .bytes = bytes };
+	struct drm_sugilite_gem_sync sync = { .handle = a.handle, .to = SUGILITE_SYNC_FOR_CPU, .size = a.size };
+	ioctl(fd, DRM_IOCTL_SUGILITE_GEM_INFO, &blank);
+	for (unsigned int i = 0; i < words; i++)
+		at[LINES / 4 + i] = at_lines(i);
+	wrong += !!ioctl(fd, DRM_IOCTL_SUGILITE_GEM_TILES, &tiles);
+	struct drm_sugilite_submit job = { .kind = SUGILITE_COPY, .copy = { memory.address + LINES, a.address, 368 << 16 | 640, 368 << 16 | 640, SUGILITE_COPY_FROM(format) | SUGILITE_COPY_TO(format) | SUGILITE_COPY_TO_TILES } };
+	run(&job, "to a shared picture");
+	ioctl(fd, DRM_IOCTL_SUGILITE_GEM_INFO, &before);
+	t = us();
+	wrong += !!(share ? ioctl(p.fd, DMA_BUF_IOCTL_SYNC, &begin) : ioctl(fd, DRM_IOCTL_SUGILITE_GEM_SYNC, &sync));
+	t = us() - t;
+	for (unsigned int i = 0; i < words; i++)
+		wrong += m[i] != at_lines(i);
+	if (share) wrong += !!ioctl(p.fd, DMA_BUF_IOCTL_SYNC, &end);
+	ioctl(fd, DRM_IOCTL_SUGILITE_GEM_INFO, &after);
+	printf("     %u bytes a point: 640x368 to lines in %u us\n", bytes, t);
+	wrong += (blank.tiles != SUGILITE_BLANK) + (before.tiles != tiles.tiles) + (after.tiles != 0);
+	tiles.tiles = 4000 << 16 | 640;	/* larger than its memory */
+	wrong += !ioctl(fd, DRM_IOCTL_SUGILITE_GEM_TILES, &tiles);
+	tiles.tiles = 368 << 16 | 640; tiles.handle = memory.handle;	/* not cached */
+	wrong += !ioctl(fd, DRM_IOCTL_SUGILITE_GEM_TILES, &tiles);
+	munmap((void *)m, a.size); close(p.fd);
+	struct drm_gem_close c = { .handle = a.handle };
+	ioctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
+	return wrong;
+}
+static void newer(void)
+{
+	struct drm_version v = { 0 };
+
+	if (ioctl(fd, DRM_IOCTL_VERSION, &v) || v.version_minor < 1) {
+		printf("     version 1.0 of the driver: no jobs with several steps, no tiles in shared pictures\n");
+		return;
+	}
+	chained = 1;
+	steps();
+	result("tiles of 4 bytes become lines", untiled(4, 0), 0, 0, 0);
+	result("tiles of 2 bytes become lines", untiled(2, 0), 0, 0, 0);
+	result("tiles become lines for who has only the file", untiled(4, 1), 0, 0, 0);
+}
+
 /* A list that never ends, for tools/fake_gpu.c only. The driver has to restart the chip and go on. */
 static void hang(void)
 {
@@ -231,6 +342,15 @@ static void hang(void)
 	t = run(&job, "list that hangs");
 	may_fail = 0;
 	result("the driver ends a job that hangs", t < 1500000 || t > 4500000, 0, t, 2000000);
+	if (chained) {	/* the one behind it, which the chip's driver has already, may fail but has to end */
+		struct drm_sugilite_step s[2] = { { .kind = SUGILITE_FILL, .fill = { memory.address + 0x1000, memory.address + 0x2000, 1, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } }, { .kind = SUGILITE_DRAW, .draw = { memory.address, 2 } } };
+		int first = submit_steps(s, 2, "fill and list that hangs"), second = submit_steps(s, 1, "fill behind it");
+
+		may_fail = 1;
+		ended(first, "fill and list that hangs"); ended(second, "fill behind it");
+		may_fail = 0;
+		result("the job behind one that hangs ends, too", 0, 0, 0, 0);
+	}
 	at[0] = 0;
 	job.draw.count = 8;
 	for (int i = 0; i < 100; i++)
@@ -284,6 +404,7 @@ int main(int argc, char **argv)
 	}
 	copies(64, 32);
 	copies(640, 368);
+	newer();
 	window();
 	plain();
 	speed();

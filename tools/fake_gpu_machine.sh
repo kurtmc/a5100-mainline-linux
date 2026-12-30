@@ -6,11 +6,12 @@ p=$(cd "$(dirname "$0")/.." && pwd); t=$p/vendor/hosttools/root; o=$1; mb=$2; nd
 mkdir -p "$o/cpio/gpu"; at=$(printf '%x' $((0x40000000 + (mb - 2) * 0x100000))); echo "0x$at" > "$o/REGISTERS"
 "$ndk/clang" --target=armv7a-linux-androideabi33 -static -O2 -Wall "$p/tools/fake_gpu.c" -o "$o/cpio/gpu/fake_gpu"
 cp "$p"/build/k-virt/drivers/gpu/drm/{scheduler/gpu-sched,drm_dma_helper,sugilite/sugilite}.ko "$o/cpio/gpu/"
+[ -z "${CHIP_DRIVER:-}" ] || cp "$CHIP_DRIVER" "$o/cpio/gpu/sugilite.ko"	# another one than that of the kernel's build
 cc -O2 -w "$p"/tools/fake_gpu_host.c "$p"/mainline/mesa/chip/chip.c -o "$p/build/gpu/fake_gpu_host" -lm
 cat > "$o/cpio/gpu/start.sh" <<I
 #!/bin/busybox sh
 /gpu/fake_gpu 0x$at 0x08000000 132 &
-sleep 1; insmod /gpu/gpu-sched.ko; insmod /gpu/drm_dma_helper.ko; insmod /gpu/sugilite.ko
+sleep 1; insmod /gpu/gpu-sched.ko; insmod /gpu/drm_dma_helper.ko; insmod /gpu/sugilite.ko ${CHIP_WORDS:-}
 I
 (cd "$o/cpio" && find . | cpio -o -H newc -R 0:0 2> /dev/null) > "$o/gpu.cpio"
 LD_LIBRARY_PATH=$t/usr/lib "$t/usr/bin/qemu-system-arm" -L "$t/usr/share/qemu" -M virt,highmem=off,dumpdtb="$o/virt.dtb" -cpu cortex-a15,neon=off,vfp-d32=off -smp 4 -m "$mb" -display none 2> /dev/null; dtc -q -I dtb -O dts "$o/virt.dtb" > "$o/virt.dts"
