@@ -10,6 +10,7 @@ bench.py count LIBRARY.so [scroll|ripple] [LINES] [FIRST LAST]  instructions and
 The milliseconds are worked out: 2 ns for an instruction, 43 ns for a line of memory from the big cache, 185 ns for one from the memory. Each picture begins with empty caches. They
 are good for comparing two libraries, they are not the time on the camera.
 
+LIBC=FILE: with another libc.so.
 Needs build/qemu-arm, QEMU's emulator for single programs with plugins: vendor/qemu/src/configure --target-list=arm-linux-user --static --enable-plugins. What is not there is said."""
 import bisect, collections, os, re, shutil, subprocess, sys, tempfile, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -118,7 +119,7 @@ def translated(path):
 def run(path, *what, plugin=None):
     """Runs hwui_bench with a library. Untranslated libraries get a processor that has NEON."""
     command = ["bwrap", "--unshare-pid", "--bind", ROOT, "/", "--bind", f"{ROOT}/system/apex", "/apex", "--dev", "/dev", "--proc", "/proc", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
-               "--symlink", "usr/lib64", "/lib64", "--bind", f"{P}/build", f"{P}/build", "--ro-bind", os.path.abspath(path), PATH, "--setenv", "LD_LIBRARY_PATH", "/system/lib", "--setenv", "ANDROID_ROOT", "/system",
+               "--symlink", "usr/lib64", "/lib64", "--bind", f"{P}/build", f"{P}/build", "--ro-bind", os.path.abspath(path), PATH, *(["--ro-bind", os.path.abspath(os.environ["LIBC"]), "/apex/com.android.runtime/lib/bionic/libc.so"] if "LIBC" in os.environ else []), "--setenv", "LD_LIBRARY_PATH", "/system/lib", "--setenv", "ANDROID_ROOT", "/system",
                "--setenv", "ANDROID_DATA", "/data", "--unsetenv", "LD_PRELOAD", "--setenv", "DEBUGGERD", f"{hooks.names(nt.Elf(data(f'{ROOT}/system/apex/com.android.runtime/bin/linker')))['__dl_debuggerd_init']:x}"]
     parts = nt.Elf(data(path)).loads
     command += ["--setenv", "STUBS_AT", f"{parts[-1][2] if translated(path) else 0xf000000:x}", os.path.realpath(f"{P}/build/qemu-arm"), *(["-plugin", plugin] if plugin else []),
