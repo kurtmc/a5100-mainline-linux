@@ -320,20 +320,25 @@ class Machine:
     def saved(self):
         return int(self.android("ls /data/media/0/DCIM/Camera /data/media/0/DCIM/Card/*MSDCF 2> /dev/null | grep -ci jpg").split()[-1])
 
-    def hold(self, enough):
-        """The shutter button stays down until there are enough photos. "volumedown" is the one that both QEMU and the app know."""
+    def key(self, name, *downs):
+        """A key of the machine itself, with QEMU's name for it, goes down (True) or up (False). That comes at once. "input keyevent" starts a Java program, which takes up to 20 s on a busy computer."""
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(f"{a.ROOT}/{self.name}.qmp")
             answers = s.makefile()
             answers.readline()
-            before = len(self.printed())
-            for down in None, True, False:
-                key = dict(type="key", data=dict(down=down, key=dict(type="qcode", data="volumedown")))
+            for down in None, *downs:
+                key = dict(type="key", data=dict(down=down, key=dict(type="qcode", data=name)))
                 s.sendall(json.dumps(dict(execute="qmp_capabilities") if down is None else {"execute": "input-send-event", "arguments": dict(events=[key])}).encode() + b"\n")
                 answers.readline()
-                stop = until(10)
-                while down and len(self.printed()) < before + enough and time.time() < stop:
-                    time.sleep(0.2)
+
+    def hold(self, enough):
+        """The shutter button stays down until there are enough photos. "volumedown" is the one that both QEMU and the app know."""
+        before = len(self.printed())
+        self.key("volumedown", True)
+        stop = until(10)
+        while len(self.printed()) < before + enough and time.time() < stop:
+            time.sleep(0.2)
+        self.key("volumedown", False)
 
     def several(self, case, keys, do, least):
         """At least so many photos come from what "do" does. All of them are saved, and most were taken while the file of another one was still being made: a file takes 12 s here."""
@@ -364,10 +369,10 @@ class Machine:
         """A press as soon as the camera has taken the photo before it. The app remembers only one press that comes earlier."""
         before = len(self.printed())
         for i in range(photos):
-            self.shell("input keyevent KEYCODE_CAMERA")
+            self.key("volumedown", True, False)
             self.come(before + i + 1)
         for key in then:
-            self.shell(f"input keyevent KEYCODE_{key}")
+            self.key(key, True, False)
 
     def cont(self):
         return self.several("cont", pick("P", drive=1), lambda: self.hold(6), 6)
@@ -377,7 +382,7 @@ class Machine:
 
     def away(self):
         """Playback comes before the files are ready."""
-        return self.several("away", [], lambda: self.quickly(2, "MEDIA_PLAY_PAUSE"), 2)
+        return self.several("away", [], lambda: self.quickly(2, "audioplay"), 2)
 
     def service(self):
         """Android's camera service ends while live view runs, and needs longer to come back than the app waits at first. Live view and photos come back by themselves."""
