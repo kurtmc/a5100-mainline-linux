@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Does a changed library answer as the original does, bit by bit? library_test.py ROOT BEFORE AFTER [LIBRARY ..]
 
-Runs library_answers.c in an Android in ROOT, with libz, libpng, libcrypto and libm (or the ones named), and compares what it prints with the files of the folder BEFORE and with those of AFTER. In both have to be the libraries and
-libc.so, libdl.so, libc++.so and linker: BEFORE holds Android's own ones, which run on a processor with NEON. ROOT is the one that tools/hwui_bench makes: it has
+Runs library_answers.c in an Android in ROOT, with libz, libpng, libcrypto and libm (or the ones named: also libopus, libharfbuzz_ng and libaudioprocessing), and compares what it prints with the files of the folder BEFORE and with those of AFTER. In both have to be the libraries,
+all that they need, and linker. BEFORE holds Android's own ones, which run on a processor with NEON. ROOT is the one that tools/hwui_bench makes: it has
 the program bench/start, which gives a thread the page where the translation keeps the upper registers."""
 import os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_hooks, neon_translate as nt
 
 RUNTIME = "/apex/com.android.runtime"
-WHERE = {**{l: f"{RUNTIME}/lib/bionic/{l}" for l in ("libm.so", "libc.so", "libdl.so")}, "linker": f"{RUNTIME}/bin/linker"}
+WHERE = {**{l: f"{RUNTIME}/lib/bionic/{l}" for l in ("libm.so", "libc.so", "libdl.so", "libdl_android.so")}, "linker": f"{RUNTIME}/bin/linker",
+         **{l: f"/apex/com.android.i18n/lib/{l}" for l in ("libicu.so", "libicuuc.so", "libicui18n.so")}}
 
 
 def run(root, program, arguments, folder, neon):

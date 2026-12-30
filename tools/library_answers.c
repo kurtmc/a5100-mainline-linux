@@ -180,10 +180,76 @@ static void m(void)
 	}
 }
 
+/* Sound in Ogg files and calls */
+static void opus(void)
+{
+	F(void *, opus_encoder_create, int, int, int, int *); F(int, opus_encode, void *, const short *, int, byte *, int); F(int, opus_encoder_ctl, void *, int, ...);
+	F(void *, opus_decoder_create, int, int, int *); F(int, opus_decode, void *, const byte *, int, short *, int, int); F(int, opus_decode_float, void *, const byte *, int, float *, int, int);
+	static short pcm[2 * 960], heard[2 * 5760];
+	static float real[2 * 5760];
+	for (int kind = 0; kind < 18; kind++) {
+		int channels = 1 + kind % 2, rate = kind % 3 == 0 ? 8000 : kind % 3 == 1 ? 16000 : 48000, frame = rate / 50, error, phase = 0;
+		void *e = opus_encoder_create(rate, channels, 2048 + kind / 9, &error), *d = opus_decoder_create(48000, channels, &error), *g = opus_decoder_create(48000, channels, &error);
+		opus_encoder_ctl(e, 4002, 9000 + kind * 7000);	/* bits per second */
+		for (int k = 0; k < 40; k++) {
+			for (int i = 0; i < frame * channels; i++) phase += 300 + 40 * k, pcm[i] = (phase & 0x7fff) - 0x4000 + (next() & 1023);
+			int n = opus_encode(e, pcm, frame, out, 4000), m = opus_decode(d, k % 13 == 12 ? 0 : out, k % 13 == 12 ? 0 : n, heard, 960, 0), r = opus_decode_float(g, out, n, real, 960, 0);	/* now and then a piece is lost */
+			add(&n, 4); if (n > 0) add(out, n);
+			add(&m, 4); if (m > 0) add(heard, m * channels * 2);
+			if (r > 0) add(real, r * channels * 4);
+		}
+		said("opus", kind);
+	}
+}
+
+/* The places of letters */
+static void letters(void)
+{
+	F(void *, hb_blob_create_from_file, const char *); F(void *, hb_face_create, void *, unsigned int); F(void *, hb_font_create, void *); F(void, hb_font_set_scale, void *, int, int);
+	F(void *, hb_buffer_create, void); F(void, hb_buffer_add_utf8, void *, const char *, int, unsigned int, int); F(void, hb_buffer_guess_segment_properties, void *); F(void, hb_shape, void *, void *, const void *, unsigned int);
+	F(byte *, hb_buffer_get_glyph_infos, void *, unsigned int *); F(byte *, hb_buffer_get_glyph_positions, void *, unsigned int *); F(void, hb_buffer_clear_contents, void *);
+	static const char *texts[] = { "Settings", "AVATAR To. Wa fi ffl 1/2", "\xc3\x84\xc3\xa9\xcc\x81 \xce\xa9\xd0\x96", "Shutter 1/250 f/5.6 ISO 3200", "e\xcc\x88\xcc\xa3 x" };
+	void *font = hb_font_create(hb_face_create(hb_blob_create_from_file("/system/fonts/Roboto-Regular.ttf"), 0)), *b = hb_buffer_create();
+	for (int k = 0; k < 40; k++) {
+		unsigned int n = 0;
+		hb_font_set_scale(font, 700 + 331 * k, 700 + 331 * k); hb_buffer_clear_contents(b); hb_buffer_add_utf8(b, texts[k % 5], -1, 0, -1); hb_buffer_guess_segment_properties(b); hb_shape(font, b, 0, 0);
+		byte *what = hb_buffer_get_glyph_infos(b, &n), *where = hb_buffer_get_glyph_positions(b, &n);
+		add(&n, 4); for (unsigned int i = 0; i < n; i++) add(what + 20 * i, 12), add(where + 20 * i, 16);
+		if (!n) puts("NOT one letter");
+		said("hb_shape", k);
+	}
+}
+
+/* Sound at another rate. AudioResampler of Android 13 is a C++ class: its functions in the order of its table, behind the two that end it */
+struct piece { const void *raw; size_t frames; };
+struct giver { void *const *table; const byte *from; int size, left; };
+static int give(struct giver *g, struct piece *p) { if ((int)p->frames > g->left) p->frames = g->left; p->raw = p->frames ? g->from : 0; return p->frames ? 0 : -1; }
+static void took(struct giver *g, struct piece *p) { g->from += p->frames * g->size; g->left -= p->frames; p->frames = 0; p->raw = 0; }
+static void rates(void)
+{
+	void **(*create)(int, int, int, int) = f("_ZN7android14AudioResampler6createE14audio_format_tiiNS0_11src_qualityE");
+	static void *const table[] = { 0, 0, give, took };
+	static short pcm[2 * 9000];
+	static float real[2 * 9000];
+	static int answer[2 * 4096];
+	for (int i = 0; i < 18000; i++) pcm[i] = (i * 37 & 0x3fff) - 0x2000 + (next() & 4095), real[i] = pcm[i] / 32768.f;
+	for (int format = 1; format <= 5; format += 4) for (int quality = 0; quality < 8; quality++) for (int channels = 1; channels <= 2; channels++) for (int k = 0; k < 4; k++) {
+		static const int from[] = { 44100, 8000, 48000, 32000 }, to[] = { 48000, 48000, 44100, 44100 };
+		if (format == 5 && quality && quality < 5) continue;	/* only the dynamic ones take real numbers */
+		void **r = create(format, channels, to[k], quality);
+		struct giver g = { table, format == 1 ? (byte *)pcm : (byte *)real, channels * (format == 1 ? 2 : 4), 9000 };
+		memset(answer, 0, sizeof answer);
+		((void (*)(void *, int))((void **)*r)[3])(r, from[k]); ((void (*)(void *, float, float))((void **)*r)[4])(r, .8f, .3f);
+		for (int part = 0; part < 4; part++) { int n = ((size_t (*)(void *, int *, size_t, struct giver *))((void **)*r)[5])(r, answer + 2 * 300 * part, 300, &g); add(&n, 4); }
+		add(answer, sizeof answer); said("AudioResampler", format * 1000 + quality * 100 + channels * 10 + k);
+	}
+}
+
 int main(int n, char **a)
 {
-	static const struct { const char *name; void (*try)(void); } all[] = { { "libz.so", z }, { "libpng.so", png }, { "libcrypto.so", crypto }, { "libm.so", m } };
-	for (int i = 1; i < n; i++) for (int k = 0; k < 4; k++) if (!strcmp(a[i], all[k].name)) {
+	static const struct { const char *name; void (*try)(void); } all[] = { { "libz.so", z }, { "libpng.so", png }, { "libcrypto.so", crypto }, { "libm.so", m }, { "libopus.so", opus }, { "libharfbuzz_ng.so", letters },
+		{ "libaudioprocessing.so", rates } };
+	for (int i = 1; i < n; i++) for (int k = 0; k < sizeof all / sizeof *all; k++) if (!strcmp(a[i], all[k].name)) {
 		if (!(library = dlopen(a[i], RTLD_NOW))) { puts(dlerror()); return 1; }
 		sum = 0xcbf29ce484222325; all[k].try();
 	}

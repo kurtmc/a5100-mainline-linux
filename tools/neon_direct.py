@@ -1,7 +1,7 @@
 """Short code for NEON instructions whose registers are among d0 to d15, for neon_translate.py: the VFP unit does the work, without a call and without saving registers.
 
 plan(i) returns the parts of the code for an instruction (ARM encoding), or None if this file does not know it. A part is a number, which is a VFP instruction (the same in ARM and Thumb code), or a tuple of the name of a
-core instruction and its operands. T stands for a core register that is free, or that code() saves. One number alone can take the place of the instruction.
+core instruction and its operands. T stands for a core register that code() saves. One number alone can take the place of the instruction.
 
 Like the other translations it leaves two things to the VFP unit: numbers that are too small stay as they are instead of becoming zero, and a NaN can be another NaN."""
 import struct
@@ -78,9 +78,9 @@ def copies(pairs):
     return done
 
 
-def memory(i, trusted):
-    """VLD1 and VST1. An address that is no multiple of 4 is an error for the VFP unit but not for NEON. The compiler says with the size of the lanes that it is one, or in the bits for the alignment.
-    trusted is off for code by hand, where only the bits count."""
+def memory(i):
+    """VLD1 and VST1. An address that is no multiple of 4 is an error for the VFP unit but not for NEON. So the VFP unit only gets those where it would have been an error for NEON, too (the bits for the alignment), and the
+    stack. The size of the lanes says nothing: who writes NEON code in C can take any address for one of whole words."""
     rn, dn, rm, load, back = i >> 16 & 15, i >> 12 & 15, i & 15, i >> 21 & 1, i & 15 != 15
     if i >> 22 & 1 or rn == 15:
         return None
@@ -88,7 +88,7 @@ def memory(i, trusted):
         count = {7: 1, 10: 2, 6: 3, 2: 4}.get(i >> 8 & 15)
         if not count or dn + count > 16:
             return None
-        if i >> 4 & 3 or trusted and i >> 6 & 3 >= 2:
+        if i >> 4 & 3 or rn == 13:
             if rm in (13, 15):
                 return [many(load, rn, dn, count, back)]
             return [many(load, rn, dn, count, 0), ("add", rn, rm)]
@@ -138,15 +138,15 @@ SCALED = {0x900: 0xee200a00, 0x100: 0xee000a00, 0x500: 0xee000a40}
 CHANGES = {0xf3b90700: ABSOLUTE, 0xf3b90780: NEGATE, 0xf3bb0600: 0xeeb80ac0, 0xf3bb0680: 0xeeb80a40, 0xf3bb0700: 0xeebd0ac0, 0xf3bb0780: 0xeebc0ac0}  # and between integers and numbers
 
 
-def plan(i, trusted=True):
-    parts = simple(i, trusted)
+def plan(i):
+    parts = simple(i)
     return scaled(i) if parts is None else parts
 
 
-def simple(i, trusted):
+def simple(i):
     dn, n, m, q = i >> 12 & 15, i >> 16 & 15, i & 15, i >> 6 & 1
     if i >> 24 == 0xf4:
-        return memory(i, trusted)
+        return memory(i)
     if i >> 28 == 14 and i & 0x0f100f10 == 0x0e000b10 and i >> 23 & 1 and not i >> 7 & 1:  # VDUP from a core register
         r, twice = dn, i >> 21 & 1
         if n + twice > 15 or r in (13, 15):
@@ -305,16 +305,12 @@ def pack(w, thumb):
     return struct.pack("<HH", w >> 16, w & 0xffff) if thumb else struct.pack("<I", w)
 
 
-def code(parts, thumb, free):
-    """The code for a list of parts. free has the core registers whose values nobody needs behind it. None if it cannot be done."""
-    used, saved = touches(parts), None
+def code(parts, thumb):
+    """The code for a list of parts. None if it cannot be done."""
     if any(not isinstance(p, int) and T in p for p in parts):
-        t = next((r for r in (12, 14, 3, 2, 1, 0) if r in free and r not in used), None)
-        if t is None:
-            if 13 in used:
-                return None
-            t = saved = next(r for r in (12, 3, 2, 1, 0, *range(4, 12)) if r not in used)
-        parts = [p if isinstance(p, int) else tuple(t if x is T else x for x in p) for p in parts]
-        if saved is not None:
-            parts = [("push", saved), *parts, ("pop", saved)]
+        used = touches(parts)
+        if 13 in used:
+            return None
+        t = next(r for r in (12, 3, 2, 1, 0, *range(4, 12)) if r not in used)
+        parts = [("push", t), *(p if isinstance(p, int) else tuple(t if x is T else x for x in p) for p in parts), ("pop", t)]
     return b"".join(pack(w, thumb) for p in parts for w in core(p, thumb))
