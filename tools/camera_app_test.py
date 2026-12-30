@@ -269,7 +269,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "too-early", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -955,6 +955,21 @@ class Machine:
         given = {k.upper(): s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
         return [k for k in new if sums.get(k) != given[k[-4:]]]
 
+    def too_early(self):
+        """Presses while the camera takes a photo, which lasts 4 s here. Three of them are photos later, and only one if the photographer then does something else or half presses the button and lets it go."""
+        faults, press = [], "half:120 wait=20 full:60 wait=180 "
+        self.first(mode=3, time=4000000)
+        for what, steps, photos in ("six presses", press * 6, 4), ("four presses and half a press", press * 4 + "half:100 wait=200", 2), ("four presses and the wheel", press * 4 + "wheel=1 wait=200", 2):
+            before = len(self.printed())
+            self.press(steps, 40)
+            self.come(before + photos)
+            self.come(before + photos + 1)  # one too many would come now
+            if (got := len(self.printed()) - before) != photos:
+                faults.append(f"{what}: {got} photos, not {photos}")
+            if wrong := self.after([], dict(unsaved="0", ready="true", half="false"), 30):
+                faults.append(f"{what}: {wrong}")
+        return self.say("too-early", faults)
+
     def full_card(self):
         """The card has room for one photo with its raw picture and half of the next. The first one is whole. Nothing is left of the second, and the app says so. With room again it goes on."""
         card, before, faults = movie_test.CARD, self.pictures(), []
@@ -1056,6 +1071,7 @@ class Machine:
 if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
+    m.android("cmd media.camera set-watchdog 0")  # an emulated camera may need longer than the 10 s after which Android ends its camera service
     m.android("; ".join(f"pm grant {APP} android.permission.{p}" for p in ("CAMERA", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO")))
     results = [m.focused(c) if c in FOCUS else m.run(c) if c in CASES else movie_test.CASES[c](m) if c in movie_test.CASES else getattr(m, c.replace("-", "_"))() for c in sys.argv[2:] or [*CASES, *FOCUS, *OTHERS, *movie_test.CASES]]
     print(f"{sum(results)} of {len(results)} good")

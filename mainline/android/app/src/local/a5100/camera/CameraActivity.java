@@ -105,6 +105,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private final Runnable allAgain = () -> look(1);
     private boolean looking; // at a part of the picture, until a button ends it
     private boolean follows; // AF-A: the subject has moved while the button is half pressed
+    private boolean through; // the shutter button was pressed all the way since it was half pressed
     private boolean halfPressed, pressed, letGo, again, asked, moving; // asked: the camera has not yet answered to a new wish for the focus. letGo: the button is up again, but the camera has not yet taken the photo, and needs the focus for it. again: and then it was half pressed once more. moving: the arrows move the focus area
     private int focusState, photoAperture;
     private int focusWindows; // the parts of the focus area that are sharp
@@ -113,6 +114,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private int found; // where the lens was before a correction by hand, thousandths of a dioptre
     private int countdown;
     private static final int MOST_PHOTOS = 6; // as LIVE_PHOTOS in mainline/android/camera/shared.h
+    private static final int EARLY = 3; // so many presses of the shutter button are remembered while the camera takes a photo
     private final ArrayDeque<Drive.Photo> waiting = new ArrayDeque<>(); // photos to come
     private int sent, taken, unsaved; // since the camera was opened: photos that it was asked for, those that need the sensor no more, and those without a finished file
     private boolean going, leaving; // going: photos follow each other. leaving: the camera gets closed when all photos are saved
@@ -672,7 +674,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             return;
         }
         if (filming()) return;
-        if (session == null || leaving || !waiting.isEmpty()) { // a photo that is only waiting for its file keeps nobody from taking the next one
+        if (session == null || leaving || waiting.size() >= (settings.drive.value() == Drive.ONE ? EARLY : 1)) { // a photo that is only waiting for its file keeps nobody from taking the next one
             column.say("busy");
             return;
         }
@@ -683,6 +685,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             return;
         }
         go(); // the camera itself waits until it has found the focus
+    }
+
+    /** The photographer does something else, or lets go of the half pressed button: of the presses that came before their time only one is still a photo. */
+    private void fewer() {
+        while (settings.drive.value() == Drive.ONE && waiting.size() > 1) waiting.removeLast();
     }
 
     /** Takes the photos of the drive mode. */
@@ -1503,6 +1510,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             endPlayback();
             if (!shutter) return true; // the shutter button does its own work, too
         }
+        if (first && key == KeyEvent.KEYCODE_FOCUS) through = false;
+        else if (key == KeyEvent.KEYCODE_CAMERA || key == KeyEvent.KEYCODE_VOLUME_DOWN) through = true;
+        else if (first) fewer();
         int button = Keys.button(key);
         if (button >= 0) {
             int by = Keys.direction(key);
@@ -1539,7 +1549,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             return true;
         }
         switch (key) {
-            case KeyEvent.KEYCODE_FOCUS: half(false); return true;
+            case KeyEvent.KEYCODE_FOCUS:
+                if (!through) fewer();
+                half(false);
+                return true;
             case KeyEvent.KEYCODE_CAMERA:
             case KeyEvent.KEYCODE_VOLUME_DOWN:
                 pressed = false;
@@ -1558,6 +1571,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             playback.dispatchTouchEvent(e);
             return true;
         }
+        if (settings != null) fewer();
         if (!isDark() && !waking && (reviewed == null || reviewed.getVisibility() != View.VISIBLE)) return super.dispatchTouchEvent(e);
         endReview();
         onUserInteraction();
@@ -1575,6 +1589,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         }
         if (playing()) return playback.wheel(e);
         endReview();
+        fewer();
         int by = -Math.round(e.getAxisValue(MotionEvent.AXIS_SCROLL) + e.getAxisValue(MotionEvent.AXIS_VSCROLL)); // the driver looks every 20 ms, that can be more than one click
         if (by != 0) press(Keys.WHEEL, by, wheel.quick(by, e.getEventTime()));
         return true;
