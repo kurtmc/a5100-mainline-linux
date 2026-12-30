@@ -5,6 +5,7 @@
  */
 #include "jpeg.h"
 #include "white.h"
+#include "bend.h"
 
 #ifdef SIMULATE
 #include <sys/ioctl.h>
@@ -24,7 +25,7 @@
 #define MARK		10
 #define PATIENCE	300000		/* us */
 #define TABLE		0x952d3f00	/* develop.ops reads it, tools/still_replay.py gets it from the recording */
-#define CORES		4
+#define CORES		QUEUE_PARTS
 #ifdef PRETEND			/* a test on a PC: no wait fails, and there is no 2 MHz counter */
 #define ticks()		(now_us() * 2)
 #else
@@ -156,6 +157,24 @@ static void photo_white(const struct list *l, struct white w)
 			op[i].value = white_value(op[i].at, w);
 }
 
+/* The develop list has the table for the shift across three times, once for each strip. */
+static void photo_bend(const struct list *l)
+{
+	static int kept[3 * BEND_VALUES], was = BEND_ALL;
+	struct op *op = (struct op *)l->op;
+	int n = 0;
+
+	if (was == bend_tables)
+		return;
+	for (unsigned int i = 0; i < l->count && n < 3 * BEND_VALUES; i++)
+		if (op[i].kind == 4 && op[i].at - 0xf3894010 < 4 * BEND_VALUES) {
+			if (was == BEND_ALL)
+				kept[n] = op[i].value;
+			op[i].value = bend_value(op[i].at, kept[n++], 0xf3894010);
+		}
+	was = bend_tables;
+}
+
 static int play_talks;	/* print how long each wait took */
 
 #ifdef SIMULATE
@@ -262,17 +281,21 @@ static void request(void)
 }
 #endif
 
-/* This memory is slow to read a word at a time. */
+/* This memory is slow to read a word at a time. bytes: a multiple of 4. */
 static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsigned int bytes)
 {
 #ifdef __arm__
-	for (; bytes; bytes -= 32)
+	for (; bytes >= 32; bytes -= 32)
 		asm volatile("pld [%0, #128]\n\tldmia %0!, {r3-r6, r8-r10, r12}\n\tstmia %1!, {r3-r6, r8-r10, r12}" : "+r"(from), "+r"(to) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "memory");
+	for (; bytes; bytes -= 4)
+		*to++ = *from++;
 #else
 	memcpy(to, (const void *)from, bytes);
 #endif
 }
 
+#include "unbend.h"	/* before the next two, which read the picture through it */
+#include "queue.h"
 #include "hdr.h"
 
 enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
@@ -295,15 +318,34 @@ static void half_lines(unsigned int *to, const unsigned int *from)
 	}
 }
 
-/* The developed picture as a JPEG file, all of it or with half of its width and height. Each core makes a quarter of it. Returns the size, or 0. */
-static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half)
+/* Eight finished lines of the file's picture, for queue.h. picture: where the hardware put it, "lines" of it are used */
+static void lines_read(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int lines)
 {
-	enum { BAND = 8 * WIDTH * 2, PART = JPEG_ROOM / CORES };
-	unsigned int high = half ? lines / 2 : lines, row = half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u;	/* lines for one core. The last one can have fewer */
+	unbend_lines(to, picture, line, 8, lines);	/* first: all that finish_picture() found out belongs to straight lines */
+	finish_band(to, picture, line, 8, lines);
+}
+
+static void lines_read_half(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int lines)
+{
+	static unsigned int band[16 * WIDTH / 2];
+
+	unbend_lines(band, picture, line * 2, 16, lines);
+	finish_band(band, picture, line * 2, 16, lines);
+	half_lines(to, band);
+}
+
+#include "medium.h"
+
+/* The developed picture as a JPEG file. half: 1 for half of its width and height, 2 for the size M (medium.h), else all of it. Each core makes a quarter of it. place: what queue.h needs, or 0 if nobody else wants the picture's memory. Returns the size, or 0. */
+static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half, volatile struct place *place)
+{
+	enum { PART = JPEG_ROOM / CORES };
+	const int medium = half == 2;
+	unsigned int high = medium ? lines == LINES_16_9 ? MEDIUM_16_9 : MEDIUM_HEIGHT : half ? lines / 2 : lines, row = medium ? MEDIUM_WIDTH : half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u;	/* lines for one core. The last one can have fewer */
 	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
 	unsigned int *sizes = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0), total;
 	unsigned char *parts = mmap(0, JPEG_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	static unsigned int band[BAND / 2], halves[8 * HALF_ROW / 2];
+	static unsigned int band[8 * WIDTH / 2];
 	static struct jpeg j;
 	static unsigned char small[60000];
 	static struct exif with;
@@ -320,24 +362,22 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
 	}
 	j = (struct jpeg){ .out = out, .room = size };
-	jpeg_head(&j, half ? WIDTH / 2 : WIDTH, high, quality, e ? &with : 0, row / 16 * (each / 8));
+	jpeg_head(&j, medium ? MEDIUM_WIDTH : half ? WIDTH / 2 : WIDTH, high, quality, e ? &with : 0, row / 16 * (each / 8));
 	total = j.size;
 	for (int n = 0; n < CORES; n++) {
 		child[n] = fork();
 		if (child[n])
 			continue;
 		int last[3] = { 0 };
+		struct part mine = { .place = place, .number = n, .read = medium ? lines_read_medium : half ? lines_read_half : lines_read, .picture = p, .lines = lines, .high = high, .from = n * each, .to = (n + 1) * each < high ? (n + 1) * each : high, .band = band };
 
 		j.out = parts + n * PART;
 		j.room = PART;
 		j.size = 0;
-		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8) {
-			copy_lines(band, p + (y << !!half) * (WIDTH / 2), BAND << !!half);
-			finish_band(band, p, y << !!half, 8 << !!half, lines);
-			if (half)
-				half_lines(halves, band);
-			jpeg_lines(&j, (unsigned char *)(half ? halves : band), row, 8, last);
-		}
+		part_begin(&mine);
+		for (unsigned int y = mine.from; y < mine.to; y += 8)
+			jpeg_lines(&j, (const unsigned char *)part_lines(&mine, y), row, 8, last);
+		part_end(&mine);
 		jpeg_end(&j, n < CORES - 1 ? 0xffd0 + n : 0xffd9);
 		sizes[n] = j.size <= PART ? j.size : 0;
 		_exit(0);

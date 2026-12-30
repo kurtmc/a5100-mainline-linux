@@ -4,12 +4,14 @@ package local.a5100.camera;
 final class Setting {
     static final int CAMERA = 0, CUSTOM = 1, SETUP = 2; // the groups of the menu, as Sony has them
     private static final int LAST = 99;
+    static final int FREE = Integer.MIN_VALUE;
 
     final String key, title;
     private final int[] values;
     private final String[] names;
     private final int first;
     private int at;
+    private int held = -1; // the place of a value that a scene mode has chosen. Then the photographer's own one waits
     int group = CAMERA, page = LAST, row; // its place in the menu
     float wide; // of the longest name, once the dial has measured it
     Runnable go; // a line of the menu that does something. The camera is not told then
@@ -39,7 +41,21 @@ final class Setting {
     }
 
     int value() {
+        return values[at()];
+    }
+
+    /** What the photographer chose, whatever is held. */
+    int own() {
         return values[at];
+    }
+
+    /** It has this value until it is FREE again. */
+    void hold(int value) {
+        held = value == FREE ? -1 : find(value);
+    }
+
+    boolean isHeld() {
+        return held >= 0;
     }
 
     int[] values() {
@@ -51,11 +67,11 @@ final class Setting {
     }
 
     int at() {
-        return at;
+        return held < 0 ? at : held;
     }
 
     String name() {
-        return names[at];
+        return names[at()];
     }
 
     String name(int i) {

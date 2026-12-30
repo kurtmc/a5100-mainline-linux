@@ -108,7 +108,8 @@ static void hdr_keep_lines(const volatile unsigned int *p, unsigned int from, un
 	unsigned int *begin = hdr_picture(hdr.left - 1) + from * (HDR_ROW / 2), *at = begin;
 
 	for (; from < to; from++) {
-		copy_lines(band, p + from * WIDTH, sizeof(band));
+		unbend_rough(band, p, from * 2, HEIGHT);
+		unbend_rough(band + WIDTH / 2, p, from * 2 + 1, HEIGHT);
 		for (unsigned int x = 0; x < HDR_ROW; x += 2, at++) {
 			const unsigned int *a = band + x, *b = a + WIDTH / 2;
 			unsigned int colour = bytes02(a[0]) + bytes02(a[1]) + bytes02(b[0]) + bytes02(b[1]) + 0x20002, left = bytes13(a[0]) + bytes13(b[0]), right = bytes13(a[1]) + bytes13(b[1]);
@@ -135,7 +136,10 @@ static void hdr_profiles(const volatile unsigned int *p, unsigned int row, const
 	for (unsigned int y = 0; y < HDR_LINES; y++) {
 		unsigned int sum = 0;
 
-		copy_lines(line, p + y * step * (row / 2), row * 2);
+		if (step == 2)
+			unbend_rough(line, p, y * 2, HEIGHT);
+		else
+			copy_lines(line, p + y * (row / 2), row * 2);
 		for (unsigned int x = 0; x < HDR_ROW; x++) {
 			unsigned int two = bytes13(line[step == 2 ? x : x / 2]), v = step == 2 ? t->bright[finish_tone.bright[((two & 0xffff) + (two >> 16)) * 8] * 16] : x & 1 ? two >> 16 : two & 0xffff;
 
@@ -173,7 +177,7 @@ static void hdr_part_make(struct hdr_part *part, int darker)
 {
 	int steps = abs(part->steps), most = steps ? divide(256 * (darker ? 480 : 800), steps) : 0;	/* with more, bright would become darker than less bright */
 
-	tone_make(&part->tone, part->steps);
+	tone_make(&part->tone, part->steps, finish.gain);
 	most = most < 256 ? most : 256;
 	for (int k = 0; k < 256; k++) {
 		int much = darker ? (k - 160) * 3 : (128 - k) * 5 / 2;
@@ -197,7 +201,7 @@ static void hdr_prepare(const volatile unsigned int *p)
 		part->down = hdr_moved(down[0], down[1], HDR_LINES);
 		printf("HDR: %d steps, moved by %d %d\n", part->steps, part->across, part->down);
 	}
-	tone_make(&finish_lifted, finish.light + hdr.part[0].steps);	/* the small copy only gets its dark parts lifted */
+	tone_make(&finish_lifted, finish.light + hdr.part[0].steps, finish.gain);	/* the small copy only gets its dark parts lifted */
 	memcpy(finish_part, hdr.part[0].much, sizeof(finish_part));
 	small_finish = finish_small;
 }

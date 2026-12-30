@@ -2,8 +2,8 @@
 // begins and ends at once, and nothing is left running if the app dies. It writes the file itself (Movie.java), because only an app has a place in Android's collection of movies.
 //
 // App to service: two numbers, how many bytes a picture should have on average, and the finest that simple pictures may be ("QP", 14 to 44). Service to app: parts, each with two numbers before it, its size
-// and a time in us. The first part is what a decoder needs before the pictures, and in the place of the time stands the size of the first of its two pieces. Then one part for each picture, with the time since the
-// first one. All numbers have 32 bits, the high byte first, as Java reads them.
+// and a time in us. The first part is what a decoder needs before the pictures, and in the place of the time stands the size of the first of its two pieces. Then one part for each picture, with its time by the
+// kernel's clock that nobody sets (picture_us). All numbers have 32 bits, the high byte first, as Java reads them.
 //
 // If the processor is busy with something else, pictures are left out. The times stay right, because they are those of the camera program. debug.a5100.film.slow is how many ms more each picture takes, for tests.
 #pragma once
@@ -27,6 +27,7 @@ class Film {
     std::condition_variable news;
     unsigned row = 0, done = 0;  // the next line of blocks that nobody has begun, and how many are complete
     bool ended = false;
+    const std::atomic<int> calm{0};  // nobody waits behind a movie
 
     // Makes lines of blocks until there are no more.
     void lines(std::unique_lock<std::mutex>& l) {
@@ -65,7 +66,7 @@ class Film {
         uint32_t wish[2];
         const live_shared& live = hardware.about();
         uint8_t head[128];
-        unsigned first, last = 0, begin = 0, made = 0, missed = 0, left_out = 0, size;
+        unsigned first, last = 0, made = 0, missed = 0, left_out = 0, size;
         int64_t long_ago = now(), took = 0, work = 0;
         if (recv(to, wish, sizeof wish, MSG_WAITALL) != sizeof wish) return;
         h264_start(&encoder, live.width, live.height, ntohl(wish[0]), std::min(std::max(int(ntohl(wish[1])), int(H264_FINEST)), int(H264_COARSEST)));
@@ -79,12 +80,11 @@ class Film {
         for (auto& h : helpers) h = std::thread([this] { help(); });
         for (pollfd p = {to, POLLIN, 0}; !poll(&p, 1, 0);) {  // the app says nothing more, so news from it is its end
             unsigned before = last;
-            picture = hardware.picture(last);
+            picture = hardware.picture(last, calm);
             if (!picture || last == before) continue;
             unsigned time = live.picture_us[last % LIVE_PICTURES];
             int64_t start = now();
-            if (!before) begin = time;
-            else missed += last - before - 1;
+            if (before) missed += last - before - 1;
             if (took > LONG) {
                 copy.assign(picture, picture + live.width * live.height * 2);
                 picture = copy.data();
@@ -108,7 +108,7 @@ class Film {
                 continue;
             }
             made++;
-            bool good = part(to, size, time - begin);
+            bool good = part(to, size, time);
             for (unsigned r = 0; good && r < encoder.down; r++) good = send(to, &out[r * ROOM], sizes[r]);
             if (!good) break;
         }

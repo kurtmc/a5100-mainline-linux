@@ -71,14 +71,20 @@ def look(data, long):
         f.write(data)
         f.flush()
         about = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_packets", "-of", "json", f.name], capture_output=True, text=True).stdout)
-        got = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-fps_mode", "passthrough", "-enc_time_base", "1/90000", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True)
-    if got.stderr or got.returncode:
-        raise Wrong("ffmpeg: " + got.stderr.decode()[:300])
+        got = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-map", "0:v", "-fps_mode", "passthrough", "-enc_time_base", "1/90000", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True)
+        heard = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-map", "0:a?", "-map", "0:v", "-f", "null", "-"], capture_output=True)
+    if got.stderr or got.returncode or heard.stderr:
+        raise Wrong("ffmpeg: " + (got.stderr + heard.stderr).decode()[:300])
     s = about["streams"]
-    if len(s) != 1 or (s[0]["codec_name"], s[0]["width"], s[0]["height"], s[0]["color_range"]) != ("h264", W, H, "pc"):
+    if len(s) == 2:  # with sound, if the machine has a microphone
+        end = float(s[1]["start_time"]) + float(s[1]["duration"])
+        if (s[1]["codec_name"], s[1]["sample_rate"], s[1]["channels"]) != ("aac", "48000", 2) or abs(end - long / 1000) > 1:
+            raise Wrong(f"the sound is not right: {s[1]}")
+        print(f"     sound from {s[1]['start_time']} s to {end:.2f} s of {long / 1000:.2f}")
+    if len(s) > 2 or (s[0]["codec_name"], s[0]["width"], s[0]["height"], s[0]["color_range"]) != ("h264", W, H, "pc"):
         raise Wrong(f"not the right kind of file: {s}")
     pictures = np.frombuffer(got.stdout, np.uint8).reshape(-1, H, W)
-    times = np.array([float(p["pts_time"]) for p in about["packets"]])
+    times = np.array([float(p["pts_time"]) for p in about["packets"] if p["stream_index"] == 0])
     if len(pictures) != len(times) or len(times) < 8:
         raise Wrong(f"{len(pictures)} pictures, {len(times)} times")
     if abs(long / 1000 - times[-1]) > 1.5:
