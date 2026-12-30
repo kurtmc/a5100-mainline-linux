@@ -7,7 +7,7 @@
  *
  * press STEP ..   STEP: menu up left down right centre play help movie half full wide tele flash   a short press. NAME:MS holds it, and what follows goes on meanwhile
  *                       shoot      half way for 0.8 s, then all the way
- *                       wheel=N    clicks clockwise, below 0 for the other way. wheel=N:MS takes so long for each (60)
+ *                       wheel=N    clicks clockwise, below 0 for the other way. wheel=N:MS takes so long for each (60). Says how long it really took from the first click on
  *                       wait=MS
  *                       watch=FILE prints with the time in ms what follows: each press, and each line that a program adds to FILE, such as the log of serve
  */
@@ -101,9 +101,11 @@ static void event(const char *device, int type, int code, int value)
 {
 	struct { unsigned int time[2]; unsigned short type, code; int value; } e[2] = { { { 0 }, type, code, value }, { { 0 }, 0, 0, 0 } };
 	char path[64], name[64];
-	int fd = -1;
+	int fd = -1, made = 0;
 
-	for (int i = 0; i < 16 && strcmp(device, "keys-gpio"); i++) {
+	for (unsigned int n = 0; own[n].name; n++)
+		made |= !strcmp(own[n].name, device);	/* a busy computer needs longer to look through all files than for a quick turn of the wheel */
+	for (int i = 0; i < 16 && !made && strcmp(device, "keys-gpio"); i++) {
 		int n;
 
 		snprintf(path, 64, "/sys/class/input/event%d/device/name", i);
@@ -173,12 +175,15 @@ int main(int argc, char **argv)
 		} else if (!strncmp(argv[i], "wait=", 5)) {
 			rest(atoi(argv[i] + 5));
 		} else if (!strncmp(argv[i], "wheel=", 6)) {
-			int n = atoi(argv[i] + 6), each = v ? atoi(v + 1) : 60;
+			int n = atoi(argv[i] + 6), each = v ? atoi(v + 1) : 60, begin = 0;
 
 			for (; n; n -= n > 0 ? 1 : -1) {
 				event(WHEEL, 2, 8 /* REL_WHEEL */, n > 0 ? -1 : 1);	/* as the driver does it */
+				if (!begin)
+					begin = ms();
 				rest(each);
 			}
+			printf("wheel: %d ms\n", ms() - begin);
 		} else if (!strcmp(argv[i], "shoot")) {
 			hold("half", 1000);
 			rest(800);

@@ -619,7 +619,7 @@ class Machine:
         want("ISO, one step", open="DIAL iso", iso="100")
         self.press(f"right:{1200 * max(1, round(PATIENCE / 2))} wait=1500")
         at = int(self.look()["iso"])
-        if at < 500:
+        if at < (250 if PATIENCE > 2 else 500):  # the app leaves out what comes late
             faults.append(f"a held button only came to ISO {at}")
         self.press("half wheel=3:200 wait=300")
         want("half, then the wheel", open="PICTURE")
@@ -628,7 +628,11 @@ class Machine:
         want("four clicks", time="1/160")
         self.press("wheel=-4:200 wait=500")
         want("four clicks back", time="1/60")
-        self.press("wheel=8:15 wait=500")  # the first four count once, the others three times
+        for _ in range(5):
+            took = re.search(r"wheel: (\d+) ms", self.press("wheel=8:15 wait=500"))  # the first four count once, the others three times
+            if not took or int(took[1]) < 250:
+                break
+            self.start(pick("S"))  # that was no quick turn, the computer is busy
         want("a quick turn", time="1/2500")
         self.start(pick("A"))
         self.press("wheel=10:5 wait=500")  # faster than the screen is drawn. This list is too short for bigger steps
