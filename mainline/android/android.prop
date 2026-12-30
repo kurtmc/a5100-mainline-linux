@@ -40,3 +40,5 @@ media.metrics.enabled=0
 # Without these two, each app that starts reads all its compiled code from the card, also what it never runs.
 dalvik.vm.madvise.vdexfile.size=0
 dalvik.vm.madvise.odexfile.size=0
+# Android's part of "cgroup_disable=memory" (tools/build_reload.sh)
+ro.config.per_app_memcg=false
