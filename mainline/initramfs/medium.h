@@ -43,18 +43,19 @@ static inline unsigned int covered(const unsigned char *old, unsigned int by, co
 	return (old[0] * c->part[0] + old[by] * c->part[1] + old[2 * by] * c->part[2] + 32) >> 6;
 }
 
-/* 8 lines of the new picture from line "line" on */
-static void medium_lines(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int high)
+/* 8 lines of the new picture from line "line" on, like lines_read() in still.h */
+static void lines_read_medium(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int from)
 {
 	static struct cover across[MEDIUM_WIDTH];
 	static unsigned int band[14 * WIDTH / 2], low[WIDTH / 2 + 1];
-	const unsigned int from = high == MEDIUM_16_9 ? LINES_16_9 : HEIGHT, first = cover_of(line, from, high).at, lines = from - first;
+	const unsigned int high = from == LINES_16_9 ? MEDIUM_16_9 : MEDIUM_HEIGHT, first = cover_of(line, from, high).at, lines = from - first < 14 ? from - first : 14;
 	const unsigned char *old = (const unsigned char *)low;
 
 	if (!across[0].part[0])
 		for (unsigned int x = 0; x < MEDIUM_WIDTH; x++)
 			across[x] = cover_of(x, WIDTH, MEDIUM_WIDTH);
-	copy_lines(band, picture + first * (WIDTH / 2), (lines < 14 ? lines : 14) * WIDTH * 2);
+	copy_lines(band, picture + first * (WIDTH / 2), lines * WIDTH * 2);
+	finish_band(band, picture, first, lines, from);
 	for (unsigned int y = line; y < line + 8; y++) {
 		const struct cover down = cover_of(y, from, high), *colour = across;
 

@@ -52,6 +52,7 @@ final class Scene {
 
     /** The settings get what the scene presets. Null: they are free again. */
     static void preset(Scene s, Settings to) {
+        to.isoMost.hold(s == null || s.iso == 0 ? FREE : s.iso);
         to.aperture.hold(s == null || !to.canAperture ? FREE : s.aperture);
         to.brighter.hold(s == null ? FREE : s.brighter);
         to.focus.hold(s == null ? FREE : s.focus);
@@ -63,6 +64,5 @@ final class Scene {
     static void into(CaptureRequest.Builder b, Scene s) {
         b.set(Settings.TIME_FIRST, s == null ? 0 : s.first);
         b.set(Settings.TIME_MOST, s == null ? 0 : s.most);
-        b.set(Settings.ISO_MOST, s == null ? 0 : s.iso);
     }
 }

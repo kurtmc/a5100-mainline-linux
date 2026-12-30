@@ -10,8 +10,12 @@
 
 static const struct { const char *name; unsigned int at; } fields[] = {
 #define F(n) { #n, __builtin_offsetof(struct live_wish, n) / 4 }
-	F(time_us), F(iso), F(aperture), F(brighter), F(kelvin), F(hold), F(metering), F(spot_x), F(spot_y), F(focus), F(distance), F(focus_x), F(focus_y), F(focus_size), F(focus_start), F(focus_stop), F(flash), F(zoom), F(quality), F(lines), F(half), F(closer), F(closer_x), F(closer_y),
-	F(warmer), F(time_first), F(time_most), F(iso_most),
+	F(time_us), F(iso), F(aperture), F(brighter), F(kelvin), F(hold), F(metering), F(spot_x), F(spot_y),
+	F(iso_least), F(iso_most),
+	F(noise),
+	F(range),
+	F(focus), F(distance), F(focus_x), F(focus_y), F(focus_size), F(focus_start), F(focus_stop), F(flash), F(zoom), F(quality), F(lines), F(half), F(closer), F(closer_x), F(closer_y),
+	F(warmer), F(time_first), F(time_most),
 };
 
 static volatile struct live_shared *s;

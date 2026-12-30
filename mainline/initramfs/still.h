@@ -274,6 +274,8 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 #endif
 }
 
+#include "hdr.h"
+
 enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
 
 /* 16 lines of the picture as 8 with half of the points, each the mean of four. Points beyond the last one are the same as it, up to a whole number of blocks. */
@@ -294,23 +296,23 @@ static void half_lines(unsigned int *to, const unsigned int *from)
 	}
 }
 
-/* Eight lines of the file's picture from the place where the hardware put it, for queue.h */
-static void lines_read(unsigned int *to, const volatile unsigned int *picture, unsigned int line)
+/* Eight finished lines of the file's picture, for queue.h. picture: where the hardware put it, "lines" of it are used */
+static void lines_read(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int lines)
 {
 	copy_lines(to, picture + line * (WIDTH / 2), 8 * WIDTH * 2);
+	finish_band(to, picture, line, 8, lines);
 }
 
-static void lines_read_half(unsigned int *to, const volatile unsigned int *picture, unsigned int line)
+static void lines_read_half(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int lines)
 {
 	static unsigned int band[16 * WIDTH / 2];
 
 	copy_lines(band, picture + line * WIDTH, sizeof(band));
+	finish_band(band, picture, line * 2, 16, lines);
 	half_lines(to, band);
 }
 
 #include "medium.h"
-static void lines_read_medium(unsigned int *to, const volatile unsigned int *picture, unsigned int line) { medium_lines(to, picture, line, MEDIUM_HEIGHT); }
-static void lines_read_medium_16_9(unsigned int *to, const volatile unsigned int *picture, unsigned int line) { medium_lines(to, picture, line, MEDIUM_16_9); }
 
 /* The developed picture as a JPEG file. half: 1 for half of its width and height, 2 for the size M (medium.h), else all of it. Each core makes a quarter of it. place: what queue.h needs, or 0 if nobody else wants the picture's memory. Returns the size, or 0. */
 static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned int quality, const struct exif *e, unsigned int lines, int half, volatile struct place *place)
@@ -332,6 +334,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
 	p += (HEIGHT - lines) / 2 * (WIDTH / 2);
+	finish_picture(p, lines);
 	if (e) {
 		with = *e;
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
@@ -344,7 +347,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		if (child[n])
 			continue;
 		int last[3] = { 0 };
-		struct part mine = { .place = place, .number = n, .read = medium ? high == MEDIUM_16_9 ? lines_read_medium_16_9 : lines_read_medium : half ? lines_read_half : lines_read, .picture = p, .from = n * each, .to = (n + 1) * each < high ? (n + 1) * each : high, .bytes = 8 * row * 2, .band = band };
+		struct part mine = { .place = place, .number = n, .read = medium ? lines_read_medium : half ? lines_read_half : lines_read, .picture = p, .lines = lines, .from = n * each, .to = (n + 1) * each < high ? (n + 1) * each : high, .bytes = 8 * row * 2, .band = band };
 
 		j.out = parts + n * PART;
 		j.room = PART;

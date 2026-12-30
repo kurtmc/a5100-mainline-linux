@@ -10,10 +10,12 @@
 
 #define FOLDER "/dev/a5100"
 #define BETWEEN	8	/* 25 a second. After a photo the sensor and the raw engine need a moment to be back in step with live view, and the light is measured again */
+#define LIVE_LIGHTER	(4 * STOP)	/* more than that shows nothing but noise */
 
 static volatile struct live_shared *shared;
 static volatile struct glass *glass;
 static struct queue queue;
+static int saving;	/* the process that keeps one of the photos for HDR (hdr.h) */
 
 static void folder_prepare(int shutter)
 {
@@ -40,10 +42,22 @@ static void folder_prepare(int shutter)
 	shared->magic = LIVE_MAGIC;
 }
 
+/* Live view in the dark: its light time ends at 20 ms and its gain at 16, the rest is done here. 32 instructions for two points, 8 ms for a picture. */
+static void copy_lighter(unsigned int *picture, int steps)
+{
+	static struct tone tone;
+	static int made;
+
+	if (steps != made)
+		tone_make(&tone, made = steps);
+	tone_words(picture, COLOUR_SIZE / 4, &tone);
+}
+
 static void copier(volatile int *copy)
 {
 	unsigned int *to, ready;
 	const volatile unsigned int *cached = picture_cached(COLOUR, COLOUR_SIZE);
+	int lighter;
 
 	use_cores(7);
 	for (;; usleep(*copy ? 0 : 1000)) {
@@ -55,14 +69,33 @@ static void copier(volatile int *copy)
 		ready = now_us();
 		to = (unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE);
 		copy_lines(to, cached && !picture_fresh(COLOUR, COLOUR_SIZE) ? cached : small_picture, COLOUR_SIZE);
+		lighter = copy[1];
 		__sync_synchronize();
-		shared->newest = next;
+		if (!lighter)
+			shared->newest = next;
 		*copy = 0;
 		glass->sharp = sharpness(to, &shared->wish);
+		if (lighter) {
+			copy_lighter(to, lighter);
+			__sync_synchronize();
+			shared->newest = next;
+		}
 		glass->picture_at = ready;
 		__sync_synchronize();
 		glass->picture = next;
 	}
+}
+
+/* One of the photos for HDR that do not become a file */
+static int hdr_deliver(void)
+{
+	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
+
+	use_cores(7);
+	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
+		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	hdr_keep(p);
+	return 0;
 }
 
 /* Makes the file of a photo, after those of the photos before it. */
@@ -110,7 +143,7 @@ static void keep_alive(struct live *l, const struct photo_lists *lists, int begi
 		since = now_us();
 		return;
 	}
-	if (now_us() - since < 500000 || !queue_free(&queue))	/* photo mode develops a picture, too */
+	if (now_us() - since < 500000 || saving || !queue_free(&queue))	/* photo mode develops a picture, too */
 		return;
 	printf("no pictures: %u syncs, %u starts, late %u, jammed %u, slips %u, writing %u, armed %u; start %x setup %x capture %x output %x request %x half %x\n", l->c.count[SYNC], l->c.pictures, l->c.late, l->c.jammed, l->c.slips, l->c.writing, l->c.armed,
 	       rd(START), rd(SETUP_DONE), rd(CAPTURE), rd(OUTPUT), rd(FE_REQUEST), rd(HALF));
@@ -153,10 +186,15 @@ static void tell(struct live *l)
 {
 	volatile struct live_state *s = &shared->state;
 	struct exposure e = live_decide(l, &l->wish, &l->meter.off);
+	int dark = light_of(e) + l->aperture - l->meter.light, lighter = l->copy[1];
+	unsigned int bars[LIVE_BARS] = { 0 };
 
 	aperture_follow(e, 0);
+	dark = dark < THIRD ? 0 : dark > LIVE_LIGHTER ? LIVE_LIGHTER : dark;
+	if (!dark || abs(dark - lighter) > STOP / 8)	/* the light always changes a little */
+		l->copy[1] = lighter = dark;
 	s->exposure_us = l->meter.sensor.time;
-	s->iso = ISO(l->meter.light - stops(l->meter.sensor.time));
+	s->iso = ISO(l->meter.light - stops(l->meter.sensor.time) + lighter);
 	s->aperture = aperture_name(l->aperture);
 	s->photo_us = amount(e.time);
 	s->photo_iso = ISO(e.gain);
@@ -166,7 +204,9 @@ static void tell(struct live *l)
 	s->moving = l->meter.scene.moving;
 	s->backlit = l->meter.scene.backlit;
 	for (int i = 0; i < LIVE_BARS; i++)
-		s->bars[i] = l->meter.bars[i];
+		bars[tone_with(i * 64 + 32, lighter) / 64] += l->meter.bars[i];
+	for (int i = 0; i < LIVE_BARS; i++)
+		s->bars[i] = bars[i];
 }
 
 int main(int argc, char **argv)
@@ -178,6 +218,7 @@ int main(int argc, char **argv)
 	static struct live_wish wish, photo;
 	volatile struct place *place;
 	int running = 0, process, status;
+	int parts = 0;	/* photos still to take for the one that is wanted: hdr.h */
 
 	if (argc < 2 || argc > 3 || strlen(argv[1]) > 150)
 		return 2;
@@ -212,16 +253,26 @@ int main(int argc, char **argv)
 				live_begin(&l);
 				keep_alive(&l, &lists, 1);
 			}
-			glass->resting = 0;
+			glass->resting = parts > 0;
 			running = 1;
 		}
 		shutter_release();
+		status = 1;
+		if (saving < 0 || (saving && waitpid(saving, &status, WNOHANG))) {
+			saving = 0;
+			if (status) {	/* without this part there is no photo */
+				parts = 0;
+				hdr_end();
+				shared->photo_taken = number;
+				queue_add(&queue, 0, 0);
+			}
+		}
 		queue_step(&queue, shared);
 		if (!running) {
 			usleep(10000);
 			continue;
 		}
-		if (now_us() - asked > 2000000 && queue.done == queue.taken) {
+		if (now_us() - asked > 2000000 && queue.done == queue.taken && !saving && !parts) {
 			glass->resting = 1;
 			live_stop(&l);
 			running = 0;
@@ -231,30 +282,42 @@ int main(int argc, char **argv)
 		keep_alive(&l, &lists, 0);
 		if (live_step(&l))
 			tell(&l);
-		if (shared->photo_wanted == number || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between) {	/* the place becomes free while live view shows its pictures */
+		if ((shared->photo_wanted == number && !parts) || saving || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between) {	/* the place becomes free while live view shows its pictures */
 			unsigned int rest = cycle_free(&l.c);
 
 			if (rest > 100)	/* the rest of Android needs this core, too. A picture waits at most this long for its next stage */
 				usleep(rest < 1000 ? rest : 1000);
 			continue;
 		}
-		number++;
+		number += !parts;
 		__sync_synchronize();
 		for (unsigned int i = 0; i < sizeof(photo) / 4; i++)
 			((unsigned int *)&photo)[i] = ((const volatile unsigned int *)&shared->photo[number % LIVE_PHOTOS])[i];
+		if (!parts)
+			parts = hdr_begin(photo.range, l.meter.bars);
+		hdr.left = --parts;
 		aperture_wait(&l, &photo);
 		glass->resting = 1;
 		live_stop(&l);
-		status = photo_take_automatic(&l, &lists, &photo, &details);
-		shared->photo_taken = number;
-		place = queue_next(&queue);
-		process = 0;
-		if (!(status & 3) && (use_cores(15), !(process = fork())))	/* on this core the new process would never get a turn */
-			exit(deliver(number, &details, &photo, place));
-		queue_add(&queue, process, PICTURE_SIZE / 1024 >> (photo.half == 1 ? 2 : photo.half == 2));
+		status = photo_take_automatic(&l, &lists, &photo, &details) & 3;
+		use_cores(15);	/* on this core the new process would never get a turn */
+		if (!status && parts) {	/* it stays where it is until its process ends */
+			saving = fork();
+			if (!saving)
+				exit(hdr_deliver());
+		} else {
+			parts = 0;
+			shared->photo_taken = number;
+			place = queue_next(&queue);
+			process = status ? 0 : fork();
+			if (!status && !process)
+				exit(deliver(number, &details, &photo, place));
+			queue_add(&queue, process, PICTURE_SIZE / 1024 >> (photo.half == 1 ? 2 : photo.half == 2));
+			hdr_end();	/* the new process has its own hold on the other two */
+		}
 		use_cores(8);
 		since = l.corrected;
 		live_begin(&l);
-		glass->resting = 0;
+		glass->resting = parts > 0;	/* all photos for HDR with the same focus */
 	}
 }

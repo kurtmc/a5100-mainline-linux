@@ -110,8 +110,9 @@ static int queue_free(struct queue *q)
 struct part {
 	volatile struct place *place;		/* 0: nobody else wants the picture's memory */
 	int number;				/* which of them */
-	void (*read)(unsigned int *to, const volatile unsigned int *picture, unsigned int line);
+	void (*read)(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int lines);
 	const volatile unsigned int *picture;
+	unsigned int lines;			/* of the picture */
 	unsigned int from, to, bytes;		/* bytes: of eight lines */
 	unsigned int *band;			/* room for them */
 	unsigned char *copy;			/* what was left when it had to go, from the line "since" on */
@@ -131,7 +132,7 @@ static void part_leave(struct part *p, unsigned int line)
 	}
 	p->since = line;
 	for (unsigned int i = 0; i < size; i += p->bytes, line += 8)
-		p->read((unsigned int *)(p->copy + i), p->picture, line);
+		p->read((unsigned int *)(p->copy + i), p->picture, line, p->lines);
 	__sync_synchronize();
 	p->place->left[p->number] = 1;
 }
@@ -153,7 +154,7 @@ static const unsigned int *part_lines(struct part *p, unsigned int line)
 	if (p->place && p->place->leave && !p->copy && !p->stays)
 		part_leave(p, line);
 	if (!p->copy) {
-		p->read(p->band, p->picture, line);
+		p->read(p->band, p->picture, line, p->lines);
 		return p->band;
 	}
 	at = ((line - p->since) >> 3) * p->bytes;
