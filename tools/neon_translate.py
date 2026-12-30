@@ -815,6 +815,7 @@ def translate(data, extra=(), report=print, move=True):
     skipped += sum(len(k) for a, _, k in runs if a in doubtful)
     runs = [r for r in runs if r[0] not in doubtful]
     by_hand = {program.functions.of[v & ~1] for n, v in android_hooks.names(elf).items() if v & ~1 in program.functions.of and not n.startswith("_Z") and BY_HAND.search(n)}
+    program.look_for_r12(by_hand)
     stubs, keys, places, counts = [], {}, 0, collections.Counter()
     for pc, thumb, items in runs:
         trusted = program.functions.of.get(pc) not in by_hand

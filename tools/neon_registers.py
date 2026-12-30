@@ -174,7 +174,7 @@ def handles(code, pc, r):
     if w & 0x0c000e00 == 0x0c000a00 and w >> 25 & 1 and not w >> 4 & 1 or (w & 0xef000000 == 0xef000000 if thumb else w >> 25 == 0x79):
         return "none"  # no core register at all
     if thumb and w & 0xf8008000 == 0xf0008000:
-        return "none"  # a jump
+        return "reads" if w & 0xffe0d000 == 0xf3808000 and w >> 16 & 15 == r else "none"  # MSR, else a jump
     if not thumb and w & 0x0e000000 == 0x0a000000 or not thumb and w >> 25 == 0x7d:
         return "none"
     if thumb and w & 0xfe400000 == 0xe8000000 or not thumb and w & 0x0e000000 == 0x08000000:  # many registers at once
@@ -195,6 +195,33 @@ def handles(code, pc, r):
     elif w >> 12 & 15 == r and w >> 16 & 15 != r and (w & 0x0e000000 == 0x02000000 and w & 0x01900000 != 0x01000000 or w & 0x0ff00000 == 0x03000000 or w & 0x0e100000 == 0x04100000 or w & 0x0e000010 == 0 and w & 15 != r and w & 0x01900000 != 0x01000000):
         return "writes"
     return "reads"
+
+
+def names(code, pc, r):
+    """Can the instruction at pc have core register r in it, and not only a number that looks like it? For those where handles() says "reads"."""
+    thumb, w, _ = code.insns[pc]
+    if thumb and w is None:
+        return True
+    rn, rt, rd, rm = (w >> k & 15 == r for k in (16, 12, 8, 0))
+    if w & 0xfe400000 == 0xe8000000 if thumb else w & 0x0e000000 == 0x08000000:  # many registers at once
+        return rn or bool(w >> r & 1)
+    if w & 0x0c000e00 == 0x0c000a00:  # the VFP unit: an address, or one or two registers for a number
+        return rn if not w >> 25 & 1 and w & 0x0fe00000 != 0x0c400000 else rn or rt
+    if w & 0xff100000 == 0xf9000000 if thumb else w & 0xff100000 == 0xf4000000:  # NEON's loads and stores
+        return rn or rm
+    if thumb:
+        if w & 0xfa008000 == 0xf0000000:
+            return rd or rn and w & 0xfb700000 != 0xf2400000 and w & 0xfbf00000 != 0xf2c00000
+        if w & 0xfe000000 == 0xf8000000:
+            return rn or rt or rm and not w & 0x800800 and w >> 16 & 15 != 15
+        if w & 0xfe400000 == 0xe8400000 and w & 0x01200000:
+            return rn or rt or rd
+        return rn or rt and w >> 25 != 0x75 or rd or rm
+    if w & 0x0e000000 == 0x02000000:
+        return rt or rn and w & 0x0fb00000 != 0x03000000
+    if w & 0x0e000000 == 0x04000000:
+        return rn or rt
+    return rn or rt or rm or rd and bool(w & 0x90)
 
 
 class Functions:
@@ -691,6 +718,52 @@ class Program:
         f = self.functions.of.get(pc)
         return (1 << 64) - 1 if f is None or f.why else f.needed(pc)
 
+    def reads_r12(self, pc):
+        """Does somebody read r12 from pc on before it is written? Compiled code never does so at the beginning of a function or behind a call, but functions by hand give each other values in it."""
+        todo, seen = [pc], set()
+        while todo:
+            at = todo.pop()
+            if at in seen or at not in self.code.insns:
+                continue
+            seen.add(at)
+            how, call = handles(self.code, at, 12), at in self.functions.calls
+            if how == "reads" and names(self.code, at, 12):
+                return True
+            k = kind(self.code, at) if call or at in self.code.jumps else ""
+            if how == "writes" or k in ("lost", "away"):
+                continue
+            if call and self.takes_r12(at) or k == "return" and self.functions.of.get(at) in self.gives_r12:
+                return True
+            if k not in ("call", "return") or self.maybe(at):
+                todo += self.next(at)
+        return False
+
+    def takes_r12(self, pc):
+        """Does the function that is called at pc get a value in r12?"""
+        for t in self.code.jumps[pc][0] if pc in self.code.jumps else ():
+            if t not in self.asks_r12:
+                self.asks_r12[t] = False  # for one that calls itself
+                self.asks_r12[t] = self.reads_r12(t)
+            if self.asks_r12[t]:
+                return True
+        return False
+
+    def look_for_r12(self, by_hand):
+        """gives_r12: the functions behind whose end somebody reads r12. In those by hand that counts for every end and every call."""
+        self.asks_r12, self.gives_r12, before = {}, set(), None
+        while before != len(self.gives_r12):
+            before = len(self.gives_r12)
+            for pc in self.functions.calls:
+                behind = self.functions.after(pc)
+                if behind is not None and pc in self.code.jumps and self.reads_r12(behind):
+                    self.targets(pc, True)
+                    for t in self.code.jumps[pc][0]:
+                        self.gives_r12 |= {self.functions.of[x] for x in ({t} if t in self.functions.of else self.through.get((t, True), ())) if x in self.functions.of}
+            for f in list(self.gives_r12):
+                self.gives_r12 |= {self.functions.of[t] for _, t in f.tails if t in self.functions.of}
+        self.found_r12, self.hand = len(self.gives_r12), by_hand
+        self.gives_r12 |= by_hand
+
     def free(self, pc):
         """Which of r12 and r14 have values that nobody needs any more at pc. The search ends after some instructions, and then the register counts as needed."""
         out = set()
@@ -708,6 +781,8 @@ class Program:
                 how = handles(self.code, at, r)
                 k = kind(self.code, at) if at in self.code.jumps or at in self.functions.calls else ""
                 if how == "reads" or k == "lost" or k == "away":
+                    break
+                if r == 12 and (k == "call" and (self.functions.of.get(at) in self.hand or self.takes_r12(at)) or k == "return" and self.functions.of.get(at) in self.gives_r12):
                     break
                 if how == "writes" or k == "call" and not self.maybe(at) or k == "return" and not self.maybe(at) and (r == 12 or self.code.insns[at][1] is not None or self.code.half(at) >> 8 == 0xbd):
                     continue

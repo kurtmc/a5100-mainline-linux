@@ -5,10 +5,11 @@ Needs the Python package unicorn, an emulator for single functions. The original
 addresses, small numbers, floating point numbers. A call writes random values into the registers that it may change, at the same calls the same ones. In every second run only calls of other libraries do that, and those
 inside of the library are followed. Compared are the arguments of all calls, the registers that count at the end, and the memory. Only functions whose code the translation changed are taken. Works for the files of neon_oat.py too.
 Where a run finds no memory, both start again with some there. A run counts if both came to an end; the last line says how many of the changed places the good runs came past.
-A BAD can be a false alarm: a variable on the stack that a call of another library would have filled, or 0 against a number below 2^-126 from VMIN and VMAX (neon.h leaves those to the processor)."""
+In functions by hand (neon_translate.BY_HAND) r12 counts, too, at calls and at the end: they give each other values in it.
+A BAD can be a false alarm: r12 in a compiled function with such a name, a variable on the stack that a call of another library would have filled, or 0 against a number below 2^-126 from VMIN and VMAX (neon.h leaves those to the processor)."""
 import bisect, functools, os, random, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import neon_oat, neon_translate as nt, neon_registers as nr
+import android_hooks, neon_oat, neon_translate as nt, neon_registers as nr
 from unicorn import *
 from unicorn.arm_const import *
 
@@ -72,7 +73,7 @@ class Machine:
         uc.mem_map(HOME, 0x1000)
         uc.reg_write(UC_ARM_REG_CP_REG, (15, 0, 0, 1, 0, 0, 2, 0xf << 20))
         uc.reg_write(UC_ARM_REG_FPEXC, 1 << 30)
-        self.fresh, self.extra, self.ends = uc.context_save(), set(), ends
+        self.fresh, self.extra, self.ends, self.hand = uc.context_save(), set(), ends, set()
         uc.hook_add(UC_HOOK_MEM_UNMAPPED, self.unmapped)
         uc.hook_add(UC_HOOK_INTR, self.called)
         uc.hook_add(UC_HOOK_BLOCK, lambda uc, at, size, _: self.block(at, size))
@@ -94,7 +95,8 @@ class Machine:
         if number != 2:
             self.why = f"exception {number}"
             return uc.emu_stop()
-        self.calls.append(tuple(uc.reg_read(r) for r in ARGS))
+        pc = uc.reg_read(UC_ARM_REG_PC) - BASE
+        self.calls.append(tuple(uc.reg_read(r) for r in ARGS) + ((uc.reg_read(UC_ARM_REG_R12),) if pc in self.hand else ()))
         self.clobber(len(self.calls))
         sp = uc.reg_read(UC_ARM_REG_SP)
         if STACK - STACK_SIZE + 4096 < sp <= STACK:
@@ -160,7 +162,8 @@ class Machine:
         memory[STACK] = bytes(uc.mem_read(sp, STACK + 0x1000 - sp)) if STACK - STACK_SIZE < sp <= STACK else b""
         for at, data in self.writable:
             memory[at] = bytes(uc.mem_read(at, len(data)))
-        return {"calls": self.calls, "end": self.why, "result": tuple(uc.reg_read(r) for r in ARGS[:2]), "saved": tuple(uc.reg_read(r) for r in SAVED), "d8 to d15": tuple(uc.reg_read(D[k]) for k in range(8, 16)), "memory": memory}
+        return {"calls": self.calls, "end": self.why, "result": tuple(uc.reg_read(r) for r in ARGS[:2]), "saved": tuple(uc.reg_read(r) for r in SAVED), "d8 to d15": tuple(uc.reg_read(D[k]) for k in range(8, 16)), "memory": memory,
+                "r12": uc.reg_read(UC_ARM_REG_R12) if start & ~1 in self.hand else 0}
 
 
 def main():
@@ -203,6 +206,11 @@ def main():
         around |= group
     outer = sorted(around - set(functions))
     machines = [[Machine(d, calls, ends, own) for d in (original, translated)] for own in (True, False)]
+    # Functions by hand give each other values in r12. In all others it means nothing at a call or at the end.
+    hand = {v & ~1 for n, v in android_hooks.names(elf).items() if not n.startswith("_Z") and nt.BY_HAND.search(n)}
+    hand |= {pc + (2 if thumb else 4) for pc, thumb, _, _ in calls if bisect.bisect(order, pc) and order[bisect.bisect(order, pc) - 1] in hand}
+    for m in (*machines[0], *machines[1]):
+        m.hand = hand
     rng, good, bad, short, kernel, past, why = random.Random(seed), 0, 0, 0, 0, set(), {}
     for n in range(runs):
         f = functions[n % len(functions)] if n < len(functions) * 2 else rng.choice(functions)
