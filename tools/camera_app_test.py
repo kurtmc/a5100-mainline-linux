@@ -6,7 +6,7 @@ camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, s
 The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong.
 "looks" chooses Creative Styles and Picture Effects, and wants to see live view lose its colour.
 The case "dmf" holds the shutter button half way with mainline/initramfs/press.c, which "input keyevent" cannot do, and turns the wheel meanwhile.
-"menu", "keys", "leave", "disp", "zebra", "touch_shutter", "sleep" and "review" ask the app what is open and set after each press (CameraActivity.dump). "buttons" presses the buttons and turns the wheel as the camera's drivers do it, with build/press.
+"menu", "keys", "leave", "disp", "zebra", "touch_shutter", "sleep", "playing" and "review" ask the app what is open and set after each press (CameraActivity.dump). "buttons" presses the buttons and turns the wheel as the camera's drivers do it, with build/press.
 "raw", "rawjpeg" and "rawrow" look at the files in the photo folder, open the photo in Playback, and delete it there.
 The cases "movie.." are in movie_test.py.
 "speed" is no test: it prints what each press costs (Meter.java)."""
@@ -269,7 +269,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -632,6 +632,27 @@ class Machine:
         if wrong := self.after(["DPAD_RIGHT"], dict(open="DIAL iso")):
             faults.append(f"the second press: {wrong}")
         return self.say("sleep", faults)
+
+    def playing(self):
+        """Playback lies over live view. The playback button and the way back out of it bring live view again, with the same settings, and the shutter button takes a photo from there. It sleeps like the rest of the app."""
+        self.first(powerSave=60 if PATIENCE > 2 else 10, iso=400)
+        faults = []
+        for keys, want in [("MEDIA_PLAY_PAUSE", "PLAYBACK"), ("DPAD_LEFT", "PLAYBACK"), ("ZOOM_OUT", "PLAYBACK"), ("BACK", "PICTURE"), ("MEDIA_PLAY_PAUSE", "PLAYBACK"), ("MENU", "PLAYBACK"), ("MEDIA_PLAY_PAUSE", "PICTURE"), ("MENU", "MENU Camera Settings 1, Shoot Mode"), ("MEDIA_PLAY_PAUSE", "PLAYBACK")]:
+            if wrong := self.after([keys], dict(open=want, iso="400", dark="false")):
+                faults.append(f"{keys}: {wrong}")
+        time.sleep(63 if PATIENCE > 2 else 14)
+        if self.look().get("dark") != "true":
+            faults.append("playback does not sleep")
+        if wrong := self.after(["DPAD_LEFT"], dict(open="PLAYBACK", dark="false")):
+            faults.append(f"awake: {wrong}")
+        taken, files = len(self.printed()), self.saved()
+        self.shell("input keyevent KEYCODE_CAMERA")
+        self.come(taken + 1)
+        if wrong := self.after([], dict(open="PICTURE", ready="true", unsaved="0"), 20):
+            faults.append(f"after the photo: {wrong}")
+        if (photos := len(self.printed()) - taken) != 1 or self.saved() != files + 1:
+            faults.append(f"{photos} photos instead of 1, {self.saved() - files} saved")
+        return self.say("playing", faults)
 
     def speed(self):
         """What a press costs, the least of several times: other programs of the machine disturb it."""

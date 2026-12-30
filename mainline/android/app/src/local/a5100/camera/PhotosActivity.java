@@ -7,6 +7,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -61,7 +62,6 @@ import java.util.concurrent.Executors;
  *   shutter, playback     back to taking photos
  */
 public class PhotosActivity extends Activity {
-    private static final int HELP_KEY = 138; // the ? button. Android calls it Back (keys-help.kl), and so are other ways back, but they do not have the number of the kernel's key
     private Photos photos;
     private boolean old; // the list, because something else was on the screen
 
@@ -70,30 +70,26 @@ public class PhotosActivity extends Activity {
         super.onCreate(state);
         photos = new Photos(this);
         setContentView(photos);
-        String[] rights = {Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO}; // without them only this app's own
-        if (checkSelfPermission(rights[0]) != PackageManager.PERMISSION_GRANTED || checkSelfPermission(rights[1]) != PackageManager.PERMISSION_GRANTED) requestPermissions(rights, 1);
-        show(getIntent());
+        askRights(this, 1);
+        photos.open(getIntent().getData(), null);
+    }
+
+    /** Without them playback shows only this app's own. */
+    static void askRights(Activity a, int request) {
+        String[] rights = {Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO};
+        if (a.checkSelfPermission(rights[0]) != PackageManager.PERMISSION_GRANTED || a.checkSelfPermission(rights[1]) != PackageManager.PERMISSION_GRANTED) a.requestPermissions(rights, request);
     }
 
     @Override
     protected void onNewIntent(Intent i) {
         setIntent(i);
-        show(i);
+        old = false;
+        photos.open(i.getData(), null);
     }
 
     @Override
     public void onRequestPermissionsResult(int request, String[] names, int[] results) {
-        photos.load();
-        photos.show(photos.last());
-    }
-
-    /** The photo that somebody asks for, or the last one. */
-    private void show(Intent i) {
-        photos.stop();
-        photos.load();
-        old = false;
-        int found = i.getData() == null ? -1 : photos.find(i.getData());
-        photos.show(found < 0 ? photos.last() : found);
+        photos.open(null, null);
     }
 
     @Override
@@ -107,17 +103,13 @@ public class PhotosActivity extends Activity {
             if (event.getRepeatCount() == 0) startActivity(new Intent(this, CameraActivity.class));
             return true;
         }
-        if (key == KeyEvent.KEYCODE_BACK && event.getScanCode() == HELP_KEY) key = KeyEvent.KEYCODE_HELP;
-        return photos.key(key, event.getRepeatCount() == 0) || super.onKeyDown(key, event);
+        return photos.key(key, event) || super.onKeyDown(key, event);
     }
 
     /** The wheel, which Android takes for a thing that scrolls. */
     @Override
     public boolean onGenericMotionEvent(MotionEvent e) {
-        if (e.getAction() != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e);
-        float by = e.getAxisValue(MotionEvent.AXIS_SCROLL) + e.getAxisValue(MotionEvent.AXIS_VSCROLL);
-        for (int i = Math.max(1, Math.round(Math.abs(by))); i > 0; i--) photos.key(by < 0 ? KeyEvent.KEYCODE_NAVIGATE_NEXT : KeyEvent.KEYCODE_NAVIGATE_PREVIOUS, true);
-        return true;
+        return photos.wheel(e) || super.onGenericMotionEvent(e);
     }
 
     @Override
@@ -152,6 +144,7 @@ public class PhotosActivity extends Activity {
 
     @SuppressWarnings("deprecation") // shorter than the new way, and Android 13 still does it
     static final class Photos extends FrameLayout {
+        private static final int HELP_KEY = 138; // the ? button. Android calls it Back (keys-help.kl), and so are other ways back, but they do not have the number of the kernel's key
         private static final int GAP = 2, BAR = 52, FOOT = 26, ORANGE = 0xffff8c1a, SHADE = 0xa0000000;
         private static final int BLINK = 500, SAID = 2500; // ms
         private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US), TIME = DateTimeFormatter.ofPattern("d MMM yyyy  H:mm", Locale.US), SHORT = DateTimeFormatter.ofPattern("d MMM", Locale.US);
@@ -182,6 +175,16 @@ public class PhotosActivity extends Activity {
         private final Sounds sounds;
         private volatile Quarters held; // the file of the enlarged photo, because it is looked at in several places
         private volatile Uri heldOf;
+        private boolean loaded; // the list is there
+        private volatile boolean stale; // Android has changed something since then
+        private Uri awaited; // what somebody has asked for, until the list is there
+        private final List<Runnable> later = new ArrayList<>(); // the buttons that were pressed before that
+        private final ContentObserver news = new ContentObserver(null) {
+            @Override
+            public void onChange(boolean self) {
+                stale = true;
+            }
+        };
 
         Photos(Context c) {
             super(c);
@@ -194,22 +197,57 @@ public class PhotosActivity extends Activity {
             text.setTextSize(15);
             setBackgroundColor(Color.BLACK);
             setWillNotDraw(false);
+            files.registerContentObserver(MediaStore.AUTHORITY_URI, true, news);
         }
 
         void hideBars() {
             setSystemUiVisibility(SYSTEM_UI_FLAG_FULLSCREEN | SYSTEM_UI_FLAG_HIDE_NAVIGATION | SYSTEM_UI_FLAG_IMMERSIVE_STICKY | SYSTEM_UI_FLAG_LAYOUT_STABLE | SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
 
-        /** Asks Android what is there, and stays where it is, as far as possible. */
+        /** The photo that somebody asks for, or the last one. Android needs some time to say what is there. Until then its small picture is on the screen, if somebody has it already. */
+        void open(Uri photo, Bitmap picture) {
+            stop();
+            if (photo != null && picture != null) small.put(photo, picture);
+            if (loaded && !stale && (photo == null || find(photo) >= 0)) {
+                show(photo == null ? last() : find(photo));
+                return;
+            }
+            loaded = false;
+            awaited = photo;
+            load(() -> {
+                int found = photo == null ? -1 : find(photo);
+                show(found < 0 ? last() : found);
+            });
+            invalidate();
+        }
+
         void load() {
+            load(null);
+        }
+
+        /** Asks Android what is there, and stays where it is, as far as possible. The screen does not wait for the answer. */
+        private void load(Runnable then) {
+            int which = set.which.value();
+            stale = false;
+            if (!changes.isShutdown()) changes.execute(() -> {
+                List<Shot> list = Shot.all(files, which);
+                post(() -> take(list, then));
+            });
+        }
+
+        private void take(List<Shot> list, Runnable then) {
             Shot now = now();
-            all = Shot.all(files, set.which.value());
+            all = list;
+            loaded = true;
             broken.clear();
             marked = null;
             int i = now == null ? last() : find(now.uri);
             chosen = Math.max(0, i >= 0 ? i : Math.min(chosen, last()));
             arrange();
             if (open >= 0) go(all.isEmpty() ? -1 : chosen);
+            if (then != null) then.run();
+            for (Runnable r : later) r.run();
+            later.clear();
             invalidate();
         }
 
@@ -284,8 +322,14 @@ public class PhotosActivity extends Activity {
             invalidate();
         }
 
+        /** Something happens without a button. */
+        boolean goesOn() {
+            return running || player != null || busy;
+        }
+
         void close() {
             stop();
+            files.unregisterContentObserver(news);
             removeCallbacks(quiet);
             changes.shutdown(); // photos that were to be deleted still are
             smallWork.shutdownNow();
@@ -311,6 +355,7 @@ public class PhotosActivity extends Activity {
         private void delete(List<Shot> gone) {
             busy = true;
             say("Deleting \u2026");
+            int which = set.which.value();
             changes.execute(() -> {
                 List<Uri> foreign = new ArrayList<>();
                 int stay = 0;
@@ -327,11 +372,12 @@ public class PhotosActivity extends Activity {
                     }
                 }
                 int stayed = stay;
+                List<Shot> left = Shot.all(files, which);
                 post(() -> {
                     busy = false;
                     say(stayed == 0 ? "" : count(stayed) + " not deleted");
                     larger = 1;
-                    load();
+                    take(left, null);
                     if (!foreign.isEmpty() && getWindowVisibility() == VISIBLE) askAndroid(foreign);
                 });
             });
@@ -788,7 +834,10 @@ public class PhotosActivity extends Activity {
         @Override
         protected void onDraw(Canvas c) {
             drawn = true;
-            if (all.isEmpty()) words(c, set.which.value() == Shot.MOVIES ? "No movies" : "No images", getWidth() / 2, getHeight() / 2, Paint.Align.CENTER);
+            if (!loaded) {
+                Bitmap b = awaited == null ? null : small.get(awaited);
+                if (b != null) picture(c, b, 0, 0, getWidth(), getHeight());
+            } else if (all.isEmpty()) words(c, set.which.value() == Shot.MOVIES ? "No movies" : "No images", getWidth() / 2, getHeight() / 2, Paint.Align.CENTER);
             else if (open < 0) index(c);
             else if (larger > 1) enlarged(c);
             else whole(c);
@@ -985,13 +1034,30 @@ public class PhotosActivity extends Activity {
 
         // Buttons and fingers
 
-        /** Returns whether the key is one that playback uses. first: not repeated because the button is held */
-        boolean key(int key, boolean first) {
+        /** Returns whether the key is one that playback uses. */
+        boolean key(int key, KeyEvent event) {
+            return key(key == KeyEvent.KEYCODE_BACK && event.getScanCode() == HELP_KEY ? KeyEvent.KEYCODE_HELP : key, event.getRepeatCount() == 0);
+        }
+
+        /** The wheel, which Android takes for a thing that scrolls. */
+        boolean wheel(MotionEvent e) {
+            if (e.getAction() != MotionEvent.ACTION_SCROLL) return false;
+            float by = e.getAxisValue(MotionEvent.AXIS_SCROLL) + e.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            for (int i = Math.max(1, Math.round(Math.abs(by))); i > 0; i--) key(by < 0 ? KeyEvent.KEYCODE_NAVIGATE_NEXT : KeyEvent.KEYCODE_NAVIGATE_PREVIOUS, true);
+            return true;
+        }
+
+        /** first: not repeated because the button is held */
+        private boolean key(int key, boolean first) {
             int x = key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0, y = key == KeyEvent.KEYCODE_DPAD_UP ? -1 : key == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
             int wheel = key == KeyEvent.KEYCODE_NAVIGATE_PREVIOUS ? -1 : key == KeyEvent.KEYCODE_NAVIGATE_NEXT ? 1 : 0, zoom = key == KeyEvent.KEYCODE_ZOOM_IN ? 1 : key == KeyEvent.KEYCODE_ZOOM_OUT ? -1 : 0;
             boolean centre = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER, menu = key == KeyEvent.KEYCODE_MENU, help = key == KeyEvent.KEYCODE_HELP;
             if (x == 0 && y == 0 && wheel == 0 && zoom == 0 && !centre && !menu && !help) return false;
             if (busy || !first && (x == 0 && y == 0 || !drawn)) return true; // a held arrow goes on when its last step is on the screen
+            if (!loaded) {
+                later.add(() -> key(key, first));
+                return true;
+            }
             drawn = false;
             if (player == null) sounds.play(x + y + wheel < 0 ? Sounds.Tone.UP : x + y + wheel > 0 ? Sounds.Tone.DOWN : menu && !choice.isOpen() ? Sounds.Tone.MENU : menu || help ? Sounds.Tone.BACK : Sounds.Tone.SELECT);
             if (player != null) {
@@ -1078,7 +1144,7 @@ public class PhotosActivity extends Activity {
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
-            if (busy || all.isEmpty() || e.getAction() == MotionEvent.ACTION_DOWN && running) {
+            if (busy || !loaded || all.isEmpty() || e.getAction() == MotionEvent.ACTION_DOWN && running) {
                 endShow();
                 return false;
             }

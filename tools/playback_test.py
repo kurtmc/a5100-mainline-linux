@@ -117,7 +117,11 @@ class Machine:
         self.again()
 
     def again(self):
-        self.user(f"am force-stop {APP}; input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.PhotosActivity > /dev/null")
+        """With CAMERA=1 playback is the one that the playback button opens over live view. All cases hold there, too."""
+        inside = os.environ.get("CAMERA")
+        self.user(f"am force-stop {APP}; input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.{'CameraActivity' if inside else 'PhotosActivity'} > /dev/null")
+        if inside:
+            self.user(f"for i in $(seq 60); do dumpsys activity {APP}/.CameraActivity | grep -q 'a5100 ready: true' && break; sleep 0.5; done; input keyevent KEYCODE_MEDIA_PLAY_PAUSE")
 
     def see(self, true, what, seconds=60):
         """The screen has to become like this."""
