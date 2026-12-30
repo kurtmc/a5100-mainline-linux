@@ -226,6 +226,19 @@ public class PhotosActivity extends Activity {
             load(null);
         }
 
+        /** Before somebody opens it: the list, the small picture of the last photo, and the names of the months, which Android reads from a large file the first time. */
+        void prepare() {
+            int which = set.which.value();
+            changes.execute(() -> {
+                List<Shot> list = Shot.all(files, which);
+                Shot s = list.isEmpty() ? null : list.get(list.size() - 1);
+                Bitmap b = s == null || s.movie ? null : readSmall(s, s.turned);
+                if (b != null) small.put(s.uri, b);
+                if (s != null) Log.i(CameraActivity.TAG, list.size() + " in the list, the last one of " + TIME.format(s.taken));
+                post(() -> take(list, null));
+            });
+        }
+
         /** Asks Android what is there, and stays where it is, as far as possible. The screen does not wait for the answer. */
         private void load(Runnable then) {
             int which = set.which.value();

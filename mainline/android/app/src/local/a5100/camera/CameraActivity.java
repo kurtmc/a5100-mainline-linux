@@ -1147,7 +1147,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private void listPhotos() {
         if (playback != null || !resumed) return;
         preparePlayback();
-        playback.load();
+        playback.prepare();
     }
 
     private void preparePlayback() {
