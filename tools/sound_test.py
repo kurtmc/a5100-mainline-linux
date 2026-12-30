@@ -113,7 +113,7 @@ class Machine(app.Machine):
         """Puts sounds of so many ms together again that have a hole. A machine that computes slower than the sound plays cannot always avoid that. Returns them and the number of holes."""
         whole = []
         for g in got:
-            if whole and whole[-1][1] < ms - 6 and whole[-1][1] + g[1] < ms + 6 and g[0] - whole[-1][0] < 300 and abs(g[2] - whole[-1][3]) < 100:
+            if whole and whole[-1][1] + g[1] < ms + 6 and g[0] - whole[-1][0] < 300 and abs(g[2] - whole[-1][3]) < 100:
                 w = whole[-1]
                 whole[-1] = w[0], w[1] + g[1], w[2], g[3], max(w[4], g[4])
             else:
