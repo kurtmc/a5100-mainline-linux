@@ -128,6 +128,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private View dark; // over everything while the app sleeps
     private final Runnable sleep = this::sleep, save = () -> settings.save();
     private ImageView reviewed;
+    private int reviews; // how often it was shown. A test on a busy computer can look too late to see it
     private View closed; // black while the camera takes a photo, so that the photographer sees when it does
     private final Runnable endReview = this::endReview;
     private boolean soon; // the shutter button was pressed before the camera was ready: the photo comes as soon as it is
@@ -648,6 +649,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         out.println("a5100 half: " + halfPressed);
         out.println("a5100 closed: " + (closed.getVisibility() == View.VISIBLE));
         out.println("a5100 reviewing: " + (reviewed.getVisibility() == View.VISIBLE));
+        out.println("a5100 reviews: " + reviews);
         out.println("a5100 flashSign: " + status.flash());
         for (Setting s : settings.all) out.println("a5100 " + s.key + ": " + s.name());
     }
@@ -919,6 +921,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             if (!resumed || unsaved > 1 || !waiting.isEmpty() || halfPressed || countdown > 0 || isDark() || playing() || where() != Keys.Where.PICTURE) return; // the photographer is already doing something else
             reviewed.setImageBitmap(b);
             reviewed.setVisibility(View.VISIBLE);
+            reviews++;
             main.removeCallbacks(endReview);
             main.postDelayed(endReview, settings.review.value() * 1000L);
         });
