@@ -113,6 +113,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private final Runnable telling = this::tellNow;
     private boolean toTell;
     private Meter meter;
+    private Sounds sounds;
+    private boolean refused; // what the button that was just pressed should have done
 
     @Override
     protected void onCreate(Bundle state) {
@@ -143,6 +145,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             main.postDelayed(this::prepare, 1500);
             return;
         }
+        sounds = Sounds.of(this);
         live = new SurfaceView(this);
         live.getHolder().setFixedSize(LIVE_WIDTH, LIVE_HEIGHT);
         live.getHolder().addCallback(this);
@@ -180,6 +183,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         setContentView(all);
         show();
         if (resumed) {
+            settings.volume.set(sounds.volume());
             awake();
             status.start();
         }
@@ -212,6 +216,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         super.onResume();
         resumed = true;
         if (settings != null) {
+            settings.volume.set(sounds.volume()); // it is also changed elsewhere
             awake();
             status.start();
         }
@@ -313,6 +318,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         halfPressed = pressed = letGo = asked = held = going = false;
         countdown = single = 0;
         if (marks != null) marks.seconds(0);
+        if (sounds != null) sounds.stop(Sounds.Tone.LAST_SECONDS);
         if (column != null) column.hold(false);
         leaving = session != null && unsaved > 0;
         if (!leaving) {
@@ -396,6 +402,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (toTell) tellNow();
         try {
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, what);
+            if (what == CaptureRequest.CONTROL_AF_TRIGGER_START) sounds.wake();
             session.capture(preview.build(), new Watch(), main);
             asked = true;
         } catch (CameraAccessException | IllegalStateException e) {
@@ -417,7 +424,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
             if (request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_IDLE) asked = false;
             else if (!asked) { // else this picture is from before the camera heard about the focus
+                boolean found = focus != null && focus == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED && focusState != focus;
                 focusState = focus == null ? 0 : focus;
+                if (found && settings.focus.value() != Settings.FOCUS_FOLLOW) sounds.play(Sounds.Tone.FOCUS);
                 if (afterFocus != null && focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) focusIsDone();
             }
             Float lens = result.get(CaptureResult.LENS_FOCUS_DISTANCE), mm = result.get(Settings.FOCAL);
@@ -458,6 +467,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         out.println("a5100 held: " + held);
         out.println("a5100 unsaved: " + unsaved);
         out.println("a5100 dark: " + isDark());
+        out.println("a5100 sound: " + sounds);
         out.println("a5100 reviewing: " + (reviewed.getVisibility() == View.VISIBLE));
         for (Setting s : settings.all) out.println("a5100 " + s.key + ": " + s.name());
     }
@@ -469,6 +479,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (countdown > 0) { // a second press stops the self-timer
             countdown = 0;
             marks.seconds(0);
+            sounds.stop(Sounds.Tone.LAST_SECONDS);
             return;
         }
         if (session == null || leaving || afterFocus != null || !waiting.isEmpty()) { // a photo that is only waiting for its file keeps nobody from taking the next one
@@ -511,6 +522,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private void count() {
         if (countdown == 0) return;
         marks.seconds(countdown);
+        if (countdown > 1) sounds.play(countdown == 2 ? Sounds.Tone.LAST_SECONDS : Sounds.Tone.SECOND);
         main.postDelayed(() -> {
             if (countdown == 0) return;
             if (--countdown > 0) {
@@ -686,6 +698,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         settings.preset();
         single = 0;
         settings.balance.follow();
+        sounds.follow(settings.signals.value() != 0, settings.volume.value());
         if (dial.of() == settings.distance && settings.assist.value() != 0 && !looking) {
             settings.closer = 2;
             main.removeCallbacks(allAgain);
@@ -731,6 +744,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** It has a value, but the camera chooses it. */
     private void refuse(Setting s) {
+        refused = true;
+        sounds.play(Sounds.Tone.CANNOT);
         column.say(s == settings.scene ? "set mode SCN" : s == settings.timer ? "set timer" : s == settings.series || s == settings.step || s == settings.order || s == settings.whiteStep ? "set bracket" : s == settings.drive && s.isHeld() && settings.mode.value() != Settings.SCENE ? "not with HDR"
                 : s == settings.time ? "set mode S" : s == settings.aperture ? "set mode A" : s == settings.distance ? "set focus MF" : s == settings.area ? "not in MF" : "not in " + settings.mode.name());
     }
@@ -866,7 +881,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private void press(int button, int by, boolean quick) {
         int across = button == Keys.LEFT || button == Keys.RIGHT ? by : 0, down = by - across;
         Keys.Where where = where();
-        switch (Keys.what(where, button)) {
+        refused = false;
+        Keys.Do what = Keys.what(where, button);
+        switch (what) {
             case DISP:
                 int displays = settings.info.size();
                 for (int i = 0; i < displays; i++) {
@@ -922,6 +939,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 break;
             case CLOSE: close(); break;
         }
+        if (!refused && what != Keys.Do.NOTHING)
+            sounds.play(what.goesOn ? by < 0 ? Sounds.Tone.UP : Sounds.Tone.DOWN : what == Keys.Do.OPEN_MENU ? Sounds.Tone.MENU : what == Keys.Do.BACK || what == Keys.Do.CLOSE ? Sounds.Tone.BACK : Sounds.Tone.SELECT);
     }
 
     /** Bigger steps in a long list. Three are a whole stop where a step is a third. */
