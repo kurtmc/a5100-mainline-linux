@@ -13,11 +13,13 @@
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "drm-shim/drm_shim.h"
 #include "chip.h"
 #include "sugilite_drm.h"
+#include "util/hash_table.h"
 #include "util/u_math.h"
 
 bool drm_shim_driver_prefers_new_render_node = true;
@@ -29,6 +31,7 @@ static uint8_t *memory;
 static struct chip *chip;
 static bool idle;
 static mtx_t lock;
+static struct { ino_t file; struct shim_bo *bo; } files[1024];
 
 /* Only what is in a buffer */
 static void *
@@ -44,6 +47,7 @@ forget(struct shim_bo *bo)
 {
    mtx_lock(&lock);
    for (unsigned i = 0; i < count; i++) if (places[i].start == bo->mem_addr) { places[i] = places[--count]; break; }
+   for (unsigned i = 0; i < ARRAY_SIZE(files); i++) if (files[i].bo == bo) files[i].bo = NULL;
    mtx_unlock(&lock);
 }
 
@@ -246,6 +250,50 @@ submit_steps(int fd, unsigned long request, void *arg)
    return 0;
 }
 
+/* Files for shared pictures. drm-shim has none. Such a file does not keep its buffer: the program has to keep the handle. */
+extern ioctl_fn_t core_ioctls[];
+
+static int
+to_file(int fd, unsigned long request, void *arg)
+{
+   struct drm_prime_handle *a = arg;
+   struct shim_bo *bo = drm_shim_bo_lookup(drm_shim_fd_lookup(fd), a->handle);
+   struct stat s;
+   unsigned i = 0;
+
+   if (!bo) return -ENOENT;
+   drm_shim_bo_put(bo);
+   if ((a->fd = memfd_create("picture", MFD_CLOEXEC)) < 0 || ftruncate(a->fd, bo->size) || fstat(a->fd, &s)) return -errno;
+   mtx_lock(&lock);
+   while (i < ARRAY_SIZE(files) - 1 && files[i].bo) i++;
+   files[i].file = s.st_ino;
+   files[i].bo = bo;
+   mtx_unlock(&lock);
+   return 0;
+}
+
+/* The same handle each time, as in the kernel */
+static int
+from_file(int fd, unsigned long request, void *arg)
+{
+   struct drm_prime_handle *a = arg;
+   struct shim_fd *f = drm_shim_fd_lookup(fd);
+   struct shim_bo *bo = NULL;
+   struct stat s;
+
+   if (fstat(a->fd, &s)) return -errno;
+   mtx_lock(&lock);
+   for (unsigned i = 0; i < ARRAY_SIZE(files); i++) if (files[i].bo && files[i].file == s.st_ino) bo = files[i].bo;
+   mtx_unlock(&lock);
+   if (!bo) return -EINVAL;
+   a->handle = 0;
+   mtx_lock(&f->handle_lock);
+   hash_table_foreach(f->handles, e) if (e->data == bo) a->handle = (uintptr_t)e->key;
+   mtx_unlock(&f->handle_lock);
+   if (!a->handle) a->handle = drm_shim_bo_get_handle(f, bo);
+   return 0;
+}
+
 static ioctl_fn_t ioctls[] = {
    [DRM_SUGILITE_GEM_NEW] = gem_new, [DRM_SUGILITE_GEM_INFO] = gem_info, [DRM_SUGILITE_GEM_SYNC] = gem_sync, [DRM_SUGILITE_SUBMIT] = submit,
    [DRM_SUGILITE_GEM_TILES] = gem_tiles, [DRM_SUGILITE_SUBMIT_STEPS] = submit_steps,
@@ -258,6 +306,8 @@ drm_shim_driver_init(void)
    shim_device.driver_ioctls = ioctls;
    shim_device.driver_ioctl_count = ARRAY_SIZE(ioctls);
    shim_device.driver_bo_free = forget;
+   core_ioctls[_IOC_NR(DRM_IOCTL_PRIME_HANDLE_TO_FD)] = to_file;
+   core_ioctls[_IOC_NR(DRM_IOCTL_PRIME_FD_TO_HANDLE)] = from_file;
    shim_device.version_major = 1;
    shim_device.version_minor = !(getenv("SUG_SHIM_VERSION") && !strcmp(getenv("SUG_SHIM_VERSION"), "0"));
    drm_shim_platform_device_setup("sugilite", "/soc/gpu@f1000000", "sony,cxd90014-sugilite");

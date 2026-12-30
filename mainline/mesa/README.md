@@ -11,9 +11,10 @@ A Gallium driver for the graphics chip of Sony's CXD90014 cameras. `docs/graphic
 On a PC: `apply.sh`, then build Mesa with `-Dgallium-drivers=sugilite,softpipe -Dtools=drm-shim -Dplatforms= -Dgles2=enabled` into `build/mesa/x86`, and compile `tools/gpu/es2test.c` to `build/gpu/es2test`.
 
 - `tools/gpu/es2test.py` draws small scenes with the driver on the pretended chip and with Mesa's softpipe, and compares them.
+- `tools/gpu/share_test.sh` checks shared pictures: two programs and the processor use one in turns.
 - `tools/gpu/replay.py` records the same scenes and runs their jobs on the real chip of a camera.
 
-`SUG_DEBUG=code,nir,draws,sync` prints more.
+`SUG_DEBUG=code,nir,draws,sync` prints more. `SUG_DEBUG=lines` keeps lines in shared pictures and `SUG_DEBUG=apart` gives the kernel each job for itself, as before version 1.1 of the kernel driver (in Android: `setprop debug.mesa.sug.debug lines`).
 
 Missing: points and lines, cube maps, derivatives, `gl_FrontFacing`, stencil per side, blend minimum and maximum, depth range and offset.
 

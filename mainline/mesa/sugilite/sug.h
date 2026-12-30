@@ -19,7 +19,7 @@
 struct nir_shader;
 
 enum { SUG_LEVELS = 13, SUG_UNITS = 8, SUG_CONSTANTS = 256, SUG_CODE = 1024, SUG_TABLE = 128, SUG_IO = 16 };
-enum { SUG_DEBUG_CODE = 1, SUG_DEBUG_NIR = 2, SUG_DEBUG_DRAWS = 4, SUG_DEBUG_SYNC = 8, SUG_DEBUG_SIZES = 16, SUG_DEBUG_WIDE = 32 };
+enum { SUG_DEBUG_CODE = 1, SUG_DEBUG_NIR = 2, SUG_DEBUG_DRAWS = 4, SUG_DEBUG_SYNC = 8, SUG_DEBUG_SIZES = 16, SUG_DEBUG_WIDE = 32, SUG_DEBUG_LINES = 64, SUG_DEBUG_APART = 128 };
 extern uint32_t sug_debug;
 
 /* --- Memory --- */
@@ -37,6 +37,7 @@ struct sug_bo {
    uint64_t offset;
    uint8_t *map;
    bool shared;
+   bool cached;                 /* the processor's view of it, see sug_bo_sync() */
    struct pipe_fence_handle *fence;     /* the last job that uses it */
 };
 
@@ -48,6 +49,7 @@ void sug_bo_release(struct sug_bo *bo);
 void sug_bo_used_by(struct sug_bo *bo, struct pipe_fence_handle *fence);
 uint8_t *sug_bo_map(struct sug_bo *bo);
 bool sug_bo_wait(struct sug_bo *bo, uint64_t timeout_ns);
+void sug_bo_sync(struct sug_bo *bo, bool for_chip, uint32_t offset, uint32_t size);
 void sug_fence_reference(struct pipe_screen *screen, struct pipe_fence_handle **to, struct pipe_fence_handle *from);
 
 static inline void
@@ -72,6 +74,7 @@ struct sug_screen {
    uint32_t unused_bytes;
    struct slab_parent_pool transfers;
    struct disk_cache *cache;    /* of compiled programs */
+   bool steps, tiles;           /* the kernel takes several jobs at once, and shared pictures may be tiles */
 };
 
 static inline struct sug_screen *sug_screen(struct pipe_screen *p) { return (struct sug_screen *)p; }
@@ -90,7 +93,14 @@ bool sug_vertex_type(enum pipe_format format, unsigned *type, unsigned *componen
 
 /* --- Resources --- */
 
-/* A picture is kept in tiles of 8x8 points. One that is shared with others has lines of points in "lines" as well. */
+/* Some lines of a picture, multiples of 8 */
+struct sug_rows { uint16_t from, to; };
+
+/*
+ * A picture is kept in tiles of 8x8 points. One that is shared with others has memory for lines of points in "lines" as well. If the kernel
+ * agrees, that memory holds the tiles instead, and "bo" is the same as "lines": nothing has to be copied then between the program that draws
+ * a window and the one that puts the windows together.
+ */
 struct sug_resource {
    struct pipe_resource base;
    struct sug_bo *bo;           /* tiles, or the bytes of a buffer. NULL for a picture that was not used yet */
@@ -98,16 +108,23 @@ struct sug_resource {
    struct { uint32_t offset, stride, layer; } level[SUG_LEVELS];        /* stride in points, layer in bytes */
    struct sug_bo *lines;
    uint32_t lines_offset, lines_stride;
-   bool lines_old, tiles_old;   /* the other one is newer */
+   struct sug_rows good;        /* of a shared one: where the tiles have what the lines have, or newer points */
+   struct sug_rows drawn;       /* and where only they have them */
+   bool told;                   /* the kernel knows that "lines" holds tiles */
 };
 
 static inline struct sug_resource *sug_resource(struct pipe_resource *p) { return (struct sug_resource *)p; }
 struct sug_context;
 void sug_resource_context_init(struct sug_context *ctx);
-/* Before the chip reads or changes the tiles: they get memory, and what a shared picture has. False if there is no memory. */
-bool sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res);
+/* Before the chip reads the tiles or changes some of their lines: they get memory, and what a shared picture has there. False if there is no memory. */
+bool sug_shared_tiles(struct sug_context *ctx, struct sug_resource *res, unsigned from, unsigned to, bool change);
 void sug_resource_hand_over(struct sug_context *ctx);
-void sug_resource_drawn(struct sug_resource *res);
+
+static inline bool
+sug_resource_tiles(struct sug_context *ctx, struct sug_resource *res, unsigned from, unsigned to, bool change)
+{
+   return (!res->lines && res->bo) || sug_shared_tiles(ctx, res, from, to, change);
+}
 
 /* --- Programs --- */
 
@@ -181,7 +198,8 @@ struct sug_vertex_elements {
 
 /* Jobs are collected and go to the kernel together */
 struct sug_batch {
-   struct util_dynarray list;   /* uint32_t pairs */
+   struct util_dynarray steps;  /* struct drm_sugilite_step */
+   struct util_dynarray list;   /* of the draws after them. uint32_t pairs */
    struct set *bos;
    struct pipe_framebuffer_state fb;
    const struct sug_linked *linked;     /* the programs that are loaded at this point of the list */
@@ -236,9 +254,10 @@ struct sug_linked *sug_link(struct sug_context *ctx);
 void sug_program_fini(struct sug_context *ctx);
 
 void sug_flush(struct sug_context *ctx);
+void sug_end_list(struct sug_context *ctx);
 void sug_use(struct sug_context *ctx, struct sug_bo *bo);
-/* Runs a job after everything that was collected. bos: what it uses. */
-bool sug_submit(struct sug_context *ctx, struct drm_sugilite_submit *job, struct sug_bo **bos, unsigned count);
+/* Adds a fill or a copy to what was collected */
+void sug_add_step(struct sug_context *ctx, const struct drm_sugilite_step *step);
 /* Room for data the chip reads. Returns the place for the processor. */
 void *sug_stream(struct sug_context *ctx, uint32_t size, uint32_t align, uint32_t *address);
 void sug_save_state(struct sug_context *ctx);

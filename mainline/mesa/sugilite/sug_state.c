@@ -23,7 +23,7 @@ set_framebuffer(struct pipe_context *pctx, const struct pipe_framebuffer_state *
    struct sug_context *ctx = sug_context(pctx);
    if (util_framebuffer_state_equal(&ctx->fb, fb))
       return;
-   sug_flush(ctx);
+   sug_end_list(ctx);
    util_copy_framebuffer_state(&ctx->fb, fb);
    ctx->dirty |= SUG_DIRTY_FB | SUG_DIRTY_VIEW | SUG_DIRTY_BLEND | SUG_DIRTY_DSA | SUG_DIRTY_PROGRAM;
 }
