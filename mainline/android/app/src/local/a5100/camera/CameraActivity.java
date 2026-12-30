@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraAccessException;
@@ -167,7 +168,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             return;
         }
         sounds = Sounds.of(this);
-        live = new SurfaceView(this);
+        live = new SurfaceView(this) {
+            @Override
+            protected void dispatchDraw(Canvas c) {} // would make a hole for the picture. There is one already: nothing below this draws, and Android empties a window with holes before
+        };
         live.getHolder().setFixedSize(LIVE_WIDTH, LIVE_HEIGHT);
         live.getHolder().addCallback(this);
         column = new Views.Column(this, settings, this::pick, this::touchShutter, this::playback);
@@ -191,8 +195,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         movie.setOnClickListener(v -> film(false));
         marks.setOnTouchListener(this::touchPicture);
         lastDial = settings.iso;
-        all = Meter.ON ? meter = new Meter(this) : new FrameLayout(this);
-        all.setBackgroundColor(Color.BLACK);
+        all = Meter.ON ? meter = new Meter(this) : new Layers(this);
+        getWindow().setBackgroundDrawable(null); // live view covers all of it
         put(all, live, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, marks, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, status, Status.WIDTH, Status.HEIGHT, 0, Views.Strip.HEIGHT);
@@ -492,7 +496,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             sharp = found;
             int[] photo = result.get(Settings.TAKEN);
             if (photo != null) {
-                closed.setVisibility(photo[1] > photo[0] ? View.VISIBLE : View.INVISIBLE);
+                Layers.show(closed, photo[1] > photo[0]);
                 if (photo[0] > taken) {
                     taken = photo[0];
                     proceed();
@@ -967,11 +971,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         strip.look();
         marks.look();
         field.look();
-        strip.setVisibility(list || plain && strip.of() == null ? View.INVISIBLE : View.VISIBLE);
-        status.setVisibility(list || plain || settings.closer > 1 ? View.INVISIBLE : View.VISIBLE); // the magnifier shows there where it is
-        marks.setVisibility(list ? View.INVISIBLE : View.VISIBLE); // under the menu they would only cost time
-        scales.setVisibility(settings.info.value() == Settings.GRAPHIC && !list && dial.of() == null ? View.VISIBLE : View.INVISIBLE);
-        column.setVisibility(plain && !list ? View.INVISIBLE : View.VISIBLE);
+        Layers.show(strip, !list && (!plain || strip.of() != null));
+        Layers.show(status, !list && !plain && settings.closer <= 1); // the magnifier shows there where it is
+        Layers.show(marks, !list); // under the menu they would only cost time
+        Layers.show(scales, settings.info.value() == Settings.GRAPHIC && !list && dial.of() == null);
+        Layers.show(column, !plain || list);
         frame();
     }
 

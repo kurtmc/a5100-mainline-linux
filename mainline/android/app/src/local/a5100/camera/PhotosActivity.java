@@ -69,6 +69,7 @@ public class PhotosActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         photos = new Photos(this);
+        getWindow().setBackgroundDrawable(null); // it has its own
         setContentView(photos);
         askRights(this, 1);
         photos.open(getIntent().getData(), null);
