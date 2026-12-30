@@ -155,6 +155,7 @@ def load(name, of, plugin, keep):
         sys.exit("less than 7.5 GB of disk are free")
     if keep:
         copy(f"{of}.disk", f"{AT}/{name}.img")
+        os.chmod(f"{AT}/{name}.img", 0o644)  # the state for all is read only
     else:
         words = [w.replace(f"file={AT}/{name}.img", f"file={of}.disk") + (",snapshot=on" if w.startswith("if=none,id=d,") else "") for w in words]
     at = words.index("-plugin") if "-plugin" in words else None

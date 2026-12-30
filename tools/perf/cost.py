@@ -352,6 +352,34 @@ def show(title, table, total, per, rows, calls=False):
         print(f"{name.replace(chr(9), '  '):46.46} {100 * x[0] * per / total:6.1f}% {x[0]:8.2f} {x[2]:8.2f} " + " ".join(f"{x[i]:7.1f}" for i in (3, 4, 5, 6, 7)) + (f" {x[9]:8.1f}" if calls else ""))
 
 
+# Programs that a workload, android_shell.py and watch.sh start. They cost a fixed amount per run, so per picture they grow when fewer pictures come
+COMMANDS = {f"[{n}]" for n in "sh sleep cmd am input grep cut pidof seq sed awk sort head tail cat tr ps nsenter dumpsys logcat getprop date".split()} | {"sh"}
+
+
+def parts(r):
+    """What is not Android's work on the camera, and the rest: {idle, test, emulator, Android}"""
+    zero = np.zeros(len(COLUMNS) + 1)
+    some = lambda names: sum((np.array(r["process"][n]) for n in names if n in r["process"]), zero)
+    out = dict(idle=some(["idle"]), test=some([] if "marks" in r else COMMANDS))  # while Android starts, its own scripts run such programs, too
+    # They play the chip and the camera. The display module (screen.c, copy()) copies the finished picture for the emulated screen, the camera's shows the chip's memory
+    out["emulator"] = some(["fake_gpu", "stand_in"]) + sum((np.array(x) for k, x in r["library"].items() if k.endswith("hw/hwcomposer.waydroid.so")), zero)
+    out["Android"] = np.append(r["total"], 0)[:len(zero)] - sum(out.values())
+    return out
+
+
+def spread(good, only=None, most=6):
+    """{name: the ms per piece of work in each run} of what can be compared: Android's part, the largest processes or the one process and its threads"""
+    out = {"Android without idle, test, emulator": [parts(r)["Android"][0] / r["work"] for r in good]}
+    if only:
+        out[only] = [r["process"].get(only, [0])[0] / r["work"] for r in good]
+    tables = [{k.replace("\t", "  "): x[0] for k, x in r["thread"].items() if k.split("\t")[0] == only} if only else
+              {k: x[0] - sum(y[0] for l, y in r["library"].items() if l == k + "\thw/hwcomposer.waydroid.so") for k, x in r["process"].items() if k not in COMMANDS | {"idle", "fake_gpu", "stand_in"}} for r in good]
+    names = {k: statistics.median(t.get(k, 0) / r["work"] for t, r in zip(tables, good)) for t in tables for k in t}
+    for k in sorted((k for k in names if names[k] > 0.01 * sum(names.values())), key=lambda k: -names[k])[:most]:
+        out[k] = [t.get(k, 0) / r["work"] for t, r in zip(tables, good)]
+    return out
+
+
 def report(runs, rows=25, only=None):
     """Medians of the runs, and the tables of the middle one"""
     good = [r for r in runs if not r["faults"]]
@@ -360,12 +388,16 @@ def report(runs, rows=25, only=None):
     each = lambda f: [f(r) / r["work"] for r in good]
     unit = good[0]["unit"].removesuffix("s")
     text = lambda name, v, digits=2: f"{name} {statistics.median(v):.{digits}f} ({min(v):.{digits}f} to {max(v):.{digits}f}, {100 * (max(v) - min(v)) / max(statistics.median(v), 1e-9):.1f}%)"
-    busy = lambda r, i: r["total"][i] - r["process"].get("idle", [0] * 10)[i]
+    busy = lambda r, i: parts(r)["Android"][i]
     print(f"\n{len(good)} good runs, median per {unit} (range):  " + ",  ".join([text("ms", each(lambda r: busy(r, 0))), text("M instructions", each(lambda r: busy(r, 2))), text("k lines from memory", each(lambda r: busy(r, 4)), 1)])
           + (",  " + text("the machine's clock ms", [r["time"] for r in good], 0) if good[0]["time"] else ""))
+    print("Not in it, ms: " + ",  ".join(text(n, each(lambda r: parts(r)[n][0])) for n in ("test", "emulator", "idle")))
+    print(f"\n{'ms per ' + unit + ', median (range) of the runs':50}")
+    for name, v in spread(good, only).items():
+        print(f"{name:50.50} {statistics.median(v):8.2f} ({min(v):.2f} to {max(v):.2f})")
     r = sorted(good, key=lambda r: busy(r, 0) / r["work"])[len(good) // 2]
     per, total = r["work"], r["total"][0] if only is None else r["process"].get(only, [1])[0]
-    print(f"Tables: one run, per {unit}" + (f", and shares of {only}" if only else ""))
+    print(f"\nTables: one run, everything in it, per {unit}" + (f", and shares of {only}" if only else ""))
     if only is None:
         show("process", r["process"], total, per, rows)
     show("thread", {k: x for k, x in r["thread"].items() if only in (None, k.split("\t")[0])}, total, per, rows)
@@ -388,11 +420,13 @@ def compare(a, b, rows=25, only=None):
     for which, runs in ("before", a), ("after", b):
         if runs[0].get("error", "?"):
             print(f"{which}: {runs[0].get('error', 'ERROR: from a version of cost.py that did not check how much the loop devices read ahead')}")
-    for name, i, digits in ("ms", 0, 2), ("M instructions", 2, 2), ("k lines from memory", 4, 1):
-        vx, vy = ([(r["total"][i] - r["process"].get("idle", [0] * 10)[i]) / r["work"] for r in g] for g in (gx, gy))
+    sx, sy = spread(gx, only, 12), spread(gy, only, 12)
+    lines = [(k, sx[k], sy[k]) for k in sx if k in sy] + [(n, *([parts(r)["Android"][i] / r["work"] for r in g] for g in (gx, gy))) for n, i in (("Android, M instructions", 2), ("Android, k lines from memory", 4))]
+    print(f"{'ms, median (range) of ' + str(len(gx)) + ' and ' + str(len(gy)) + ' runs':46}    before                         after")
+    for name, vx, vy in lines:
         mx, my = statistics.median(vx), statistics.median(vy)
         apart = max(vx) < min(vy) or max(vy) < min(vx)
-        print(f"{name:20} {mx:9.{digits}f} ({min(vx):.{digits}f} to {max(vx):.{digits}f})  ->  {my:9.{digits}f} ({min(vy):.{digits}f} to {max(vy):.{digits}f})   {100 * (my - mx) / mx:+.1f}%{'' if apart else '   the runs overlap: no difference shown'}")
+        print(f"{name:46.46} {mx:9.2f} ({min(vx):.2f} to {max(vx):.2f})  ->  {my:9.2f} ({min(vy):.2f} to {max(vy):.2f})   {100 * (my - mx) / max(mx, 1e-9):+.1f}%{'' if apart else '   the runs overlap: no difference shown'}")
     for title, key in ("process", "process"), ("library", "library"), ("function", "function"):
         tx, ty = ((merged(t[key], only) if key != "process" else t[key]) for t in (x, y))
         d = {k: (np.array(ty.get(k, [0] * 10)) / y["work"] - np.array(tx.get(k, [0] * 10)) / x["work"], np.array(tx.get(k, [0] * 10)) / x["work"]) for k in {*tx, *ty}}
@@ -437,8 +471,8 @@ def run(m, name, w, times, label="", rows=25, only=None):
         if lost > 0.1:
             r["faults"].append(f"the plugin did not know whose work {100 * lost:.0f}% of this was")
         runs.append(r)
-        idle = r["process"].get("idle", [0] * 10)
-        print(f"{name} {i + 1}: {r['work']:.4g} {r['unit']}, " + (f"{r['time']} ms by the machine's clock, " if r["time"] else "") + f"{r['total'][0] - idle[0]:.0f} ms of processor, {r['total'][2] - idle[2]:.0f} M instructions, {r['total'][4]:.0f} k lines from memory | {', '.join(r['notes'])} ({took:.0f} s)"
+        own = parts(r)["Android"]
+        print(f"{name} {i + 1}: {r['work']:.4g} {r['unit']}, " + (f"{r['time']} ms by the machine's clock, " if r["time"] else "") + f"{own[0]:.0f} ms of Android's work, {own[2]:.0f} M instructions, {own[4]:.0f} k lines from memory | {', '.join(r['notes'])} ({took:.0f} s)"
               + "".join(f"\n   FAULT {f}" for f in r["faults"]), flush=True)
     path = f"{SAVED}/{name}{'-' + label if label else ''}.json"
     json.dump(runs, open(path, "w"))
