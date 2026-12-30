@@ -4,12 +4,12 @@ neon_functions_test.py conditions [RUNS] [SEED] does that with neon_conditions.s
 
 Needs the Python package unicorn, an emulator for single functions. The original runs on a processor with NEON. Both get the same registers and random memory:
 addresses, small numbers, floating point numbers. A call writes random values into the registers that it may change, at the same calls the same ones. In every second run only calls of other libraries do that, and those
-inside of the library are followed. Compared are the arguments of all calls, the registers that count at the end, and the memory. Only functions whose code the translation changed are taken. Works for the files of neon_oat.py too.
+inside of the library are followed. Compared are the arguments of all calls, the registers that count at the end, and the memory. Only functions whose code the translation changed are taken.
 Where a run finds no memory, both start again with some there. A run counts if both came to an end; the last line says how many of the changed places the good runs came past.
 A BAD can be a false alarm: a variable on the stack that a call of another library would have filled, or 0 against a number below 2^-126 from VMIN and VMAX (neon.h leaves those to the processor)."""
 import bisect, functools, os, random, shutil, struct, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_hooks, neon_oat, neon_places, neon_translate as nt, neon_registers as nr
+import android_hooks, neon_places, neon_translate as nt
 from unicorn import *
 from unicorn.arm_const import *
 
@@ -208,12 +208,10 @@ def main():
     elf = nt.Elf(original)
     code = nt.Code(elf)
     seeds = elf.seeds()
-    if sys.argv[1].endswith((".oat", ".odex")):  # Java code, changed by neon_oat.py
-        seeds = {(start, 1) for start, size, shift in neon_oat.methods(original) if original[start - shift:start - shift + size] != translated[start - shift:start - shift + size]}
     code.follow(seeds)
     calls = []
     for pc, (thumb, w, _) in code.insns.items():
-        if (pc in code.jumps or thumb and w is None and code.half(pc) & 0xff80 == 0x4780 or not thumb and w & 0x0ffffff0 == 0x012fff30) and nr.kind(code, pc) == "call":
+        if (pc in code.jumps or thumb and w is None and code.half(pc) & 0xff80 == 0x4780 or not thumb and w & 0x0ffffff0 == 0x012fff30) and neon_places.kind(code, pc) == "call":
             calls.append((pc, thumb, w is not None, any(t in code.insns for t in code.jumps[pc][0]) if pc in code.jumps else False))
     entries = {a for a, _ in seeds}
     ends = {pc + (2 if thumb else 4) for pc, thumb, _, _ in calls if pc in code.jumps and code.jumps[pc][1] and not code.insns[pc][2] or ends_there(code, entries, pc)}  # behind the svc in place of calls that do not return
@@ -226,7 +224,7 @@ def main():
             i = nt.from_thumb(a << 16 | b) if thumb else b << 16 | a
             if i and (i >> 28 == 15 and nt.wants(i) or i >> 28 != 15 and nt.wants(i & 0xfffffff | 14 << 28)):
                 left.add(pc)
-    starts = {a: t for a, t in seeds} | {t: code.insns[t][0] for pc, (ts, _) in code.jumps.items() for t in ts if t in code.insns and nr.kind(code, pc) == "call"}
+    starts = {a: t for a, t in seeds} | {t: code.insns[t][0] for pc, (ts, _) in code.jumps.items() for t in ts if t in code.insns and neon_places.kind(code, pc) == "call"}
     order, functions, last = sorted(starts), [], None
     for pc in changed:
         k = bisect.bisect(order, pc) - 1
@@ -238,7 +236,7 @@ def main():
     # Who calls these, or calls their callers, too: a number that a function gives back in d0 is only looked at there
     around, group = set(functions), set(functions)
     for _ in range(2):
-        group = {order[bisect.bisect(order, pc) - 1] for pc, (ts, _) in code.jumps.items() if nr.kind(code, pc) == "call" and any(t in group for t in ts) and bisect.bisect(order, pc)} - around
+        group = {order[bisect.bisect(order, pc) - 1] for pc, (ts, _) in code.jumps.items() if neon_places.kind(code, pc) == "call" and any(t in group for t in ts) and bisect.bisect(order, pc)} - around
         around |= group
     outer = sorted(around - set(functions))
     machines = [[Machine(d, calls, ends, own) for d in (original, translated)] for own in (True, False)]

@@ -12,7 +12,7 @@ import neon_translate as nt
 def places(job):
     """Translates one file of an image, or takes it from the last time, and compares its changed instructions with the original ones."""
     path, target, note = image.translated(job)
-    if target is None or path.endswith((".oat", ".odex")):
+    if target is None:
         return path, [0] * 4, [f"{path} {note}"] if note else []
     with open(job[1], "rb") as f, open(target, "rb") as g:
         return path, *image.checked(path, f.read(), job[3], g.read())

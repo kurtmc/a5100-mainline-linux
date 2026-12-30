@@ -1,4 +1,4 @@
-@ Functions with instructions under a condition, for neon_registers_test.py: clang --target=armv7a-linux-androideabi33 -shared -nostdlib -o c.so tools/neon_conditions.s; neon_translate.py c.so d.so; neon_registers_test.py c.so d.so 600
+@ Functions with instructions under a condition and other cases that went wrong once: neon_functions_test.py conditions
 @ And with neon_translate.py c.so d.so --seeds FILE, where FILE has each instruction for NEON ("OFFSET t", offsets in hexadecimal): the camera's profile names places in the middle of IT blocks, too.
 .syntax unified
 .fpu neon-vfpv4

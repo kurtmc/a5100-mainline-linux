@@ -9,7 +9,7 @@ Where the way leads out of what is known (a call through a register or of anothe
 How many places need that is counted, too: there everything is taken as needed once, and what is then in conflict rests on the convention."""
 import bisect, collections, ctypes, functools, os, random, struct, sys
 import capstone, capstone.arm as A
-import neon_translate as nt, neon_registers as nr
+import neon_translate as nt
 from unicorn import *
 from unicorn.arm_const import *
 from unicorn.unicorn_py3.unicorn import uclib
@@ -196,11 +196,40 @@ def compiled(code, starts):
     return answer
 
 
+def kind(code, pc):
+    """What a jump is: "call", "jump", "return", "away" (to an address in a register) or "lost" (nobody knows where)."""
+    thumb, w, _ = code.insns[pc]
+    if thumb and w is None:
+        h = code.half(pc)
+        if h & 0xff80 == 0x4780:
+            return "call"
+        if h & 0xff80 == 0x4700:
+            return "return" if h >> 3 & 15 == 14 else "away"
+        return "return" if h & 0xff00 == 0xbd00 or h == 0x46f7 else "jump" if pc in code.jumps and code.jumps[pc][0] else "jump" if h & 0xff00 in (0xde00, 0xdf00) else "lost"
+    if thumb:
+        if w & 0xf8008000 == 0xf0008000:
+            return "call" if w & 0xc000 == 0xc000 else "jump"
+        if w & 0xfff0ffe0 == 0xe8d0f000:
+            return "lost" if pc in code.lost or not code.jumps[pc][0] else "jump"
+        if w & 0xfe508000 == 0xe8108000 or w & 0xffff0fff == 0xf85d0b04:  # pop
+            return "return"
+        return "away" if w & 0xff70f000 == 0xf850f000 and w >> 16 & 15 != 15 else "lost"
+    if w >> 28 == 15 or w & 0x0f000000 == 0x0b000000 or w & 0x0ffffff0 == 0x012fff30:
+        return "call"
+    if w & 0x0e000000 == 0x0a000000 or w & 0x0ff000f0 == 0x07f000f0:  # the second one is UDF, which ends the program
+        return "jump"
+    if w & 0x0ffffff0 == 0x012fff10:
+        return "return" if w & 15 == 14 else "away"
+    if w & 0x0e108000 == 0x08108000 or w & 0x0fff0fff == 0x049d0004 or w & 0x0fffffff == 0x01a0f00e:
+        return "return"
+    return "lost"
+
+
 def tables(code):
     """Walks also through what comes behind a tbb or tbh when the code does not say how long its table is. The table ends at the latest where the nearest target begins."""
     done = set()
     while True:
-        new = {pc for pc in code.jumps if pc not in done and code.insns[pc][0] and (code.insns[pc][1] or 0) & 0xffffffe0 == 0xe8dff000 and nr.kind(code, pc) == "lost"}
+        new = {pc for pc in code.jumps if pc not in done and code.insns[pc][0] and (code.insns[pc][1] or 0) & 0xffffffe0 == 0xe8dff000 and kind(code, pc) == "lost"}
         if not new:
             return
         done |= new
@@ -225,7 +254,7 @@ class Needed:
 
     def __init__(self, code, seeds, careful=False):
         self.code, insns = code, code.insns
-        starts = {a for a, _ in seeds} | {t for pc in code.jumps if nr.kind(code, pc) == "call" for t in code.jumps[pc][0]}
+        starts = {a for a, _ in seeds} | {t for pc in code.jumps if kind(code, pc) == "call" for t in code.jumps[pc][0]}
         by_compiler, starts = self.by_compiler, starts = compiled(code, starts), sorted(starts)
         plt = range(code.elf.plt, code.elf.plt + 32 + 16 * (code.elf.dynamic.get(2, 0) // 8)) if code.elf.plt else ()
         unknown = (ALL, KEPT | CORE(0, 3) | SPOILT & ~(1 << 12)) if careful else (CORE(0, 3), KEPT)
@@ -261,7 +290,7 @@ class Needed:
                 read &= CORE(0, 14) | FLAGS
             how = code.conditions.get(pc) if thumb and conditional else self.condition(raw, thumb)
             if sure and sure[1] == pc and pc not in aims:
-                if pc in code.jumps and nr.kind(code, pc) == "jump" and how is not None and how >> 1 == sure[0] >> 1 and (not thumb or not conditional):
+                if pc in code.jumps and kind(code, pc) == "jump" and how is not None and how >> 1 == sure[0] >> 1 and (not thumb or not conditional):
                     for t in targets if how == sure[0] else [pc + size]:
                         left = self.ran[pc, t] = functools.reduce(lambda m, c: m | c[1], sure[2], 0)
                         for p, wrote in [(pc, 0), *reversed(sure[2])]:
@@ -284,7 +313,7 @@ class Needed:
                 if (pc, how) != before or pc in aims:
                     chain = []
                 had = functools.reduce(lambda m, c: m | c[1], chain, 0)
-                left, hands = read & had, had if pc in code.jumps and nr.kind(code, pc) == "return" else 0
+                left, hands = read & had, had if pc in code.jumps and kind(code, pc) == "return" else 0
                 for p, wrote in [(pc, 0), *reversed(chain)]:
                     left, hands = left & ~wrote, hands & ~wrote
                     self.between[p] |= left
@@ -310,9 +339,9 @@ class Needed:
                 goes_on = pc + size if goes_on == pc and pc not in aims else None
                 chain = chain + [(pc, 0)]
             after = pc + size if pc + size in insns and not (stops and not conditional) else None
-            kind = nr.kind(code, pc) if pc in code.jumps or thumb and w is None and code.half(pc) & 0xff80 == 0x4780 or not thumb and w & 0x0ffffff0 == 0x012fff30 else ""
+            what = kind(code, pc) if pc in code.jumps or thumb and w is None and code.half(pc) & 0xff80 == 0x4780 or not thumb and w & 0x0ffffff0 == 0x012fff30 else ""
             goes = [after] if after is not None else []
-            if kind == "call":
+            if what == "call":
                 inside = [t for t in targets if t in insns and t not in plt]
                 rules = not careful and bool(inside) and by_compiler(pc)  # such a caller keeps to the convention: it gives nobody a value in r12 or in the flags, and expects none there
                 self.rules.update({pc} if rules else ())
@@ -322,16 +351,16 @@ class Needed:
                 written = 0
             else:
                 goes += [t for t in targets if t in insns]
-                if targets and any(t not in insns for t in targets) or kind == "away":
+                if targets and any(t not in insns for t in targets) or what == "away":
                     read |= unknown[0]
                     passes |= KEPT
                     self.away.add(pc)
-                elif kind == "lost":  # inside the function, to a place that nobody knows
+                elif what == "lost":  # inside the function, to a place that nobody knows
                     k = bisect.bisect(starts, pc)
                     read = every = ALL if careful or not k else self.used(starts[k - 1], min(starts[k] if k < len(starts) else pc + 4096, pc + 0x10000), thumb) | KEPT | CORE(0, 3)
                     if not careful:
                         read, unsure[pc] = every & ~D(0, 7), every & D(0, 7)
-                elif kind == "return":
+                elif what == "return":
                     passes |= ALL & ~written & ~had
             self.step[pc], self.next[pc] = (read, ~written & ALL, passes), goes
             for t in goes:

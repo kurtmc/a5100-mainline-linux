@@ -3,11 +3,11 @@
 
 PROFILE is what the kernel shows in /sys/kernel/debug/neon/profile, PREFIX is where the image is mounted in the paths there ("" for the system image, "/vendor" for the vendor image).
 The other images in the folder of IN.img must be there too: a call may only go straight to a function when no other library has one of that name (android_calls.py).
-Works without root: debugfs reads the files from the image and puts the new ones in with the same owner, mode and labels. Compiled Java code (.odex, .oat) goes through neon_oat.py."""
+Works without root: debugfs reads the files from the image and puts the new ones in with the same owner, mode and labels. Compiled Java code (.odex, .oat) stays as it is."""
 import collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_calls, android_crypto, android_divide, android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_oat, neon_places, neon_translate
+import android_calls, android_crypto, android_divide, android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_places, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
@@ -22,7 +22,7 @@ def debugfs(image, commands, write=False):
     return r.stdout
 
 
-MADE_BY = ("tools/neon_translate.py", "tools/neon_registers.py", "tools/neon_direct.py", "tools/neon_needs.c", "mainline/neon/neon.h", "mainline/neon/uses.cc",
+MADE_BY = ("tools/neon_translate.py", "tools/neon_direct.py", "mainline/neon/neon.h", "mainline/neon/uses.cc",
            "tools/android_hooks.py", "tools/android_calls.py", "tools/android_crypto.py", "tools/android_divide.py", "mainline/android/divide.c", "tools/android_layer.py", "mainline/android/layer.c", "tools/android_jpeg.py", "mainline/android/jpeg.cc")
 TOOL = hashlib.sha256(b"".join(open(f"{neon_translate.PROJECT}/{f}", "rb").read() for f in MADE_BY)).digest()
 CACHE = f"{neon_translate.PROJECT}/build/neon/cache"
@@ -87,7 +87,7 @@ def checked(path, data, seeds, result):
 def work(job):
     """Translate one file, or take the result from the last time, and check it. A file with a wrong place does not come out of here."""
     path, target, note = translated(job)
-    if target and not path.endswith((".odex", ".oat")):
+    if target:
         with open(job[1], "rb") as f, open(target, "rb") as g:
             counts, said = checked(path, f.read(), job[3], g.read())
         if counts is None:
@@ -100,13 +100,6 @@ def translated(job):
     """Translate one file, or take the result from the last time."""
     path, source, target, seeds = job
     notes, data = [], open(source, "rb").read()
-    if path.endswith((".odex", ".oat")):
-        result, count = neon_oat.changed(data)
-        if not count["instructions"]:
-            return path, None, ""
-        with open(target, "wb") as f:
-            f.write(result)
-        return path, target, ""
     neon_translate.THREADS = 3
     apart = bool(android_calls.APART.search(path))
     kept = f"{CACHE}/{hashlib.sha256(TOOL + repr((seeds, apart, sorted(OTHERS), *(["without divide"] if "divide" in WITHOUT else []))).encode() + data).hexdigest()}"
@@ -164,11 +157,11 @@ def unpacked(source, folder, prefix, profiles):
     for d, _, files in os.walk(f"{folder}/tree"):
         for name in files:
             p = os.path.join(d, name)
-            if os.path.islink(p) or name.endswith((".art", ".vdex")):
+            if os.path.islink(p) or name.endswith((".odex", ".oat", ".art", ".vdex")):
                 continue
             with open(p, "rb") as f:
                 head = f.read(20)
-            if head[:6] == b"\x7fELF\x01\x01" and head[18:20] == b"\x28\x00" and head[16] in (2, 3) or name.endswith((".odex", ".oat")):
+            if head[:6] == b"\x7fELF\x01\x01" and head[18:20] == b"\x28\x00" and head[16] in (2, 3):
                 path = p[len(f"{folder}/tree"):]
                 # Where the system image has a link to the directory of an APEX, the profile has another name for the same file.
                 jobs.append((path, p, f"{folder}/new/{len(jobs)}", sorted(seeds.get(path.removeprefix("/system") if path.startswith("/system/apex/") else path, ()))))
