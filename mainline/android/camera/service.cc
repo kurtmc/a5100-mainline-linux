@@ -12,9 +12,11 @@
 #include <android/log.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/futex.h>
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <system/camera_metadata.h>
 #include <system/camera_vendor_tags.h>
 extern "C" int set_camera_metadata_vendor_ops(const vendor_tag_ops_t*);  // in camera_metadata.c, but only in a private header
@@ -317,6 +319,12 @@ class Hardware {
     live_shared* shared = nullptr;
     size_t size = 0;
 
+    // Sleeps while a number of the camera program is "is". That one wakes us when it changes. 20 ms at most, for what else the caller waits for.
+    static void sleep_while(volatile unsigned& number, unsigned is) {
+        timespec most = {0, 20000000};
+        syscall(__NR_futex, &number, FUTEX_WAIT, is, &most, nullptr, 0);
+    }
+
   public:
     const live_shared& about() { return *shared; }
     bool open() {
@@ -362,15 +370,19 @@ class Hardware {
     // Waits for a picture that is newer than "last". Gives up after a while and returns the one there is, and at once if somebody behind this one is in a hurry or the camera takes a photo.
     const uint8_t* picture(unsigned& last, const std::atomic<int>& hurried) {
         shared->wanted++;
-        for (unsigned ms = 0, began = shared->photo_began; shared->newest == last && ms < 500 && !hurried && shared->photo_began == began; ms += 5) usleep(5000);
+        int64_t end = now() + 500000000;
+        for (unsigned began = shared->photo_began; shared->newest == last && !hurried && shared->photo_began == began && now() < end;) sleep_while(shared->newest, last);
         last = shared->newest;
         std::atomic_thread_fence(std::memory_order_acquire);
         return last ? reinterpret_cast<uint8_t*>(shared) + LIVE_START + size_t(shared->width) * shared->height * 2 * (last % LIVE_PICTURES) : nullptr;
     }
+    // Whoever waits in picture() looks again whether somebody is in a hurry.
+    void hurry() { syscall(__NR_futex, &shared->newest, FUTEX_WAKE, 100, nullptr, nullptr, 0); }
+    bool room() { return shared->photo_wanted - shared->photo_done < LIVE_PHOTOS; }
     // Asks for a photo and returns its number, or 0. The camera takes it while the files of the photos before it are still made. Android has a buffer for each photo that it asks for, LIVE_PHOTOS in all,
     // so there is a place for it, unless an app has gone and left photos behind.
     unsigned ask(const live_wish& w, const std::atomic<bool>& stop) {
-        while (shared->photo_wanted - shared->photo_done >= LIVE_PHOTOS) {
+        while (!room()) {
             if (stop) return 0;
             shared->wanted++;
             usleep(10000);
@@ -384,10 +396,11 @@ class Hardware {
     }
     // Waits for its file. Returns the size of the JPEG, or a negative number.
     int photo(unsigned number, uint8_t* to, int room, const std::atomic<bool>& stop) {
-        for (int64_t end = now() + 90000000000ll; !number || int(shared->photo_done - number) < 0;) {
+        int64_t end = now() + 90000000000ll;
+        for (unsigned done; !number || int((done = shared->photo_done) - number) < 0;) {
             if (!number || stop || now() > end) return -1;
             shared->wanted++;
-            usleep(10000);
+            sleep_while(shared->photo_done, done);
         }
         std::atomic_thread_fence(std::memory_order_acquire);
         if (shared->photo_error[number % LIVE_PHOTOS] == number) return -1;
@@ -585,7 +598,9 @@ class Session : public BnCameraDeviceSession {
         std::vector<uint8_t> settings;
         struct Out { int stream; int64_t id; std::shared_ptr<Mapped> to; ndk::ScopedFileDescriptor fence; };
         std::vector<Out> outs;
-        unsigned photo;  // its number for the camera program
+        unsigned photo = 0;  // its number for the camera program
+        live_wish wish{};
+        bool told = false, finger = false;  // told: the camera program knows the wish, and about the photo
         bool hurry = false;  // a photo or an order for the focus. The pictures before it go without waiting for the camera
     };
     std::shared_ptr<ICameraDeviceCallback> android;
@@ -601,7 +616,8 @@ class Session : public BnCameraDeviceSession {
     std::thread worker, saver;
     unsigned last = 0;
     bool finger = false;
-    unsigned first_photo = 0, last_photo = 0;  // the numbers of this session's photos
+    int untold = 0;  // so many in the queue, and the one that is served, have told nothing yet. Meanwhile "wished" and "finger" belong to the worker
+    std::atomic<unsigned> first_photo{0}, last_photo{0};  // the numbers of this session's photos
 
     void error(int frame, int stream, ErrorCode code) {
         NotifyMsg m;
@@ -636,7 +652,7 @@ class Session : public BnCameraDeviceSession {
         android->processCaptureResult(all);
     }
     // Android's words for the focus depend on who started it: the camera by itself, or somebody's finger.
-    int focus_state(const live_wish& w, const live_state& is) {
+    int focus_state(const live_wish& w, const live_state& is, bool finger) {
         if (w.focus == FOCUS_BY_HAND) return ANDROID_CONTROL_AF_STATE_INACTIVE;
         if (finger) {
             if (is.focus_number != w.focus_start || is.focus == FOCUS_SEARCHES) return ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN;
@@ -665,16 +681,31 @@ class Session : public BnCameraDeviceSession {
         int n = first_photo ? int(number - first_photo) + 1 : 0;
         return std::min(std::max(n, 0), int(last_photo - first_photo) + 1);
     }
-    void serve(Work& w) {
-        const camera_metadata_t* asked = reinterpret_cast<const camera_metadata_t*>(w.settings.data());
-        Settings settings{asked};
-        live_wish wish = wish_of(settings, wished, hardware.about());
-        bool only_photo = std::all_of(w.outs.begin(), w.outs.end(), [](auto& o) { return o.to && o.to->format == HAL_PIXEL_FORMAT_BLOB; });
-        if (!only_photo) {  // the photo has settings of its own, and live view keeps the ones it has
+    static bool is_photo(const Work::Out& o) { return o.to && o.to->format == HAL_PIXEL_FORMAT_BLOB; }
+    static bool only_photo(const Work& w) { return std::all_of(w.outs.begin(), w.outs.end(), is_photo); }
+    // The camera program hears what this request wants. early: it has just arrived, and up to three pictures of live view are still to be made before it. The camera need not wait for them. But then a wish could take the place
+    // of the one before it unseen, and the end of a search for the focus must not come together with its beginning. So that one waits for its turn, as does a photo for which there is no room yet. Returns whether it is done.
+    bool tell(Work& w, bool early) {
+        live_wish wish = wish_of(Settings{reinterpret_cast<const camera_metadata_t*>(w.settings.data())}, wished, hardware.about());
+        bool photo = std::any_of(w.outs.begin(), w.outs.end(), [](auto& o) { return is_photo(o) && o.to->at; });
+        if (early && (wish.focus_stop != wished.focus_stop || (photo && !hardware.room()))) return false;
+        if (!only_photo(w)) {  // the photo has settings of its own, and live view keeps the ones it has
             if (wish.focus_start != wished.focus_start) finger = true;
             else if (wish.focus_stop != wished.focus_stop || wish.focus != wished.focus) finger = false;
             hardware.wish(wished = wish);
         }
+        w.wish = wish;
+        w.finger = finger;
+        if (photo) w.photo = hardware.ask(wish, flushing);
+        if (w.photo) last_photo = w.photo;
+        if (!first_photo) first_photo = w.photo;
+        return w.told = true;
+    }
+    void serve(Work& w) {
+        const camera_metadata_t* asked = reinterpret_cast<const camera_metadata_t*>(w.settings.data());
+        Settings settings{asked};
+        const live_wish& wish = w.wish;
+        const bool only_photo = this->only_photo(w);
         const uint8_t* picture = only_photo ? nullptr : hardware.picture(last, hurried);
         live_state is = hardware.state();
         style tables;
@@ -691,7 +722,7 @@ class Session : public BnCameraDeviceSession {
         bool manual = wish.time_us && wish.iso, dark = wish.flash == FLASH_IF_DARK && is.photo_iso >= 800;
         m.bytes(ANDROID_CONTROL_AE_STATE, {manual ? ANDROID_CONTROL_AE_STATE_INACTIVE : wish.hold & HOLD_EXPOSURE ? ANDROID_CONTROL_AE_STATE_LOCKED : !is.settled ? ANDROID_CONTROL_AE_STATE_SEARCHING
                                          : dark ? ANDROID_CONTROL_AE_STATE_FLASH_REQUIRED : ANDROID_CONTROL_AE_STATE_CONVERGED});
-        m.bytes(ANDROID_CONTROL_AF_STATE, {focus_state(wish, is)});
+        m.bytes(ANDROID_CONTROL_AF_STATE, {focus_state(wish, is, w.finger)});
         m.bytes(ANDROID_CONTROL_AWB_STATE, {wish.hold & HOLD_WHITE ? ANDROID_CONTROL_AWB_STATE_LOCKED : wish.kelvin || wish.white_red ? ANDROID_CONTROL_AWB_STATE_INACTIVE : ANDROID_CONTROL_AWB_STATE_CONVERGED});
         m.bytes(ANDROID_FLASH_STATE, {!(hardware.about().able & ABLE_FLASH) ? ANDROID_FLASH_STATE_UNAVAILABLE : is.flash_ready == FLASH_IS_READY ? ANDROID_FLASH_STATE_READY : ANDROID_FLASH_STATE_CHARGING});
         m.set<float>(ANDROID_LENS_APERTURE, {is.aperture / 100.f});
@@ -728,11 +759,8 @@ class Session : public BnCameraDeviceSession {
             }
             if (good && o.to->format == HAL_PIXEL_FORMAT_BLOB) {
                 madvise(o.to->at, o.to->size, MADV_REMOVE);  // the memory of the photo that was in this buffer, until the new one comes
-                unsigned number = hardware.ask(wish, flushing);
-                if (number) last_photo = number;
-                if (!first_photo) first_photo = number;
                 std::lock_guard<std::mutex> l(lock);
-                Work photo{w.number, {}, {}, number};
+                Work photo{w.number, {}, {}, w.photo};
                 photo.outs.push_back(std::move(o));
                 photos.push_back(std::move(photo));
                 news.notify_all();
@@ -788,9 +816,15 @@ class Session : public BnCameraDeviceSession {
             Work w = std::move(queue.front());
             queue.pop_front();
             busy = true;
-            bool drop = ended || flushing;
+            bool drop = ended || flushing, told = w.told;
             hurried -= w.hurry;
             l.unlock();
+            if (!drop && !told) tell(w, false);
+            if (!told) {
+                l.lock();
+                untold--;
+                l.unlock();
+            }
             if (drop) give_back(w); else serve(w);
             l.lock();
         }
@@ -868,16 +902,18 @@ class Session : public BnCameraDeviceSession {
         for (auto& r : requests) {
             if (!r.settings.metadata.empty()) settings = r.settings.metadata;
             if (settings.empty() || r.outputBuffers.empty() || r.inputBuffer.streamId >= 0) return refuse(Status::ILLEGAL_ARGUMENT);
-            Work w{r.frameNumber, settings, {}, 0};
+            Work w{r.frameNumber, settings, {}};
             for (auto& b : r.outputBuffers) {
                 auto& known = buffers[{b.streamId, b.bufferId}];
                 if (!b.buffer.fds.empty()) known = std::make_shared<Mapped>(b.buffer);
                 if (!known || !known->at) SAY("frame %d: buffer %lld of stream %d is not from our gralloc", r.frameNumber, (long long)b.bufferId, b.streamId);
                 w.outs.push_back({b.streamId, b.bufferId, known, ndk::ScopedFileDescriptor(b.acquireFence.fds.empty() ? -1 : dup(b.acquireFence.fds[0].get()))});
             }
-            w.hurry = std::any_of(w.outs.begin(), w.outs.end(), [](auto& o) { return o.to && o.to->format == HAL_PIXEL_FORMAT_BLOB; })
+            if (untold || flushing || !tell(w, true)) untold++;
+            w.hurry = std::any_of(w.outs.begin(), w.outs.end(), is_photo)
                 || Settings{reinterpret_cast<const camera_metadata_t*>(w.settings.data())}.get<uint8_t>(ANDROID_CONTROL_AF_TRIGGER, ANDROID_CONTROL_AF_TRIGGER_IDLE) != ANDROID_CONTROL_AF_TRIGGER_IDLE;
             hurried += w.hurry;
+            if (w.hurry) hardware.hurry();
             queue.push_back(std::move(w));
             ++*done;
         }

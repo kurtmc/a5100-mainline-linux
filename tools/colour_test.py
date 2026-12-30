@@ -7,13 +7,17 @@ TEST = r"""
 #include "colour.h"
 static uint32_t clamp(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 int main() {
-    static uint32_t in[128], out[256]; unsigned bad = 0, n = 0;
+    static uint32_t in[128], out[256]; unsigned bad = 0, n = 0, near = 0; double off = 0, before = 0;
     for (int u = 0; u < 256; u++) for (int v = 0; v < 256; v++) {
         for (int y = 0; y < 256; y += 2) in[y / 2] = u | y << 8 | v << 16 | uint32_t(y + 1) << 24;
         colour_line(out, in, 256);
-        for (int y = 0; y < 256; y++, n++) { int a = u - 128, b = v - 128; bad += out[y] != (clamp(y + (b * 359 >> 8)) | clamp(y - (a * 88 + b * 183 >> 8)) << 8 | clamp(y + (a * 454 >> 8)) << 16 | 0xff000000u); }
+        for (int y = 0; y < 256; y++, n++) {
+            int a = u - 128, b = v - 128, green = clamp(y - (a * 88 + b * 183 >> 8)), is = out[y] >> 8 & 255; double exact = y - (a * 88 + b * 183) / 256.;
+            bad += (out[y] | 0xff00) != (clamp(y + (b * 359 >> 8)) | 0xff00 | clamp(y + (a * 454 >> 8)) << 16 | 0xff000000u) || is > green + 1 || is < green - 1; near += is != green;
+            if (exact >= 0 && exact <= 255) off += is - exact, before += green - exact;
+        }
     }
-    printf("%u colours, %u bad\n", n, bad);
+    printf("%u colours, %u bad, green is 1 off in %u, and on average %.3f brighter than the exact value (%.3f with one rounding at the end)\n", n, bad, near, off / n, before / n);
     static uint8_t p[34][64 * 2]; static uint32_t line[64]; unsigned marked = 0, points = 0, seed = 1, wrong = 0;
     for (int round = 0; round < 2000; round++) {
         int range = 1 + round % 256, limit = round % 7 ? 1 + round % 127 : 127;

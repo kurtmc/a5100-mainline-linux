@@ -88,7 +88,7 @@ final class Looks {
         return s == effect ? effect.value() == 0 : s == style && style.value() == 0 && contrast.value() == 0 && saturation.value() == 0 && sharpness.value() == 0;
     }
 
-    void into(CaptureRequest.Builder b) {
+    void into(Order b) {
         b.set(LOOK, new int[] {now(style), now(contrast), now(saturation), now(sharpness), now(effect)});
     }
 

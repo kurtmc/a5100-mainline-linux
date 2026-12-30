@@ -67,7 +67,7 @@ final class Sounds {
     private String last = ""; // for tests
 
     /** The one for all screens of the app. */
-    static Sounds of(Context c) {
+    static synchronized Sounds of(Context c) {
         if (only == null) only = new Sounds(c.getApplicationContext());
         return only;
     }

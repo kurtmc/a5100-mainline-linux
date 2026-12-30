@@ -255,8 +255,11 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 	syscall(__NR_sched_setscheduler, 0, 1 /* SCHED_FIFO */, &priority);
 	f.distance = ~0u;
 	lens_begin(&l);
-	for (;; usleep(lens_free(&l, l.sync) < 400 ? lens_free(&l, l.sync) : 400)) {
-		unsigned int sync_at = rd(SYNC_AT);
+	for (;;) {
+		unsigned int free = lens_free(&l, l.sync), most = !l.sync ? 5000 : g->searching ? 400 : 1000, sync_at;	/* a search wants to know each picture before the next order goes out */
+
+		usleep(free < most ? free : most);
+		sync_at = rd(SYNC_AT);
 
 		lens_step(&l, (ticks() - sync_at) / 2 < 100000 ? sync_at | 1 : 0);
 		now = now_us();

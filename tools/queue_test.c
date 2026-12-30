@@ -78,7 +78,7 @@ static int right(const char *name, unsigned int number, unsigned int half)
 	static unsigned char got[JPEG_ROOM], want[JPEG_ROOM];
 	static unsigned int lines[8 * WIDTH / 2];
 	static struct jpeg j;
-	unsigned int high = half == 2 ? MEDIUM_HEIGHT : half ? HEIGHT / 2 : HEIGHT, row = half == 2 ? MEDIUM_WIDTH : half ? HALF_ROW : WIDTH, each = (high / CORES + 7) & ~7u, size;
+	unsigned int high = half == 2 ? MEDIUM_HEIGHT : half ? HEIGHT / 2 : HEIGHT, row = half == 2 ? MEDIUM_WIDTH : half ? HALF_ROW : WIDTH, size;
 	int fd = open(name, O_RDONLY), last[3] = { 0 };
 
 	if (fd < 0)
@@ -89,12 +89,12 @@ static int right(const char *name, unsigned int number, unsigned int half)
 	for (unsigned int i = 0; i < 8 * WIDTH / 2; i++)
 		lines[i] = 0x00800080 | shade(number) << 8 | (unsigned int)shade(number) << 24;
 	j = (struct jpeg){ .out = want, .room = sizeof(want) };
-	jpeg_head(&j, half == 2 ? MEDIUM_WIDTH : half ? WIDTH / 2 : WIDTH, high, 95, 0, row / 16 * (each / 8));
-	for (int n = 0; n < CORES; n++) {
+	jpeg_head(&j, half == 2 ? MEDIUM_WIDTH : half ? WIDTH / 2 : WIDTH, high, 95, 0, row / 16 * (PIECE / 8));
+	for (unsigned int n = 0; n * PIECE < high; n++) {
 		memset(last, 0, sizeof(last));
-		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8)
+		for (unsigned int y = n * PIECE; y < (n + 1) * PIECE && y < high; y += 8)
 			(jpeg_lines)(&j, (unsigned char *)lines, row, 8, last);
-		jpeg_end(&j, n < CORES - 1 ? 0xffd0 + n : 0xffd9);
+		jpeg_end(&j, (n + 1) * PIECE < high ? 0xffd0 + (n & 7) : 0xffd9);
 		j.bits = j.held = 0;
 	}
 	return size == j.size && !memcmp(got, want, size);
@@ -147,6 +147,15 @@ static int parts_of(const struct run *r, unsigned int number)
 	return hdr_begin(r->hdr && !(number % r->hdr) ? RANGE_HDR + 2 : RANGE_OFF, bars);
 }
 
+/* What the file says about the photo. Only with noise: right() makes its files without. With it there is a small picture, which looks at all of the photo, too */
+static const struct exif *details(const struct run *r)
+{
+	static struct exif e;
+
+	exif_make(&e, 1798500000, &(struct facts){ .us = 20000, .iso = 400 });
+	return r->grain || r->hdr ? &e : 0;
+}
+
 /* The files of all photos, each made in peace */
 static void reference(const struct run *r)
 {
@@ -161,7 +170,7 @@ static void reference(const struct run *r)
 			if (parts)
 				hdr_keep(picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u));
 		}
-		alone[n].size = picture_jpeg(file, JPEG_ROOM, 95, 0, r->wide ? LINES_16_9 : HEIGHT, r->half, 0);
+		alone[n].size = picture_jpeg(file, JPEG_ROOM, 95, details(r), r->wide ? LINES_16_9 : HEIGHT, r->half, 0);
 		alone[n].sum = sum_of(file, alone[n].size);
 		CHECK(alone[n].size && (n == 1 || alone[n].sum != alone[n - 1].sum), "no reference for photo %u\n", n);
 	}
@@ -171,7 +180,7 @@ static void reference(const struct run *r)
 static int deliver(unsigned int number, const struct run *r, volatile struct place *place)
 {
 	unsigned char *file = room(JPEG_ROOM);
-	unsigned int size = picture_jpeg(file, JPEG_ROOM, 95, 0, r->wide ? LINES_16_9 : HEIGHT, r->half, place);
+	unsigned int size = picture_jpeg(file, JPEG_ROOM, 95, details(r), r->wide ? LINES_16_9 : HEIGHT, r->half, place);
 	char name[40];
 	int fd = open("new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 
