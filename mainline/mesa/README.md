@@ -13,11 +13,7 @@ A Gallium driver for the graphics chip of Sony's CXD90014 cameras. `docs/graphic
 
 ## Finished programs
 
-`tools/gpu/ready.py` puts finished programs behind the end of `libgallium_dri.so`, so that no app has to translate them. All processes share that memory. To collect them, on a machine or a camera with the new build:
-
-1. `f=/data/local/tmp/programs; : > $f; chmod 666 $f; setprop debug.mesa.sug.keep $f`, remove `com.android.*.shaders_cache` in the `code_cache` folders under `/data/user_de/0`, and restart Android.
-2. Open and scroll everything that should be fast the first time.
-3. Fetch the file and run `tools/gpu/ready.py libgallium_dri.so OUT programs`.
+`tools/gpu/ready.py` puts finished programs behind the end of `libgallium_dri.so`, so that no app has to translate them. All processes share that memory. With `SUG_KEEP=FILE` (on Android the property `debug.mesa.sug.keep`) the driver writes what it translates into FILE, and also which finished programs it used. `ready.py count` compares the two.
 
 The names of the programs contain Mesa's build number. After a new build the old ones are not found, and have to be collected again. `SUG_DEBUG=translate` (property `debug.mesa.sug.debug`) switches them off. `tools/gpu/ready_test.py` tests them, damaged collections too.
 - `chip/`: the chip as a program. It runs whole lists and complains about everything that was never seen.

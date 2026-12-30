@@ -53,6 +53,45 @@ find_ready(void)
    close(fd);
 }
 
+/* SUG_KEEP=FILE (on Android the property debug.mesa.sug.keep) collects what is translated, and what was found ready, for tools/gpu/ready.py. The file has to exist, and every process has to be allowed to write to it. */
+enum { KEPT_KNOWN, KEPT_PROGRAM, KEPT_CODE, KEPT_USED };	/* a shader that was seen, a linked program, code for the chip, something that was ready */
+struct kept { cache_key name; uint32_t size, kind; char who[24]; };
+
+static int keep_file = -1;
+static char keep_who[24];	/* the application */
+static __thread bool keep_code;
+
+static void
+keep_open(void)
+{
+   char all[128] = "", *name = all;
+   int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+
+   if (fd >= 0) {
+      if (read(fd, all, sizeof all - 1) < 0)
+         *all = 0;
+      close(fd);
+   }
+   if (strlen(name) >= sizeof keep_who)
+      name += strlen(name) - sizeof keep_who + 1;
+   strcpy(keep_who, name);
+   keep_file = open(debug_get_option("SUG_KEEP", ""), O_WRONLY | O_APPEND | O_CLOEXEC);
+}
+
+static void
+write_kept(const cache_key name, const void *data, size_t size, uint32_t kind)
+{
+   struct kept k = { .size = size, .kind = kind };
+   const struct iovec all[] = { { &k, sizeof k }, { (void *)data, size } };
+
+   memcpy(k.name, name, sizeof k.name);
+   memcpy(k.who, keep_who, sizeof k.who);
+   if (writev(keep_file, all, size ? 2 : 1) < 0)	/* in one piece, because many processes do it */
+      mesa_loge("SUG_KEEP: %s", strerror(errno));
+}
+
+static void keep(const cache_key name, const void *data, size_t size) { write_kept(name, data, size, !data ? KEPT_KNOWN : keep_code ? KEPT_CODE : KEPT_PROGRAM); }
+
 static const void *
 get_ready(const cache_key name, size_t *size)
 {
@@ -64,25 +103,16 @@ get_ready(const cache_key name, size_t *size)
       int order = memcmp(name, i->name, sizeof i->name);
 
       if (!order) {
+         if (i->at > ready.room || i->size > ready.room - i->at)
+            return NULL;
+         if (keep_file >= 0)
+            write_kept(name, NULL, 0, KEPT_USED);
          *size = i->size;
-         return i->at <= ready.room && i->size <= ready.room - i->at ? ready.all + i->at : NULL;
+         return ready.all + i->at;
       }
       if (order < 0) to = middle; else from = middle + 1;
    }
    return NULL;
-}
-
-/* SUG_KEEP=FILE (on Android the property debug.mesa.sug.keep) collects what is translated, for tools/gpu/ready.py. The file has to exist, and every process has to be allowed to write to it. */
-static int keep_file = -1;
-
-static void
-keep(const cache_key name, const void *data, size_t size)
-{
-   uint32_t length = size;
-   const struct iovec all[] = { { (void *)name, sizeof(cache_key) }, { &length, sizeof length }, { (void *)data, size } };
-
-   if (writev(keep_file, all, size ? 3 : 2) < 0)	/* in one piece, because many processes do it */
-      mesa_loge("SUG_KEEP: %s", strerror(errno));
 }
 
 static struct disk_cache *get_cache(struct pipe_screen *screen) { return sug_screen(screen)->cache; }
@@ -107,7 +137,7 @@ sug_cache_init(struct sug_screen *screen)
    if (!(sug_debug & SUG_DEBUG_TRANSLATE))
       util_call_once(&ready_once, find_ready);
    if (keep_file < 0 && debug_get_option("SUG_KEEP", NULL))
-      keep_file = open(debug_get_option("SUG_KEEP", NULL), O_WRONLY | O_APPEND | O_CLOEXEC);
+      keep_open();
    disk_cache_set_ready(screen->cache, ready.count ? get_ready : NULL, keep_file >= 0 ? keep : NULL);
 }
 
@@ -186,7 +216,10 @@ sug_cache_put(struct sug_screen *screen, const struct sug_shader *s, const void 
    blob_write_bytes(&b, p->code, 8 * p->length);
    blob_write_bytes(&b, p->fixed, 16 * (p->constants - p->uniforms));
    name_of(screen, s, key, size, name);
-   if (!b.out_of_memory)
+   if (!b.out_of_memory) {
+      keep_code = true;
       disk_cache_put(screen->cache, name, b.data, b.size, NULL);
+      keep_code = false;
+   }
    blob_finish(&b);
 }

@@ -21,9 +21,9 @@ def draw(what, translated, more={}):
     with cf.ThreadPoolExecutor(6) as pool:
         for scene, (state, text, picture) in zip(SCENES, pool.map(lambda s: es2test.run(True, s, extra), SCENES)):
             if state or picture != RIGHT[scene]: wrong.append(f'{scene} ended with {state}: {text[-200:]}' if state else f'{scene} looks different')
-    new = ready.kept(KEPT)
+    new = ready.kept(KEPT); used = {r[0] for r in ready.records(KEPT) if r[1] == ready.USED}
     if translated is not None and bool(new) != translated: wrong.append(f'{len(new)} items were translated')
-    good += not wrong; bad += bool(wrong); print('BAD ' if wrong else 'GOOD', what, f'({len(new)} new items)', *wrong[:4], sep='\n       ' if wrong else ' ', flush=True); return new
+    good += not wrong; bad += bool(wrong); print('BAD ' if wrong else 'GOOD', what, f'({len(new)} new items, {len(used)} used)', *wrong[:4], sep='\n       ' if wrong else ' ', flush=True); return new
 
 
 def end(**change):
