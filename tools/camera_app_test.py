@@ -741,6 +741,7 @@ class Machine:
         begin, before, faults = len(self.log()), self.pictures(), []
         types = {".dng": "image/x-adobe-dng", ".jpg": "image/jpeg"}
         fresh = lambda: {k: v for k, v in self.pictures().items() if k not in before}
+        a.shell(self.name, "echo > /dev/a5100/raw/9.dng; chmod 666 /dev/a5100/raw/9.dng")  # as if the app had been ended before it saved a photo
         self.first(quality=quality)
         self.shell("sleep 1; " + "; sleep 0.7; ".join(["input keyevent KEYCODE_CAMERA"] * photos), 60)
         self.until(lambda: len(fresh()) >= len(ends) * photos, 40 + 20 * photos)

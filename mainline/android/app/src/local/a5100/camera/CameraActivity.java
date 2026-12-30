@@ -65,6 +65,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "a5100";
     static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
     private static final String RAW_FILES = "/dev/a5100/raw"; // mainline/android/camera/shared.h
+
+    static { // raw pictures that this app did not come to save when it was ended. They lie in memory
+        File[] left = new File(RAW_FILES).listFiles();
+        if (left != null) for (File f : left) f.delete();
+    }
+
     private static final int FAST_IN = 202, FAST_OUT = 203; // the zoom lever pushed all the way, see keys-zoom.kl
     private static final long LATE = 200, SAVE_AFTER = 3000; // ms
     private static final int HELD_LONG = 10; // repeats, 20 of them come in a second
