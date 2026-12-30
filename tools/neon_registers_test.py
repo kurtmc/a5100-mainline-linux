@@ -4,14 +4,15 @@
 Needs the Python package unicorn, an emulator for single functions. The original runs on a processor with NEON. Both get the same registers and random memory:
 addresses, small numbers, floating point numbers. A call writes random values into the registers that it may change, at the same calls the same ones. In every second run only calls of other libraries do that, and those
 inside of the library are followed. Compared are the arguments of all calls, the registers that count at the end, and the memory. Only functions whose code the translation changed are taken. Works for the files of neon_oat.py too.
-Where a run finds no memory, both start again with some there. A run counts if both came to an end; the last line says how many of the changed places the good runs came past."""
+Where a run finds no memory, both start again with some there. A run counts if both came to an end; the last line says how many of the changed places the good runs came past.
+A BAD can be a false alarm: a variable on the stack that a call of another library would have filled, or 0 against a number below 2^-126 from VMIN and VMAX (neon.h leaves those to the processor)."""
 import bisect, functools, os, random, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import neon_oat, neon_translate as nt, neon_registers as nr
 from unicorn import *
 from unicorn.arm_const import *
 
-HEAP, HEAP_SIZE, STACK, STACK_SIZE, END, HOME, BASE = 0x60000000, 0x40000, 0x7f000000, 0x20000, 0x7ff00000, 0x7ff10000, 0x20000000
+HEAP, HEAP_SIZE, STACK, STACK_SIZE, END, HOME, BASE = 0x60000000, 0x40000, 0x7f000000, 0x20000, 0x7ff00000, 0x7ff10000, 0x35000000
 SAVED = [UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_SP]
 ARGS = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
 D = [UC_ARM_REG_D0 + k for k in range(32)]
@@ -25,7 +26,7 @@ def numbers(seed, count):
         kind = rng.randrange(20)
         out.append(HEAP + rng.randrange(4096, HEAP_SIZE - 8192) // 16 * 16 if kind < 11 else rng.randrange(8) if kind < 14 else rng.randrange(300) if kind < 16 else
                    struct.unpack("<I", struct.pack("<f", rng.choice([0, 1, -1, 0.5, 2, rng.uniform(-1000, 1000), rng.uniform(-1, 1)])))[0] if kind < 18 else 0 if kind < 19 else rng.getrandbits(32))
-    return out
+    return [x ^ 1 << 31 if BASE <= x < HEAP else x for x in out]  # the code of the two is not the same
 
 
 @functools.lru_cache(3000)
@@ -59,13 +60,14 @@ class Machine:
             if near and not own:
                 continue
             uc.mem_write(BASE + pc, struct.pack("<H", 0xdf01) + (b"\x00\xbf" if long else b"") if thumb else struct.pack("<I", 0xef000001))
+        self.table = range(BASE + elf.plt, BASE + elf.plt + 48 + elf.dynamic.get(2, 0) // 8 * 16) if elf.plt else ()
         for at in range(elf.plt + 32, elf.plt + 32 + elf.dynamic.get(2, 0) // 8 * 16, 16) if elf.plt else ():
             uc.mem_write(BASE + at, struct.pack("<II", 0xef000001, 0xe12fff1e))  # and bx lr
         for at, size in fixed:
             uc.mem_protect(at, size, UC_PROT_READ | UC_PROT_EXEC)
         self.areas = [(HEAP, HEAP_SIZE), (STACK - STACK_SIZE, STACK_SIZE + 0x1000)]
         for at, size in self.areas:
-            uc.mem_map(at, size)
+            uc.mem_map(at, size, UC_PROT_READ | UC_PROT_WRITE)  # a jump to a random address ends here
         uc.mem_map(END, 0x1000)
         uc.mem_map(HOME, 0x1000)
         uc.reg_write(UC_ARM_REG_CP_REG, (15, 0, 0, 1, 0, 0, 2, 0xf << 20))
@@ -85,7 +87,7 @@ class Machine:
     def unmapped(self, uc, access, at, size, value, _):
         self.why = "wild address"
         there = list(uc.mem_regions())
-        self.more = {p for p in (at & ~0xfff, at + size - 1 & 0xfffff000) if access != UC_MEM_FETCH_UNMAPPED and not any(a <= p <= b for a, b, _ in there)}
+        self.more = {p for p in (at & ~0xfff, at + size - 1 & 0xfffff000) if access != UC_MEM_FETCH_UNMAPPED and not BASE <= p < HEAP and not any(a <= p <= b for a, b, _ in there)}
         return False
 
     def called(self, uc, number, _):
@@ -94,7 +96,13 @@ class Machine:
             return uc.emu_stop()
         self.calls.append(tuple(uc.reg_read(r) for r in ARGS))
         self.clobber(len(self.calls))
-        if uc.reg_read(UC_ARM_REG_PC) - BASE in self.ends:
+        sp = uc.reg_read(UC_ARM_REG_SP)
+        if STACK - STACK_SIZE + 4096 < sp <= STACK:
+            uc.mem_write(sp - 4096, bytes(4096))  # what the two left there is not the same, and some functions read variables without a value
+        pc = uc.reg_read(UC_ARM_REG_PC)
+        if pc not in self.table:  # there it was the call that led to the table
+            uc.reg_write(UC_ARM_REG_LR, pc | uc.reg_read(UC_ARM_REG_CPSR) >> 5 & 1)
+        if pc - BASE in self.ends:
             self.why = "no way back"
             uc.emu_stop()
         elif len(self.calls) > 60:
@@ -114,7 +122,7 @@ class Machine:
         for page in self.extra - wanted:
             self.uc.mem_unmap(page, 0x1000)
         for page in wanted - self.extra:
-            self.uc.mem_map(page, 0x1000)
+            self.uc.mem_map(page, 0x1000, UC_PROT_READ | UC_PROT_WRITE)
         self.extra = set(wanted)
 
     def run(self, start, seed):

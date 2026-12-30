@@ -228,6 +228,7 @@ class Code:
         self.insns, self.leaders, self.literals, self.unknown = {}, set(), set(), 0  # address -> (state, word or None, in an IT block)
         self.jumps = {}  # address -> (targets, does it leave for good), for those that do not only go on
         self.lost = set()  # tables of branches whose size is not known
+        self.conditions = {}  # address -> the condition of an instruction in an IT block
 
         marks = sorted(elf.marks.items())
         for (at, kind), (end, _) in zip(marks, marks[1:] + [(0, 0)]):
@@ -295,6 +296,10 @@ class Code:
                     break  # what the linker fills gaps with, and zeros, which are data
                 size, word, goes, stops, block = (self.thumb if thumb else self.arm)(pc)
                 self.insns[pc] = (thumb, word, conditional > 0)
+                if conditional:
+                    self.conditions[pc] = then.pop(0)
+                if block:  # what the instruction IT says: a condition, and for each instruction behind the first one its lowest bit
+                    then = [self.half(pc) >> 4 & 15] + [self.half(pc) >> 4 & 14 | self.half(pc) >> 3 - k & 1 for k in range(3)]
                 for target, state in goes:
                     if self.elf.in_text(target) and not (state == 0 and target & 3):
                         self.leaders.add(target)
@@ -712,6 +717,16 @@ def sealed(elf, code):
     raise ValueError("this library checks its own code, but the checksum was not found")
 
 
+def resealed(elf, code, out):
+    """Write the new checksum into out, which is the file elf with other instructions, if it needs one."""
+    seal = sealed(elf, code)
+    if seal:
+        a, b, c, d, place = seal
+        cut = lambda a, b: struct.pack("<Q", b - a) + bytes(out[elf.offset(a):elf.offset(a) + b - a])
+        out[place:place + 32] = hmac.new(bytes(64), cut(a, b) + cut(c, d), hashlib.sha256).digest()
+    return seal is not None
+
+
 def thumb_branch(at, to, link=False):
     off = to - (at + 4)
     if not -(1 << 24) <= off < 1 << 24:
@@ -805,10 +820,9 @@ def translate(data, extra=(), report=print, move=True):
         trusted = program.functions.of.get(pc) not in by_hand
         plans = [direct.plan(i, trusted) if isinstance(i, int) and uses.of[i][1] >> 16 == 0 == uses.of[i][2] >> 16 else None for i in items]
         free, cut = program.free(pc + 4 * len(items)), pieces(items, plans, uses)
-        for a, b, how in cut:  # the registers that functions take from or give to the program are not free on the way
-            for i in items[a:b] if how == "call" else ():
-                if isinstance(i, int):
-                    free -= {r for r in (12, 14) if (uses.of[i][3] | uses.of[i][4]) >> r & 1}
+        for i in items:  # what the run itself does with core registers comes before its end
+            if isinstance(i, int):
+                free -= {r for r in (12, 14) if (uses.of[i][3] | uses.of[i][4]) >> r & 1}
         short = lambda a, b: direct.code([x for j in range(a, b) for x in plans[j]], thumb, free)
         for a, b, how in cut:
             if how == "short" and short(a, b) is None:
@@ -863,11 +877,7 @@ def translate(data, extra=(), report=print, move=True):
         out[elf.offset(pc):elf.offset(pc) + 4] = thumb_branch(pc, at) if thumb else arm_branch(pc, at)
         made.append(s)
         at += len(s)
-    seal = sealed(elf, code)
-    if seal:
-        a, b, c, d, place = seal
-        cut = lambda a, b: struct.pack("<Q", b - a) + bytes(out[elf.offset(a):elf.offset(a) + b - a])
-        out[place:place + 32] = hmac.new(bytes(64), cut(a, b) + cut(c, d), hashlib.sha256).digest()
+    seal = resealed(elf, code, out)
     blob += b"".join(made)
     headers = [list(struct.unpack_from("<8I", data, elf.phoff + 32 * k)) for k in range(elf.phnum)]
     if made:

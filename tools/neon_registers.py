@@ -285,6 +285,8 @@ class Place:
             away = any(t not in f.places for t in targets)
             self.leads, self.leaves = away or kind(code, pc) == "away", away or not targets
         read, kept, written = program.uses(pc)
+        there = program.covered(pc)
+        read, kept = read & ~there, kept & ~there
         self.puts = written & LOOSE
         sure = 0 if program.maybe(pc) else ~0
         self.all = read | kept, written & ~kept & sure
@@ -302,7 +304,7 @@ class Place:
 
 
 class Flow:
-    """Which registers have values that are still needed, in front of and behind each place of a function. A call changes none here, so that values that outlive one are found.
+    """Which registers have values that are still needed, in front of and behind each place of a function. A call changes d0 to d7, but not d16 to d31 here, so that values in them that outlive one are found.
     strict: an instruction that writes a part of a register gets nothing from the rest. own: only what the function's own calculations need."""
 
     def __init__(self, program, f, strict=False, own=False, places=None):
@@ -325,7 +327,7 @@ class Flow:
                 extra = 0
             self.extra[pc] = extra
             read, written = place.own if own else place.strict if strict else place.all
-            if strict and pc in functions.calls:
+            if pc in functions.calls:
                 written = program.lost_by(pc)
             flow[pc] = extra | read, ~written
         todo, waiting, before = list(places)[::-1], set(places), self.before
@@ -440,6 +442,24 @@ class Program:
         thumb, w, conditional = self.code.insns[pc]
         return conditional or not thumb and w >> 28 < 14
 
+    def covered(self, pc):
+        """What the instructions right in front of pc have written if they depend on the same condition."""
+        out, code = 0, self.code
+        if not self.maybe(pc) or pc not in self.words:
+            return 0
+        thumb = code.insns[pc][0]
+        condition = lambda pc: code.conditions.get(pc) if thumb else code.insns[pc][1] >> 28
+        how = condition(pc)
+        for _ in range(3):
+            if pc in code.leaders:
+                break
+            pc -= 4
+            # Only calculations with numbers in between: anything else, and VMRS, may change the flags
+            if pc not in self.words or code.insns[pc][0] != thumb or not self.maybe(pc) or condition(pc) != how or code.insns[pc][1] & 0x0fff0fff == 0x0ef10a10:
+                break
+            out |= whole(self.uses(pc)[2])
+        return out
+
     def uses(self, pc):
         i = self.words.get(pc)
         return (0, 0, 0) if i is None else self.registers[i] or ((1 << 64) - 1, 0, 0)
@@ -460,11 +480,11 @@ class Program:
         first = [pc for pc in f.places if pc in self.functions.entries]
         if f.writes is None:
             f.writes = any(p.puts for p in places.values())
-        if not f.writes and not self.hard and not any(self.brings.get(pc) or pc not in self.called and self.takes.get(pc, 0) for pc in first) and not any(self.gives.get(t) for pc in f.calls + [pc for pc, _ in f.tails] if pc in jumps for t in jumps[pc][0]):
+        if not f.writes and not self.hard and not any(self.takes.get(pc) for pc in first) and not any(self.gives.get(t) for pc in f.calls + [pc for pc, _ in f.tails] if pc in jumps for t in jumps[pc][0]):
             return collections.defaultdict(int)
         given = dict.fromkeys(places, -1)
-        # What is only called through pointers and takes numbers there may also pass on some that it has no use for
-        todo = [(pc, VOLATILE if self.passes and pc not in self.called and self.takes.get(pc, 0) else self.brings.get(pc, 0)) for pc in first]
+        # Who takes numbers there may also pass on some that he has no use for
+        todo = [(pc, 0 if not self.takes.get(pc) else self.brings.get(pc, 0) if pc in self.called else VOLATILE if self.passes else 0) for pc in first]
         while todo:
             pc, have = todo.pop()
             if given[pc] >= 0 and not have & ~given[pc]:
@@ -488,7 +508,7 @@ class Program:
         out = 0
         for t in self.code.jumps[pc][0]:
             wants = self.wants.get(t, 0)
-            out |= wants & given[pc] | (wants & VOLATILE if self.takes.get(t, 0) & self.brings.get(t, 0) else 0)
+            out |= wants & given[pc] | (wants & LOOSE if self.takes.get(t, 0) & self.brings.get(t, 0) else 0)
         return out
 
     def lost_by(self, pc):
@@ -507,7 +527,7 @@ class Program:
         return self.lost[t]
 
     def taken_by(self, pc):
-        """Whether the function that the call or the last jump at pc leads to works with a number in d0."""
+        """The registers with numbers that the function works with to which the call or the last jump at pc leads: only d0, except in assembler."""
         out = 0
         for t in self.code.jumps[pc][0] if pc in self.code.jumps else ():
             out |= self.takes.get(t, 0)
@@ -563,15 +583,16 @@ class Program:
                 own = None
                 for pc in f.places & functions.entries:
                     v = flow.before[pc] & ~SAVED | self.wants.get(pc, 0)
-                    if v & FIRST and f.why != "unknown instruction":
+                    if v & LOOSE and f.why != "unknown instruction":
                         own = own or Flow(self, f, True, True, f.pieces)
                         # A function that is only called through pointers. The first number is always in d0: a compiler can also read a register without a value, but not that one. A function that takes something in d8 to d31
                         # is written by hand
-                        takes = own.before[pc] & FIRST if not own.before[pc] & ~VOLATILE else 0
+                        by_hand = own.before[pc] & ~VOLATILE
+                        takes = own.before[pc] & (LOOSE if by_hand else FIRST)
                         if takes & ~self.takes.get(pc, 0):
                             self.takes[pc] = self.takes.get(pc, 0) | takes
                             again |= users[pc] | {f}
-                        if takes and pc not in self.called and not self.passes:
+                        if takes and not by_hand and pc not in self.called and not self.passes:
                             self.passes = everywhere = True
                     if v != self.wants.get(pc, 0):
                         self.wants[pc] = v
