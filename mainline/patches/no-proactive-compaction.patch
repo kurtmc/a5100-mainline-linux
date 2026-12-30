@@ -1,0 +1,14 @@
+Don't move memory around for huge pages that this processor cannot have.
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -1933,7 +1933,9 @@
+  * aggressively the kernel should compact memory in the
+  * background. It takes values in the range [0, 100].
+  */
+-static unsigned int __read_mostly sysctl_compaction_proactiveness = 20;
++/* Without huge pages nobody wants the 2 MB pieces that this moves pages for. */
++static unsigned int __read_mostly sysctl_compaction_proactiveness =
++	IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE) || IS_ENABLED(CONFIG_HUGETLB_PAGE) ? 20 : 0;
+ static int sysctl_extfrag_threshold = 500;
+ static int __read_mostly sysctl_compact_memory;
+ 

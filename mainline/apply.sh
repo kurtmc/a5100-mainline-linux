@@ -58,3 +58,5 @@ grep -q sugilite "$gpu/Kconfig"
 # NEON for processors without it.
 vfp=$tree/arch/arm/vfp; cp "$here/neon/neon.h" "$here/neon/neon_emulate.c" "$vfp/"
 grep -q neon_emulate "$vfp/vfpmodule.c" || patch -s -p1 -d "$tree" < "$here/neon/kernel.patch"
+# What Android on this camera waits for in the kernel. A new version of a patch needs a fresh tree.
+for f in "$here"/patches/*.patch; do patch -s -f -R -p1 --dry-run -d "$tree" < "$f" > /dev/null 2>&1 || patch -s -N -p1 -d "$tree" < "$f"; done
