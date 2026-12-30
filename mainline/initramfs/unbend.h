@@ -75,3 +75,19 @@ static void unbend_lines(unsigned int *to, const volatile unsigned int *p, int y
 		}
 	}
 }
+
+/* One line for those that only want averages: each part comes from the line nearest to its middle. Costs hardly more than a copy. */
+static void unbend_rough(unsigned int *to, const volatile unsigned int *p, int y, int lines)
+{
+	enum { ROW = WIDTH / 2 };
+	int first = (HEIGHT - lines) / 2;
+
+	for (int x = 0; unbend && x < ROW; x += PART_WORDS) {
+		int line = (unbend_from(2 * x + PART_WORDS, first + y) + 0x8000) >> 16;
+
+		line = line < 0 ? 0 : line < HEIGHT ? line : HEIGHT - 1;
+		copy_lines(to + x, p + (line - first) * ROW + x, (ROW - x < PART_WORDS ? ROW - x : PART_WORDS) * 4);
+	}
+	if (!unbend)
+		copy_lines(to, p + y * ROW, ROW * 4);
+}

@@ -3,21 +3,25 @@ package local.a5100.camera;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ContentResolver;
-import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
 import android.util.LruCache;
 import android.util.Size;
@@ -25,57 +29,74 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
-import android.view.WindowInsets;
+import android.widget.FrameLayout;
 import android.widget.OverScroller;
 
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Looks at photos: all of them small, or one on the whole screen. The small pictures come out of the files (exif_small in mainline/initramfs/exif.h), so no photo is decoded for them.
- * A whole photo first appears as its small picture, and sharp as soon as it is decoded.
- * Buttons: the arrows go from photo to photo. Up shows how a photo was taken. The zoom lever makes it larger, then the arrows move it, and smaller up to all photos. Menu deletes, after a question.
+ * Playback: one photo or movie on the whole screen, or many small. The small pictures come out of the files (exif_small in mainline/initramfs/exif.h), so no photo is decoded for them.
+ * A whole photo first appears as its small picture, and sharp as soon as it is decoded. The buttons do what they do in Sony's software:
+ *   left, right, wheel    the next photo. In an enlarged one the arrows move the part, and the wheel shows the same part of the next photo
+ *   zoom lever            larger, and smaller as far as the image index, first 12 images and then 30. Left of them is a bar: with it, up and down go from day to day
+ *   up                    the facts, the histogram with what is lost in light and dark blinking, or only the picture
+ *   centre                plays a movie, leaves an enlarged photo, opens one of the index
+ *   ?                     deletes, after a question
+ *   Menu                  the menu, or leaves an enlarged photo
+ *   shutter, playback     back to taking photos
  */
 public class PhotosActivity extends Activity {
+    private static final int HELP_KEY = 138; // the ? button. Android calls it Back (keys-help.kl), and so are other ways back, but they do not have the number of the kernel's key
     private Photos photos;
+    private boolean old; // the list, because something else was on the screen
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         photos = new Photos(this);
         setContentView(photos);
-        if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[] {Manifest.permission.READ_MEDIA_IMAGES}, 1); // without it only this app's own
-        photos.load();
+        String[] rights = {Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO}; // without them only this app's own
+        if (checkSelfPermission(rights[0]) != PackageManager.PERMISSION_GRANTED || checkSelfPermission(rights[1]) != PackageManager.PERMISSION_GRANTED) requestPermissions(rights, 1);
         show(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent i) {
         setIntent(i);
-        photos.load();
         show(i);
     }
 
     @Override
     public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         photos.load();
+        photos.show(photos.last());
     }
 
+    /** The photo that somebody asks for, or the last one. */
     private void show(Intent i) {
-        photos.show(i.getData() == null ? -1 : photos.find(i.getData()));
+        photos.stop();
+        photos.load();
+        old = false;
+        int found = i.getData() == null ? -1 : photos.find(i.getData());
+        photos.show(found < 0 ? photos.last() : found);
     }
 
     @Override
     public void onBackPressed() {
-        if (photos.back()) return;
-        if (photos.isGrid() || getIntent().getData() != null) finish();
-        else photos.show(-1);
+        if (!photos.back()) finish();
     }
 
     @Override
@@ -84,13 +105,41 @@ public class PhotosActivity extends Activity {
             if (event.getRepeatCount() == 0) startActivity(new Intent(this, CameraActivity.class));
             return true;
         }
-        return photos.key(key) || super.onKeyDown(key, event);
+        if (key == KeyEvent.KEYCODE_BACK && event.getScanCode() == HELP_KEY) key = KeyEvent.KEYCODE_HELP;
+        return photos.key(key, event.getRepeatCount() == 0) || super.onKeyDown(key, event);
+    }
+
+    /** The wheel, which Android takes for a thing that scrolls. */
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent e) {
+        if (e.getAction() != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e);
+        float by = e.getAxisValue(MotionEvent.AXIS_SCROLL) + e.getAxisValue(MotionEvent.AXIS_VSCROLL);
+        for (int i = Math.max(1, Math.round(Math.abs(by))); i > 0; i--) photos.key(by < 0 ? KeyEvent.KEYCODE_NAVIGATE_NEXT : KeyEvent.KEYCODE_NAVIGATE_PREVIOUS, true);
+        return true;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        if (focus) photos.hideBars();
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
-        photos.load(); // Android has asked about a photo of another app
-        photos.show(-1);
+        photos.load(); // Android has asked about files of another app
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (old) photos.load();
+        old = false;
+    }
+
+    @Override
+    protected void onStop() {
+        old = true;
+        photos.stop();
+        super.onStop();
     }
 
     @Override
@@ -100,219 +149,568 @@ public class PhotosActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation") // shorter than the new way, and Android 13 still does it
-    private static class Photos extends View {
-        private static final int ACROSS = 5, GAP = 2;
-        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG), smooth = new Paint(Paint.FILTER_BITMAP_FLAG);
+    static final class Photos extends FrameLayout {
+        private static final int GAP = 2, BAR = 52, FOOT = 26, ORANGE = 0xffff8c1a, SHADE = 0xa0000000;
+        private static final int BLINK = 500, SAID = 2500; // ms
+        private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US), TIME = DateTimeFormatter.ofPattern("d MMM yyyy  H:mm", Locale.US), SHORT = DateTimeFormatter.ofPattern("d MMM", Locale.US);
+        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG), smooth = new Paint(Paint.FILTER_BITMAP_FLAG), fill = new Paint();
         private final ContentResolver files;
-        private final ExecutorService smallWork = Executors.newFixedThreadPool(2), bigWork = Executors.newSingleThreadExecutor();
-        private final LruCache<Uri, Bitmap> cells = new LruCache<>(150), small = new LruCache<>(20), big = new LruCache<>(4); // cells: in the size they have among all, small: as they are in the files
+        private final Viewing set;
+        private final Choice choice;
+        private final ExecutorService smallWork = Executors.newFixedThreadPool(2), changes = Executors.newSingleThreadExecutor(), bigWork = Executors.newSingleThreadExecutor(), cores = Executors.newFixedThreadPool(4);
+        private final LruCache<Uri, Bitmap> cells = new LruCache<>(150), small = new LruCache<>(20), big = new LruCache<>(6); // cells: in the size they have among all, small: as they are in the files
         private final Set<Uri> asked = Collections.synchronizedSet(new HashSet<>()), broken = Collections.synchronizedSet(new HashSet<>());
         private final OverScroller fling;
-        private List<Uri> all = new ArrayList<>();
+        private final Runnable quiet = this::quiet, blink = this::blink, next = this::next;
+        private List<Shot> all = new ArrayList<>(); // the oldest first
+        private int[] rows = {0}; // the first of each row in the index, and how many there are at the end. A day begins with a new row
         private VelocityTracker speed;
-        private volatile Uri wanted; // the one on the whole screen
-        private int open = -1, chosen = -1, top, bottom, scroll, from, dragged;
+        private volatile Uri wanted, soon; // the one on the whole screen, and the one that comes next if it goes on like this
+        private volatile int from, to; // the first and the last one on the screen
+        private int open = -1, chosen, way = 1, scroll, began, dragged;
         private float downX, downY;
-        private boolean moved, details, asking;
+        private boolean bar, moved, drawn, dark, busy; // bar: chosen is the bar with the days. dark: lost parts are marked at the moment
         private int larger = 1, middleX, middleY; // larger: 1, 2, 4 or 8 times. The middle of the part on the screen, in thousandths of the photo
         private Bitmap part;
-        private String partOf = "", facts = "";
+        private String partOf = "", said = "";
+        private Set<Shot> marked; // while several are chosen, to delete them or to protect them (keeping)
+        private boolean keeping, turning, running; // turning: the centre button rotates. running: the slide show
+        private int left, waited; // the slide show: photos to come, and how often it has waited for this one
+        private Player player;
+        private volatile Quarters held; // the file of the enlarged photo, because it is looked at in several places
+        private volatile Uri heldOf;
 
         Photos(Context c) {
             super(c);
             files = c.getContentResolver();
+            set = new Viewing(c);
             fling = new OverScroller(c);
-            text.setTextAlign(Paint.Align.CENTER);
-            text.setTextSize(14);
-            text.setColor(Color.LTGRAY);
+            choice = new Choice(c);
+            addView(choice, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+            text.setTextSize(15);
             setBackgroundColor(Color.BLACK);
+            setWillNotDraw(false);
         }
 
+        void hideBars() {
+            setSystemUiVisibility(SYSTEM_UI_FLAG_FULLSCREEN | SYSTEM_UI_FLAG_HIDE_NAVIGATION | SYSTEM_UI_FLAG_IMMERSIVE_STICKY | SYSTEM_UI_FLAG_LAYOUT_STABLE | SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+
+        /** Asks Android what is there, and stays where it is, as far as possible. */
         void load() {
-            List<Uri> list = new ArrayList<>();
-            Uri images = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-            try (Cursor c = files.query(images, new String[] {MediaStore.Images.Media._ID}, null, null, MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC")) {
-                while (c != null && c.moveToNext()) list.add(ContentUris.withAppendedId(images, c.getLong(0)));
-            }
-            all = list;
+            Shot now = now();
+            all = Shot.all(files, set.which.value());
             broken.clear();
+            marked = null;
+            int i = now == null ? last() : find(now.uri);
+            chosen = Math.max(0, i >= 0 ? i : Math.min(chosen, last()));
+            arrange();
+            if (open >= 0) go(all.isEmpty() ? -1 : chosen);
             invalidate();
         }
 
-        /** The place of a photo. One that is not in the list, from another app, comes to its front. */
-        int find(Uri uri) {
-            for (int i = 0; i < all.size(); i++)
-                if (all.get(i).getLastPathSegment().equals(uri.getLastPathSegment())) return i;
-            all.add(0, uri);
-            return 0;
+        int last() {
+            return all.size() - 1;
         }
 
-        boolean isGrid() {
-            return open < 0;
+        /** The place of a photo, or -1. */
+        int find(Uri uri) {
+            for (int i = 0; i < all.size(); i++)
+                if (all.get(i).uri.getLastPathSegment().equals(uri.getLastPathSegment())) return i;
+            return -1;
+        }
+
+        private Shot now() {
+            return chosen < all.size() ? all.get(chosen) : null;
         }
 
         /** One photo on the whole screen, or all of them for -1. */
         void show(int i) {
-            open = i;
+            larger = 1;
+            go(i);
+        }
+
+        /** The same, enlarged like the one before. */
+        private void go(int i) {
+            open = i < all.size() ? i : -1;
+            if (larger == 1) held = null;
             dragged = 0;
-            larger = 1;
             part = null;
-            asking = false;
-            facts = "";
-            wanted = i < 0 ? null : all.get(i);
-            setSystemUiVisibility(i < 0 ? SYSTEM_UI_FLAG_FULLSCREEN : SYSTEM_UI_FLAG_FULLSCREEN | SYSTEM_UI_FLAG_HIDE_NAVIGATION | SYSTEM_UI_FLAG_IMMERSIVE_STICKY | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            partOf = "";
+            if (open >= 0) {
+                way = open == Math.floorMod(chosen - 1, all.size()) && all.size() > 2 ? -1 : 1;
+                chosen = open;
+                if (now().movie) larger = 1;
+                soon = all.get(Math.floorMod(open + way, all.size())).uri;
+            } else {
+                larger = 1;
+                bar = false;
+                reveal();
+            }
+            wanted = open < 0 ? null : now().uri;
             invalidate();
         }
 
-        /** Closes what is open over the photo. Returns whether there was something. */
+        /** After the last one comes the first. */
+        private void step(int by) {
+            go(Math.floorMod(open + by, all.size()));
+        }
+
+        /** One step back, for Android's own way back. Returns false if there is none. */
         boolean back() {
-            boolean something = asking || larger > 1;
-            asking = false;
-            larger = 1;
-            part = null;
+            if (player != null) endPlayer();
+            else if (choice.isOpen()) choice.close();
+            else if (running) endShow();
+            else if (turning) turning = false;
+            else if (larger > 1) show(open);
+            else if (marked != null) marked = null;
+            else if (open >= 0) show(-1);
+            else return false;
             invalidate();
-            return something;
+            return true;
         }
 
-        private void delete() {
-            asking = false;
-            Uri uri = all.get(open);
-            try {
-                files.delete(uri, null, null);
-                int next = Math.min(open, all.size() - 2);
-                load();
-                show(next);
-            } catch (SecurityException e) { // a photo of another app: Android asks
-                try {
-                    ((Activity) getContext()).startIntentSenderForResult(MediaStore.createDeleteRequest(files, Collections.singletonList(uri)).getIntentSender(), 1, null, 0, 0, 0);
-                } catch (android.content.IntentSender.SendIntentException f) {
-                    Log.w(CameraActivity.TAG, "cannot delete " + uri, f);
+        /** Ends what must not go on, or wait for an answer, while something else is on the screen. */
+        void stop() {
+            endPlayer();
+            endShow();
+            choice.close();
+            turning = false;
+            marked = null;
+            invalidate();
+        }
+
+        void close() {
+            stop();
+            removeCallbacks(quiet);
+            changes.shutdown(); // photos that were to be deleted still are
+            smallWork.shutdownNow();
+            bigWork.shutdownNow();
+            cores.shutdown();
+        }
+
+        private void say(String s) {
+            said = s;
+            removeCallbacks(quiet);
+            if (!busy) postDelayed(quiet, SAID);
+            invalidate();
+        }
+
+        private void quiet() {
+            said = "";
+            invalidate();
+        }
+
+        // Changes of files
+
+        /** Deletes files, after the question. No other place does. The condition asks Android's list once more: only in the camera's folders, and nothing that is protected. */
+        private void delete(List<Shot> gone) {
+            busy = true;
+            say("Deleting \u2026");
+            changes.execute(() -> {
+                List<Uri> foreign = new ArrayList<>();
+                int stay = 0;
+                for (Shot s : gone) {
+                    try {
+                        if (files.delete(s.uri, Shot.MINE + " AND " + Shot.KEPT + "=0", null) == 0) stay++;
+                    } catch (SecurityException e) {
+                        if (isFree(s.uri)) foreign.add(s.uri);
+                        else stay++;
+                    } catch (RuntimeException e) {
+                        Log.w(CameraActivity.TAG, "cannot delete " + s.name, e);
+                        stay++;
+                    }
                 }
+                int stayed = stay;
+                post(() -> {
+                    busy = false;
+                    say(stayed == 0 ? "" : count(stayed) + " not deleted");
+                    larger = 1;
+                    load();
+                    if (!foreign.isEmpty() && getWindowVisibility() == VISIBLE) askAndroid(foreign);
+                });
+            });
+        }
+
+        private boolean isFree(Uri uri) {
+            try (Cursor c = files.query(uri, new String[] {"_id"}, Shot.MINE + " AND " + Shot.KEPT + "=0", null, null)) {
+                return c != null && c.moveToNext();
             }
         }
 
-        private void askFacts(Uri uri) {
-            facts = " ";
+        /** Files of another app: Android asks for itself, and deletes. */
+        private void askAndroid(List<Uri> foreign) {
+            try {
+                ((Activity) getContext()).startIntentSenderForResult(MediaStore.createDeleteRequest(files, foreign).getIntentSender(), 1, null, 0, 0, 0);
+            } catch (android.content.IntentSender.SendIntentException | RuntimeException e) {
+                Log.w(CameraActivity.TAG, "cannot delete files of another app", e);
+            }
+        }
+
+        private void keep(Collection<Shot> list, boolean yes) {
+            busy = true;
+            changes.execute(() -> {
+                ContentValues v = new ContentValues();
+                v.put(Shot.KEPT, yes ? 1 : 0);
+                int failed = 0;
+                for (Shot s : list) {
+                    try {
+                        if (files.update(s.uri, v, Shot.MINE, null) > 0) s.kept = yes;
+                        else failed++;
+                    } catch (RuntimeException e) {
+                        Log.w(CameraActivity.TAG, "cannot protect " + s.name, e);
+                        failed++;
+                    }
+                }
+                int n = failed;
+                post(() -> {
+                    busy = false;
+                    say(n > 0 ? "not possible for " + count(n) : yes ? "Protected" : "Protection cancelled");
+                });
+            });
+        }
+
+        /** A quarter to the left. Only the note about it in the file changes (Turn.java). */
+        private void rotate(Shot s) {
+            if (s.movie) {
+                say("Movies cannot be rotated");
+                return;
+            }
+            int before = s.turned, to = (before + 270) % 360;
+            turn(s, to);
+            changes.execute(() -> {
+                if (!writeTurn(s.uri, to)) post(() -> {
+                    turn(s, before);
+                    say("This photo cannot be rotated");
+                });
+            });
+        }
+
+        /** Shows it so. The big picture has to come out of the file again. */
+        private void turn(Shot s, int to) {
+            Bitmap b = small.get(s.uri);
+            if (b != null) small.put(s.uri, Turn.turned(b, (to - s.turned + 360) % 360));
+            s.turned = to;
+            s.tones = null;
+            big.remove(s.uri);
+            cells.remove(s.uri);
+            invalidate();
+        }
+
+        private boolean writeTurn(Uri uri, int degrees) {
+            try (ParcelFileDescriptor f = files.openFileDescriptor(uri, "rw")) {
+                byte[] head = new byte[Turn.HEAD];
+                int at = Turn.put(head, Os.pread(f.getFileDescriptor(), head, 0, head.length, 0), degrees);
+                if (at < 0) return false;
+                Os.pwrite(f.getFileDescriptor(), head, at, 12, at);
+                Os.fsync(f.getFileDescriptor());
+                return true;
+            } catch (IOException | ErrnoException | RuntimeException e) {
+                Log.w(CameraActivity.TAG, "cannot rotate " + uri, e);
+                return false;
+            }
+        }
+
+        // The menu and its questions
+
+        private static String count(int n) {
+            return n == 1 ? "1 image" : n + " images";
+        }
+
+        private void ask(String question, String yes, Runnable go) {
+            choice.open(question, set.first.value(), new Choice.Line(yes, go), new Choice.Line("Cancel", () -> marked = null));
+        }
+
+        private void askDelete() {
+            Shot s = now();
+            if (s.kept) say("This image is protected");
+            else ask("Delete this " + (s.movie ? "movie?" : "image?"), "Delete", () -> delete(Collections.singletonList(s)));
+        }
+
+        /** One or the other half of the photos of a day: the protected ones, or those that are not. */
+        private List<Shot> ofDay(LocalDate day, boolean kept) {
+            List<Shot> list = new ArrayList<>();
+            for (Shot s : all) if (s.kept == kept && s.day().equals(day)) list.add(s);
+            return list;
+        }
+
+        private void askDeleteDay() {
+            LocalDate day = now().day();
+            List<Shot> gone = ofDay(day, false);
+            int stay = ofDay(day, true).size();
+            if (gone.isEmpty()) say("All images of this day are protected");
+            else ask("Delete " + count(gone.size()) + " of " + DAY.format(day) + "?" + (stay > 0 ? "  " + stay + " protected stay" : ""), "Delete", () -> delete(gone));
+        }
+
+        private void mark(boolean keep) {
+            marked = new HashSet<>();
+            keeping = keep;
+            if (keep) for (Shot s : all) if (s.kept) marked.add(s);
+            show(-1);
+        }
+
+        /** Menu, after some were marked. */
+        private void marksDone() {
+            List<Shot> on = new ArrayList<>(), off = new ArrayList<>();
+            for (Shot s : all) if (marked.contains(s) != (keeping && s.kept)) (marked.contains(s) ? on : off).add(s);
+            if (on.isEmpty() && off.isEmpty()) marked = null;
+            else if (!keeping) ask("Delete " + count(on.size()) + "?", "Delete", () -> delete(on));
+            else ask((on.isEmpty() ? "" : "Protect " + count(on.size()) + "?  ") + (off.isEmpty() ? "" : "No longer protect " + count(off.size()) + "?"), "OK", () -> {
+                marked = null;
+                if (!on.isEmpty()) keep(on, true);
+                if (!off.isEmpty()) keep(off, false);
+            });
+        }
+
+        private void menu() {
+            List<Choice.Line> lines = new ArrayList<>();
+            if (!all.isEmpty()) lines.add(new Choice.Line("Delete", () -> choice.open("Delete", 0, new Choice.Line("This image", this::askDelete), new Choice.Line("Multiple Img.", () -> mark(false)), new Choice.Line("All with this date", this::askDeleteDay))));
+            lines.add(new Choice.Line(set.which, () -> {
+                set.save();
+                load();
+            }));
+            if (!all.isEmpty()) {
+                lines.add(new Choice.Line("Slide Show", () -> choice.open("Slide Show", 0, new Choice.Line("Enter", this::startShow), new Choice.Line(set.repeat, set::save), new Choice.Line(set.interval, set::save))));
+                lines.add(new Choice.Line("Rotate", () -> {
+                    turning = true;
+                    show(chosen);
+                }));
+                lines.add(new Choice.Line("Protect", this::keepMenu));
+            }
+            lines.add(new Choice.Line(set.first, set::save));
+            choice.open("Playback", 0, lines.toArray(new Choice.Line[0]));
+        }
+
+        private void keepMenu() {
+            Shot s = now();
+            LocalDate day = s.day();
+            choice.open("Protect", 0, new Choice.Line(s.kept ? "This image: cancel" : "This image", () -> keep(Collections.singletonList(s), !s.kept)), new Choice.Line("Multiple Img.", () -> mark(true)),
+                    new Choice.Line("All with this date", () -> keep(ofDay(day, false), true)), new Choice.Line("Cancel all with this date", () -> keep(ofDay(day, true), false)));
+        }
+
+        // The slide show and movies
+
+        private void startShow() {
+            running = true;
+            left = all.size() - 1;
+            waited = 0;
+            setKeepScreenOn(true);
+            show(chosen);
+            present();
+        }
+
+        /** The one on the screen now stays for its time. A movie takes its own. */
+        private void present() {
+            if (now().movie) play(this::next);
+            else postDelayed(next, set.interval.value() * 1000);
+        }
+
+        private void next() {
+            if (!running) return;
+            Shot s = all.get(Math.floorMod(open + 1, all.size()));
+            if (left == 0 && set.repeat.value() == 0) endShow();
+            else if (!s.movie && big.get(s.uri) == null && !broken.contains(sharp(s.uri)) && waited++ < 60) postDelayed(next, 150); // it comes when it is sharp
+            else {
+                waited = 0;
+                left--;
+                show(all.indexOf(s));
+                present();
+            }
+        }
+
+        private void endShow() {
+            if (!running) return;
+            running = false;
+            removeCallbacks(next);
+            setKeepScreenOn(false);
+            invalidate();
+        }
+
+        private void play(Runnable then) {
+            player = new Player(getContext(), now(), () -> {
+                endPlayer();
+                if (then != null) then.run();
+            });
+            addView(player, indexOfChild(choice), new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        }
+
+        private void endPlayer() {
+            if (player == null) return;
+            Player p = player;
+            player = null;
+            p.close();
+            removeView(p);
+            invalidate();
+        }
+
+        // Work for the other threads. Each photo is asked for once until it is there.
+
+        /** How a photo was taken: in short, the focal length, and the rest. */
+        private void askFacts(Shot shot) {
+            shot.facts = new String[] {"", "", ""};
             smallWork.execute(() -> {
-                String s;
-                try (ParcelFileDescriptor f = files.openFileDescriptor(uri, "r")) {
+                String[] s = {"no details", "", ""};
+                try (ParcelFileDescriptor f = files.openFileDescriptor(shot.uri, "r")) {
                     ExifInterface e = new ExifInterface(f.getFileDescriptor());
                     double time = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0), aperture = e.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0), focal = e.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0), more = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_BIAS_VALUE, 0);
-                    int iso = e.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, 0);
-                    String date = e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
-                    s = (time > 0 ? Settings.timeName(Math.round(time * 1e9)) + "   " : "") + (aperture > 0 ? "F" + Settings.apertureName((float) aperture) + "   " : "") + (iso > 0 ? "ISO " + iso + "   " : "") + (more != 0 ? Settings.thirds((int) Math.round(more * 3)) + "   " : "")
-                            + (focal > 0 ? Math.round(focal) + " mm   " : "") + (date == null ? "" : date.substring(0, Math.min(16, date.length())).replaceFirst(":", "-").replaceFirst(":", "-"));
+                    int iso = e.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, 0), mode = e.getAttributeInt(ExifInterface.TAG_EXPOSURE_PROGRAM, 0), metering = e.getAttributeInt(ExifInterface.TAG_METERING_MODE, 0);
+                    int film = e.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0);
+                    s[0] = (time > 0 ? Settings.timeName(Math.round(time * 1e9)) + "   " : "") + (aperture > 0 ? "F" + Settings.apertureName((float) aperture) + "   " : "") + (iso > 0 ? "ISO " + iso + "   " : "") + Settings.thirds((int) Math.round(more * 3));
+                    s[1] = (focal > 0 ? Math.round(focal) + " mm" : "") + (film > 0 ? "   as " + film + " mm on film" : "");
+                    s[2] = (mode > 0 && mode < 5 ? "-MPAS".charAt(mode) + "   " : "") + (metering == 5 ? "Multi   " : metering == 2 ? "Center   " : metering == 3 ? "Spot   " : "") + ((e.getAttributeInt(ExifInterface.TAG_FLASH, 0) & 1) != 0 ? "Flash   " : "")
+                            + (e.getAttributeInt(ExifInterface.TAG_WHITE_BALANCE, 0) == 0 ? "AWB" : "WB set");
                 } catch (IOException | RuntimeException e) {
-                    s = "no details";
+                    Log.i(CameraActivity.TAG, "no details of " + shot.name + ": " + e);
                 }
-                facts = s;
+                shot.facts = s;
                 postInvalidate();
             });
         }
 
         /** Which part of a photo of this size fills the screen. */
-        private android.graphics.Rect partIn(int width, int height, int times, int middleX, int middleY) {
+        private Rect partIn(int width, int height, int times, int middleX, int middleY) {
             int h = height / times, w = h * getWidth() / getHeight(), x = Math.max(0, Math.min(width - w, width * middleX / 1000 - w / 2)), y = Math.max(0, Math.min(height - h, height * middleY / 1000 - h / 2));
-            return new android.graphics.Rect(x, y, Math.min(width, x + w), y + h);
+            return new Rect(x, y, Math.min(width, x + w), y + h);
         }
 
         /** The part of a photo that the screen shows, out of the file. */
-        private void askPart(Uri uri) {
-            String key = uri + " " + larger + " " + middleX + " " + middleY;
+        private void askPart(Shot s) {
+            String key = s.uri + " " + larger + " " + middleX + " " + middleY + " " + s.turned;
             if (key.equals(partOf)) return;
             partOf = key;
             part = null;
-            int height = getHeight(), times = larger, mx = middleX, my = middleY;
+            int height = getHeight(), times = larger, mx = middleX, my = middleY, turned = s.turned;
             bigWork.execute(() -> {
                 if (!key.equals(partOf)) return;
-                try (ParcelFileDescriptor f = files.openFileDescriptor(uri, "r")) {
-                    android.graphics.BitmapRegionDecoder d = android.graphics.BitmapRegionDecoder.newInstance(f);
-                    android.graphics.Rect in = partIn(d.getWidth(), d.getHeight(), times, mx, my);
+                try (ParcelFileDescriptor f = files.openFileDescriptor(s.uri, "r")) {
+                    long start = System.nanoTime();
+                    if (held == null || !s.uri.equals(heldOf)) {
+                        held = null;
+                        heldOf = s.uri;
+                        held = quarters(s, f);
+                    }
+                    Quarters q = held;
+                    BitmapRegionDecoder d = q == null ? BitmapRegionDecoder.newInstance(f) : null;
+                    int w = q == null ? d.getWidth() : q.width, h = q == null ? d.getHeight() : q.height;
+                    Rect in = turned % 180 == 0 ? partIn(w, h, times, mx, my) : partIn(h, w, times, mx, my);
                     BitmapFactory.Options o = new BitmapFactory.Options();
                     for (o.inSampleSize = 1; in.height() / (o.inSampleSize * 2) >= height; ) o.inSampleSize *= 2;
-                    Bitmap b = d.decodeRegion(in, o);
-                    d.recycle();
+                    in = Turn.inFile(in, w, h, turned);
+                    Bitmap b = Turn.turned(q == null ? d.decodeRegion(in, o) : q.decode(in, o.inSampleSize, cores), turned);
+                    if (q == null) d.recycle();
                     if (key.equals(partOf)) part = b;
+                    Log.i(CameraActivity.TAG, "part of " + s.name + (q == null ? "" : " in quarters") + " with 1/" + o.inSampleSize + " in " + (System.nanoTime() - start) / 1000000 + " ms");
                 } catch (IOException | RuntimeException e) {
-                    Log.w(CameraActivity.TAG, "no part of " + uri, e);
+                    Log.w(CameraActivity.TAG, "no part of " + s.uri, e);
                 }
                 postInvalidate();
             });
         }
 
-        void close() {
-            smallWork.shutdownNow();
-            bigWork.shutdownNow();
-        }
-
-        // Work for the other threads. Each photo is asked for once until it is there.
-
-        private Bitmap small(LruCache<Uri, Bitmap> kind, Uri uri) {
-            Bitmap b = kind.get(uri);
-            int width = cellWidth() - 2 * GAP, height = cellHeight() - 2 * GAP;
-            if (b == null && !broken.contains(uri) && asked.add(uri)) smallWork.execute(() -> {
-                Bitmap got = readSmall(uri);
-                if (got == null) broken.add(uri);
-                else {
-                    int w = fit(got.getWidth(), got.getHeight(), width, height);
-                    cells.put(uri, Bitmap.createScaledBitmap(got, w, w * got.getHeight() / got.getWidth(), true));
-                    small.put(uri, got);
+        /** The picture out of the file, in one of its two sizes. Null as long as it is not there. */
+        private Bitmap small(LruCache<Uri, Bitmap> kind, int i) {
+            Shot s = all.get(i);
+            Bitmap b = kind.get(s.uri);
+            int width = cellWidth() - 2 * GAP, height = cellHeight() - 2 * GAP, n = all.size();
+            if (b == null && !broken.contains(s.uri) && asked.add(s.uri)) smallWork.execute(() -> {
+                if (Math.floorMod(i - from + 2, n) <= to - from + 4) { // not if the wheel has turned on already
+                    int turned = s.turned;
+                    Bitmap got = readSmall(s, turned);
+                    if (got == null) broken.add(s.uri);
+                    else if (turned == s.turned) { // else it was rotated meanwhile
+                        int w = fit(got.getWidth(), got.getHeight(), width, height);
+                        cells.put(s.uri, Bitmap.createScaledBitmap(got, w, Math.max(1, w * got.getHeight() / got.getWidth()), true));
+                        small.put(s.uri, got);
+                    }
                 }
-                asked.remove(uri);
+                asked.remove(s.uri);
                 postInvalidate();
             });
             return b;
         }
 
-        private void askBig(Uri uri, int width, int height) {
-            Uri key = uri.buildUpon().fragment("big").build();
-            if (big.get(uri) != null || broken.contains(key) || !asked.add(key)) return;
+        private static Uri sharp(Uri uri) {
+            return uri.buildUpon().fragment("big").build();
+        }
+
+        private void askBig(Shot s) {
+            Uri uri = s.uri, key = sharp(uri);
+            int width = getWidth(), height = getHeight();
+            if (s.movie || big.get(uri) != null || broken.contains(key) || !asked.add(key)) return;
             bigWork.execute(() -> {
-                if (uri.equals(wanted)) { // not if it is off the screen already
-                    Bitmap got = readBig(uri, width, height);
+                if (uri.equals(wanted) || uri.equals(soon)) { // not if it is off the screen already
+                    int turned = s.turned;
+                    Bitmap got = readBig(s, turned, width, height);
                     if (got == null) broken.add(key);
-                    else big.put(uri, got);
+                    else if (turned == s.turned) big.put(uri, got);
                 }
                 asked.remove(key);
                 postInvalidate();
             });
         }
 
-        private Bitmap readSmall(Uri uri) {
-            try (ParcelFileDescriptor f = files.openFileDescriptor(uri, "r")) {
+        private Bitmap readSmall(Shot s, int turned) {
+            Size size = s.movie ? new Size(getWidth(), getHeight()) : new Size(240, 160);
+            if (!s.movie) try (ParcelFileDescriptor f = files.openFileDescriptor(s.uri, "r")) {
                 Bitmap b = new ExifInterface(f.getFileDescriptor()).getThumbnailBitmap();
-                if (b != null) return b;
+                if (b != null) return Turn.turned(b, turned);
             } catch (IOException | RuntimeException e) {
-                Log.i(CameraActivity.TAG, "no small picture in " + uri + ": " + e);
+                Log.i(CameraActivity.TAG, "no small picture in " + s.uri + ": " + e);
             }
             try {
-                return files.loadThumbnail(uri, new Size(240, 160), null).copy(Bitmap.Config.ARGB_8888, false);
+                return files.loadThumbnail(s.uri, size, null).copy(Bitmap.Config.ARGB_8888, false);
             } catch (IOException | RuntimeException e) {
-                Log.w(CameraActivity.TAG, "no small picture of " + uri, e);
+                Log.w(CameraActivity.TAG, "no small picture of " + s.uri, e);
                 return null;
             }
         }
 
         /** The photo in the size it has on the screen, so that drawing it is only copying. */
-        private Bitmap readBig(Uri uri, int width, int height) {
+        private Bitmap readBig(Shot s, int turned, int width, int height) {
             long start = System.nanoTime();
-            try (ParcelFileDescriptor f = files.openFileDescriptor(uri, "r")) {
+            boolean lies = turned % 180 != 0;
+            int across = lies ? height : width, down = lies ? width : height;
+            try (ParcelFileDescriptor f = files.openFileDescriptor(s.uri, "r")) {
+                Quarters q = quarters(s, f);
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inJustDecodeBounds = true;
-                BitmapFactory.decodeFileDescriptor(f.getFileDescriptor(), null, o);
+                if (q == null) BitmapFactory.decodeFileDescriptor(f.getFileDescriptor(), null, o);
+                else {
+                    o.outWidth = q.width;
+                    o.outHeight = q.height;
+                }
                 if (o.outWidth <= 0) return null;
-                for (o.inSampleSize = 1; o.inSampleSize < 8 && o.outWidth / (o.inSampleSize * 2) >= fit(o.outWidth, o.outHeight, width, height);) o.inSampleSize *= 2;
+                for (o.inSampleSize = 1; o.inSampleSize < 8 && o.outWidth / (o.inSampleSize * 2) >= fit(o.outWidth, o.outHeight, across, down);) o.inSampleSize *= 2;
                 o.inJustDecodeBounds = false;
-                Bitmap b = BitmapFactory.decodeFileDescriptor(f.getFileDescriptor(), null, o);
+                Bitmap b = q == null ? BitmapFactory.decodeFileDescriptor(f.getFileDescriptor(), null, o) : q.decode(new Rect(0, 0, q.width, q.height), o.inSampleSize, cores);
                 if (b == null) return null;
-                int w = fit(b.getWidth(), b.getHeight(), width, height);
-                Bitmap sized = Bitmap.createScaledBitmap(b, w, w * b.getHeight() / b.getWidth(), true);
-                Log.i(CameraActivity.TAG, "decoded " + uri + " with 1/" + o.inSampleSize + " in " + (System.nanoTime() - start) / 1000000 + " ms");
+                int w = fit(b.getWidth(), b.getHeight(), across, down);
+                Bitmap sized = Turn.turned(Bitmap.createScaledBitmap(b, w, w * b.getHeight() / b.getWidth(), true), turned);
+                Log.i(CameraActivity.TAG, "decoded " + s.name + (q == null ? "" : " in quarters") + " with 1/" + o.inSampleSize + " in " + (System.nanoTime() - start) / 1000000 + " ms");
                 return sized;
             } catch (IOException | RuntimeException e) {
-                Log.w(CameraActivity.TAG, "cannot read " + uri, e);
+                Log.w(CameraActivity.TAG, "cannot read " + s.uri, e);
                 return null;
             }
+        }
+
+        /** The whole file, if our camera has written it. Null for others. */
+        private static Quarters quarters(Shot s, ParcelFileDescriptor f) throws IOException {
+            if (!s.type.equals("image/jpeg")) return null;
+            byte[] b = new byte[(int) f.getStatSize()];
+            FileInputStream in = new FileInputStream(f.getFileDescriptor());
+            for (int at = 0, n; at < b.length; at += n) if ((n = in.read(b, at, b.length - at)) <= 0) throw new IOException("the file ends early");
+            in.getChannel().position(0);
+            return Quarters.of(b);
+        }
+
+        private void askTones(Shot s, Bitmap b) {
+            if (b == null || !asked.add(s.uri.buildUpon().fragment("tones").build())) return;
+            smallWork.execute(() -> {
+                s.tones = new Tones(b);
+                asked.remove(s.uri.buildUpon().fragment("tones").build());
+                postInvalidate();
+            });
         }
 
         /** The width of a picture that fills the screen as far as its shape allows. */
@@ -322,16 +720,12 @@ public class PhotosActivity extends Activity {
 
         // Drawing
 
-        @Override
-        public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-            top = insets.getSystemWindowInsetTop();
-            bottom = insets.getSystemWindowInsetBottom();
-            invalidate();
-            return insets;
+        private int across() {
+            return set.across.value();
         }
 
         private int cellWidth() {
-            return getWidth() / ACROSS;
+            return (getWidth() - BAR) / across();
         }
 
         private int cellHeight() {
@@ -339,7 +733,38 @@ public class PhotosActivity extends Activity {
         }
 
         private int longest() {
-            return Math.max(0, (all.size() + ACROSS - 1) / ACROSS * cellHeight() + top + bottom - getHeight());
+            return Math.max(0, (rows.length - 1) * cellHeight() + FOOT - getHeight());
+        }
+
+        /** Puts all photos into rows. */
+        private void arrange() {
+            int[] r = new int[all.size() + 1];
+            int n = 0;
+            for (int i = 0, begin = 0; i < all.size(); i++) {
+                boolean day = i > 0 && !all.get(i).day().equals(all.get(i - 1).day());
+                if (i > 0 && !day && i - begin < across()) continue;
+                r[n++] = begin = i;
+            }
+            r[n] = all.size();
+            rows = Arrays.copyOf(r, n + 1);
+        }
+
+        private int rowOf(int i) {
+            int at = Arrays.binarySearch(rows, i);
+            return at >= 0 ? at : -at - 2;
+        }
+
+        /** Scrolls the index to the chosen one. */
+        private void reveal() {
+            if (all.isEmpty()) return;
+            fling.forceFinished(true);
+            int row = rowOf(chosen) * cellHeight();
+            scroll = Math.max(0, Math.min(longest(), Math.max(row + cellHeight() + FOOT - getHeight(), Math.min(row, scroll))));
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            reveal();
         }
 
         @Override
@@ -351,145 +776,337 @@ public class PhotosActivity extends Activity {
 
         @Override
         protected void onDraw(Canvas c) {
-            if (open >= all.size()) open = -1;
-            if (open >= 0 && larger > 1) {
-                askPart(all.get(open));
-                Bitmap b = big.get(all.get(open));
-                if (part != null) picture(c, part, 0, 0, getWidth(), getHeight());
-                else if (b != null) c.drawBitmap(b, partIn(b.getWidth(), b.getHeight(), larger, middleX, middleY), new android.graphics.Rect(0, 0, getWidth(), getHeight()), null); // coarse, until the part is read from the file
-                c.drawText(larger + "x", getWidth() - 24, getHeight() - 10, text);
+            drawn = true;
+            if (all.isEmpty()) words(c, set.which.value() == Shot.MOVIES ? "No movies" : "No images", getWidth() / 2, getHeight() / 2, Paint.Align.CENTER);
+            else if (open < 0) index(c);
+            else if (larger > 1) enlarged(c);
+            else whole(c);
+            if (said.isEmpty()) return;
+            int w = (int) text.measureText(said) + 40;
+            box(c, (getWidth() - w) / 2, getHeight() / 2 - 20, w, 40, 0xe0202020);
+            words(c, said, getWidth() / 2, getHeight() / 2 + 5, Paint.Align.CENTER);
+        }
+
+        private void index(Canvas c) {
+            int w = cellWidth(), h = cellHeight(), first = Math.max(0, scroll / h);
+            from = rows[Math.min(first, rows.length - 1)];
+            if (bar) box(c, 0, 0, BAR - 4, getHeight(), 0xff404040);
+            for (int row = first; row < rows.length - 1 && row * h - scroll < getHeight(); row++) {
+                int y = row * h - scroll;
+                if (row == 0 || !all.get(rows[row]).day().equals(all.get(rows[row] - 1).day())) words(c, SHORT.format(all.get(rows[row]).day()), BAR / 2 - 2, y + 18, Paint.Align.CENTER);
+                for (int i = to = rows[row]; i < rows[row + 1]; to = i++) {
+                    int x = BAR + (i - rows[row]) * w;
+                    if (i == chosen && !bar) box(c, x, y, w, h, ORANGE);
+                    Bitmap b = small(cells, i);
+                    box(c, x + GAP, y + GAP, w - 2 * GAP, h - 2 * GAP, 0xff181818);
+                    if (b != null) picture(c, b, x + GAP, y + GAP, w - 2 * GAP, h - 2 * GAP);
+                    signs(c, all.get(i), x + GAP + 2, y + GAP + 2, 16);
+                }
+            }
+            Shot s = now();
+            box(c, 0, getHeight() - FOOT, getWidth(), FOOT, 0xe0000000);
+            words(c, (chosen + 1) + "/" + all.size(), 10, getHeight() - 8, Paint.Align.LEFT);
+            words(c, marked != null ? count(marked.size()) + " marked.  Centre: mark   Menu: " + (keeping ? "protect" : "delete") : TIME.format(s.taken) + "     " + s.name, getWidth() - 10, getHeight() - 8, Paint.Align.RIGHT);
+        }
+
+        /** What a small picture does not show: whether it is a movie, protected, marked. */
+        private void signs(Canvas c, Shot s, int x, int y, int size) {
+            if (marked != null) {
+                box(c, x, y, size, size, Color.BLACK);
+                box(c, x + 1, y + 1, size - 2, size - 2, Color.WHITE);
+                if (marked.contains(s)) box(c, x + 3, y + 3, size - 6, size - 6, ORANGE);
+                x += size + 4;
+            }
+            if (s.movie) {
+                box(c, x, y, size, size, SHADE);
+                triangle(c, x + size / 2, y + size / 2, size / 3);
+                x += size + 4;
+            }
+            if (s.kept) key(c, x, y, size);
+        }
+
+        private void key(Canvas c, int x, int y, int size) {
+            box(c, x, y, size, size, SHADE);
+            fill.setColor(Color.WHITE);
+            fill.setAntiAlias(true);
+            c.drawCircle(x + size * .3f, y + size / 2f, size * .22f, fill);
+            c.drawRect(x + size * .4f, y + size * .42f, x + size * .95f, y + size * .58f, fill);
+            c.drawRect(x + size * .8f, y + size * .5f, x + size * .95f, y + size * .8f, fill);
+        }
+
+        private void triangle(Canvas c, int x, int y, int r) {
+            android.graphics.Path p = new android.graphics.Path();
+            p.moveTo(x - r * .7f, y - r);
+            p.lineTo(x + r, y);
+            p.lineTo(x - r * .7f, y + r);
+            p.close();
+            text.setColor(Color.WHITE);
+            c.drawPath(p, text);
+        }
+
+        private void enlarged(Canvas c) {
+            Shot s = now();
+            from = to = open;
+            askPart(s);
+            Bitmap b = big.get(s.uri), p = part;
+            if (b == null) b = small(small, open);
+            if (p != null) picture(c, p, 0, 0, getWidth(), getHeight());
+            else if (b != null) { // coarse, until the part is read from the file
+                Rect in = partIn(b.getWidth(), b.getHeight(), larger, middleX, middleY);
+                int w = fit(in.width(), in.height(), getWidth(), getHeight());
+                c.drawBitmap(b, in, new Rect((getWidth() - w) / 2, 0, (getWidth() + w) / 2, getHeight()), null);
+            }
+            if (b == null) return;
+            int high = 60, wide = high * b.getWidth() / b.getHeight(), x = 12, y = getHeight() - high - 12; // where in the photo this is
+            Rect in = partIn(wide, high, larger, middleX, middleY);
+            box(c, x - 1, y - 1, wide + 2, high + 2, Color.WHITE);
+            c.drawBitmap(b, null, new Rect(x, y, x + wide, y + high), null);
+            fill.setStyle(Paint.Style.STROKE);
+            fill.setStrokeWidth(2);
+            fill.setColor(ORANGE);
+            c.drawRect(x + in.left, y + in.top, x + in.right, y + in.bottom, fill);
+            fill.setStyle(Paint.Style.FILL);
+            box(c, getWidth() - 44, getHeight() - 30, 44, 30, SHADE);
+            words(c, larger + "x", getWidth() - 12, getHeight() - 10, Paint.Align.RIGHT);
+        }
+
+        private void whole(Canvas c) {
+            Shot s = now();
+            from = to = open;
+            int n = all.size(), shown = running || turning ? Viewing.PLAIN : set.shown.value();
+            if (shown == Viewing.TONES && !s.movie && dragged == 0) {
+                tones(c, s);
                 return;
             }
-            if (open >= 0) {
-                one(c, open, dragged, true);
-                if (dragged < 0 && open + 1 < all.size()) one(c, open + 1, dragged + getWidth(), false);
-                if (dragged > 0 && open > 0) one(c, open - 1, dragged - getWidth(), false);
-                if (details && facts.isEmpty()) askFacts(all.get(open));
-                if (details) line(c, facts, 0);
-                if (asking) line(c, "Delete this photo?    Centre: yes    ?: no", getHeight() / 2 - 24);
-                return;
+            one(c, open, dragged);
+            if (dragged < 0) one(c, Math.floorMod(open + 1, n), dragged + getWidth());
+            if (dragged > 0) one(c, Math.floorMod(open - 1, n), dragged - getWidth());
+            if (big.get(s.uri) != null || s.movie) askBig(all.get(Math.floorMod(open + way, n))); // the next one, so that it is there when somebody wants to see it
+            for (int i = 1; i < 3; i++) small(small, Math.floorMod(open + i * way, n));
+            if (dragged != 0) return;
+            if (s.movie && !running) {
+                fill.setAntiAlias(true);
+                fill.setColor(SHADE);
+                c.drawCircle(getWidth() / 2f, getHeight() / 2f, 36, fill);
+                triangle(c, getWidth() / 2, getHeight() / 2, 18);
             }
-            if (all.isEmpty()) c.drawText("no photos yet", getWidth() / 2f, getHeight() / 2f, text);
-            int w = cellWidth(), h = cellHeight();
-            for (int i = Math.max(0, (scroll - top) / h * ACROSS); i < all.size(); i++) {
-                int x = i % ACROSS * w, y = i / ACROSS * h + top - scroll;
-                if (y >= getHeight()) break;
-                Bitmap b = small(cells, all.get(i));
-                if (i == chosen) c.drawRect(x, y, x + w, y + h, text);
-                if (b != null) picture(c, b, x + GAP, y + GAP, w - 2 * GAP, h - 2 * GAP);
+            if (turning) foot(c, "Centre: rotate   Menu: done", "");
+            else if (marked != null) signs(c, s, 12, 12, 26);
+            else if (shown != Viewing.PLAIN) {
+                if (s.facts == null && !s.movie) askFacts(s);
+                box(c, 0, 0, getWidth(), FOOT, SHADE);
+                words(c, (open + 1) + "/" + n + "     " + s.name, 10, 18, Paint.Align.LEFT);
+                words(c, s.width + "x" + s.height, getWidth() - 10, 18, Paint.Align.RIGHT);
+                if (s.kept) key(c, getWidth() - 116, 4, 18);
+                foot(c, s.movie ? Player.time(s.length) : s.facts[0] + "   " + s.facts[1].split("   ")[0], TIME.format(s.taken));
             }
         }
 
-        private void line(Canvas c, String s, int y) {
-            Paint shade = new Paint();
-            shade.setColor(0xc0000000);
-            c.drawRect(0, y, getWidth(), y + (y == 0 ? 30 : 48), shade);
-            c.drawText(s, getWidth() / 2f, y + (y == 0 ? 20 : 30), text);
+        private void foot(Canvas c, String left, String right) {
+            box(c, 0, getHeight() - FOOT, getWidth(), FOOT, SHADE);
+            words(c, left, 10, getHeight() - 8, Paint.Align.LEFT);
+            words(c, right, getWidth() - 10, getHeight() - 8, Paint.Align.RIGHT);
         }
 
-        private void one(Canvas c, int i, int x, boolean sharp) {
-            Uri uri = all.get(i);
-            Bitmap b = big.get(uri);
+        /** The histogram, and all that is known about the photo. */
+        private void tones(Canvas c, Shot s) {
+            Bitmap b = big.get(s.uri), little = small(small, open);
             if (b == null) {
-                if (sharp) askBig(uri, getWidth(), getHeight());
-                b = small(small, uri);
+                askBig(s);
+                b = little;
+            }
+            if (s.facts == null) askFacts(s);
+            if (s.tones == null) askTones(s, little);
+            int w = 384, h = 256, x = w + 12, wide = getWidth() - x - 10, high = 58;
+            if (b != null) picture(c, b, 0, 0, w, h);
+            Tones t = s.tones;
+            if (t != null && t.marks != null && dark) picture(c, t.marks, 0, 0, w, h);
+            removeCallbacks(blink);
+            if (t != null && t.marks != null) postDelayed(blink, BLINK);
+            for (int k = 0; t != null && k < 4; k++) {
+                int y = 4 + k * (high + 6), most = 1;
+                box(c, x, y, wide, high, 0xff282828);
+                for (int n : t.bars[k]) most = Math.max(most, n);
+                fill.setColor(new int[] {Color.LTGRAY, 0xffff5050, 0xff50e050, 0xff6080ff}[k]);
+                for (int i = 0; i < 64; i++) c.drawRect(x + wide * i / 64f, y + high - high * (float) Math.sqrt(t.bars[k][i] / (double) most), x + wide * (i + 1) / 64f, y + high, fill);
+            }
+            words(c, s.facts[0], 10, 282, Paint.Align.LEFT);
+            words(c, s.facts[2], 10, 304, Paint.Align.LEFT);
+            words(c, s.facts[1], 10, 326, Paint.Align.LEFT);
+            words(c, TIME.format(s.taken), getWidth() - 10, 282, Paint.Align.RIGHT);
+            words(c, s.width + "x" + s.height, getWidth() - 10, 304, Paint.Align.RIGHT);
+            words(c, s.name, getWidth() - 10, 326, Paint.Align.RIGHT);
+            words(c, (open + 1) + "/" + all.size(), 10, 348, Paint.Align.LEFT);
+            if (s.kept) key(c, getWidth() - 28, 334, 18);
+        }
+
+        private void blink() {
+            dark = !dark;
+            if (open >= 0 && set.shown.value() == Viewing.TONES) invalidate(0, 0, 384, 256);
+        }
+
+        private void one(Canvas c, int i, int x) {
+            Shot s = all.get(i);
+            Bitmap b = big.get(s.uri);
+            if (b == null) {
+                if (i == open) askBig(s);
+                b = small(small, i);
             }
             if (b != null) picture(c, b, x, 0, getWidth(), getHeight());
-            c.drawText((i + 1) + "/" + all.size(), x + 24, getHeight() - 10, text);
         }
 
         private void picture(Canvas c, Bitmap b, int x, int y, int width, int height) {
             int w = fit(b.getWidth(), b.getHeight(), width, height), h = w * b.getHeight() / b.getWidth(), left = x + (width - w) / 2, up = y + (height - h) / 2;
             if (w == b.getWidth()) c.drawBitmap(b, left, up, null);
-            else c.drawBitmap(b, null, new android.graphics.Rect(left, up, left + w, up + h), smooth);
+            else c.drawBitmap(b, null, new Rect(left, up, left + w, up + h), smooth);
         }
 
-        // Fingers and buttons
-
-        private void step(int by) {
-            if (open + by >= 0 && open + by < all.size()) show(open + by);
-            else show(open);
+        private void box(Canvas c, int x, int y, int width, int height, int colour) {
+            fill.setColor(colour);
+            c.drawRect(x, y, x + width, y + height, fill);
         }
 
-        /** The four-way button. Returns whether the key was one of it. */
-        boolean key(int key) {
+        private void words(Canvas c, String s, int x, int y, Paint.Align where) {
+            text.setTextAlign(where);
+            text.setColor(Color.WHITE);
+            c.drawText(s, x, y, text);
+        }
+
+        // Buttons and fingers
+
+        /** Returns whether the key is one that playback uses. first: not repeated because the button is held */
+        boolean key(int key, boolean first) {
             int x = key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0, y = key == KeyEvent.KEYCODE_DPAD_UP ? -1 : key == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
-            boolean centre = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER;
-            int zoom = key == KeyEvent.KEYCODE_ZOOM_IN ? 1 : key == KeyEvent.KEYCODE_ZOOM_OUT ? -1 : 0;
-            if (key == KeyEvent.KEYCODE_MENU) {
-                asking = open >= 0 && !asking;
-                invalidate();
-                return true;
-            }
-            if (x == 0 && y == 0 && zoom == 0 && !centre) return false;
-            if (asking) {
-                if (centre) delete();
-                return true;
-            }
-            if (open >= 0) {
-                if (zoom < 0 && larger == 1 || centre && larger == 1) show(-1);
-                else if (centre) back();
-                else if (zoom != 0) {
-                    if (larger == 1) middleX = middleY = 500;
-                    larger = zoom > 0 ? Math.min(8, larger * 2) : larger / 2;
-                    part = null;
-                } else if (larger > 1) {
-                    int half = 500 / larger;
-                    middleX = Math.max(half, Math.min(1000 - half, middleX + x * half));
-                    middleY = Math.max(half, Math.min(1000 - half, middleY + y * half));
-                } else if (y < 0) details = !details;
-                else step(x + y);
-                invalidate();
-                return true;
-            }
-            if (zoom < 0) return true;
-            centre |= zoom > 0;
-            if (centre) {
-                if (chosen >= 0 && chosen < all.size()) show(chosen);
-                return true;
-            }
-            int next = chosen < 0 ? 0 : chosen + x + y * ACROSS;
-            if (next >= 0 && next < all.size()) chosen = next;
-            int row = Math.max(0, chosen) / ACROSS * cellHeight();
-            scroll = Math.max(0, Math.min(longest(), Math.max(row + cellHeight() + top + bottom - getHeight(), Math.min(row, scroll))));
+            int wheel = key == KeyEvent.KEYCODE_NAVIGATE_PREVIOUS ? -1 : key == KeyEvent.KEYCODE_NAVIGATE_NEXT ? 1 : 0, zoom = key == KeyEvent.KEYCODE_ZOOM_IN ? 1 : key == KeyEvent.KEYCODE_ZOOM_OUT ? -1 : 0;
+            boolean centre = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER, menu = key == KeyEvent.KEYCODE_MENU, help = key == KeyEvent.KEYCODE_HELP;
+            if (x == 0 && y == 0 && wheel == 0 && zoom == 0 && !centre && !menu && !help) return false;
+            if (busy || !first && (x == 0 && y == 0 || !drawn)) return true; // a held arrow goes on when its last step is on the screen
+            drawn = false;
+            if (player != null) {
+                if (menu || help) {
+                    endPlayer();
+                    endShow();
+                    if (help) askDelete();
+                } else if (centre) player.toggle();
+                else if (x != 0) player.jump(x);
+                else if (wheel != 0) player.step(wheel);
+            } else if (choice.isOpen()) {
+                if (menu || help) choice.close();
+                else if (centre) choice.press();
+                else if (y + wheel != 0) choice.walk(y + wheel);
+                else if (x != 0) choice.turn(x);
+            } else if (running) endShow();
+            else if (turning) {
+                if (centre) rotate(now());
+                else if (x + wheel != 0) step(x + wheel);
+                else if (menu || help) turning = false;
+            } else if (all.isEmpty()) {
+                if (menu) menu();
+            } else if (larger > 1 && (centre || menu)) show(open);
+            else if (marked != null && (menu || help)) marksDone();
+            else if (marked != null && centre) {
+                if (!marked.remove(now())) mark(now());
+            } else if (menu) menu();
+            else if (help) askDelete();
+            else if (open >= 0) wholeKey(x, y, wheel, zoom, centre);
+            else indexKey(x, y, wheel, zoom, centre);
             invalidate();
             return true;
         }
 
+        private void mark(Shot s) {
+            if (!keeping && s.kept) say("This image is protected");
+            else marked.add(s);
+        }
+
+        private void wholeKey(int x, int y, int wheel, int zoom, boolean centre) {
+            boolean movie = now().movie;
+            if (centre && movie) play(null);
+            else if (zoom < 0 && larger == 1) show(-1);
+            else if (zoom != 0 && !movie) {
+                if (larger == 1) middleX = middleY = 500;
+                larger = zoom > 0 ? Math.min(8, larger * 2) : larger / 2;
+                part = null;
+            } else if (wheel != 0 || larger == 1 && x != 0) step(wheel + x);
+            else if (larger > 1) {
+                int half = 500 / larger;
+                middleX = Math.max(half, Math.min(1000 - half, middleX + x * half));
+                middleY = Math.max(half, Math.min(1000 - half, middleY + y * half));
+            } else if (y < 0) {
+                set.shown.go((set.shown.at() + 1) % set.shown.size());
+                set.save();
+            }
+        }
+
+        private void indexKey(int x, int y, int wheel, int zoom, boolean centre) {
+            int row = rowOf(chosen), to = row + y;
+            if (centre && bar) bar = false;
+            else if (centre || zoom > 0 && set.across.at() == 0) show(chosen);
+            else if (zoom != 0) {
+                set.across.go(set.across.at() - zoom);
+                set.save();
+                cells.evictAll();
+                arrange();
+            } else if (bar && x == 0) chosen = nextDay(y + wheel);
+            else if (bar) bar = x < 0;
+            else if (x < 0 && chosen == rows[row]) bar = true;
+            else if (y == 0) chosen = Math.max(0, Math.min(last(), chosen + x + wheel));
+            else if (to >= 0 && to < rows.length - 1) chosen = Math.min(rows[to] + chosen - rows[row], rows[to + 1] - 1);
+            if (open < 0) reveal();
+        }
+
+        /** The first photo of the next day, or of this one or the one before it. */
+        private int nextDay(int by) {
+            int i = chosen;
+            if (by > 0) while (i < all.size() && all.get(i).day().equals(now().day())) i++;
+            else if (i > 0) for (i--; i > 0 && all.get(i).day().equals(all.get(i - 1).day()); ) i--;
+            return i < all.size() ? i : chosen;
+        }
+
         @Override
         public boolean onTouchEvent(MotionEvent e) {
+            if (busy || all.isEmpty() || e.getAction() == MotionEvent.ACTION_DOWN && running) {
+                endShow();
+                return false;
+            }
             if (speed == null) speed = VelocityTracker.obtain();
             speed.addMovement(e);
             float x = e.getX() - downX, y = e.getY() - downY;
+            boolean still = turning || larger > 1; // no other photo by finger
             switch (e.getAction()) {
                 case MotionEvent.ACTION_DOWN:
                     fling.forceFinished(true);
                     downX = e.getX();
                     downY = e.getY();
-                    from = scroll;
+                    began = scroll;
                     moved = false;
                     break;
                 case MotionEvent.ACTION_MOVE:
                     moved |= Math.abs(open < 0 ? y : x) > 12;
-                    if (!moved) break;
-                    if (open < 0) scroll = Math.max(0, Math.min(longest(), from - (int) y));
+                    if (!moved || still) break;
+                    if (open < 0) scroll = Math.max(0, Math.min(longest(), began - (int) y));
                     else dragged = (int) x;
                     invalidate();
                     break;
                 case MotionEvent.ACTION_UP:
                     speed.computeCurrentVelocity(1000);
-                    if (asking && open >= 0) {
-                        if (Math.abs(e.getY() - getHeight() / 2f) < 40 && e.getX() < getWidth() * .75f) delete();
-                        else back();
-                    } else if (open >= 0) {
-                        if (moved) step(Math.abs(x) < 60 ? 0 : x < 0 ? 1 : -1);
-                        else show(-1);
+                    if (open >= 0) {
+                        if (moved && !still) step(Math.abs(x) < 60 ? 0 : x < 0 ? 1 : -1);
+                        else if (moved) break;
+                        else if (turning) rotate(now());
+                        else if (now().movie && Math.hypot(downX - getWidth() / 2f, downY - getHeight() / 2f) < 50) play(null);
+                        else show(larger > 1 ? open : -1);
                     } else if (moved) {
                         fling.fling(0, scroll, 0, (int) -speed.getYVelocity(), 0, 0, 0, longest());
                         invalidate();
                     } else {
-                        int i = ((int) e.getY() - top + scroll) / cellHeight() * ACROSS + (int) e.getX() / cellWidth();
-                        if (i >= 0 && i < all.size()) show(i);
+                        int row = ((int) e.getY() + scroll) / cellHeight(), column = ((int) e.getX() - BAR) / cellWidth();
+                        if (e.getX() < BAR || row >= rows.length - 1 || rows[row] + column >= rows[row + 1]) break;
+                        chosen = rows[row] + column;
+                        bar = false;
+                        if (marked == null) show(chosen);
+                        else if (!marked.remove(now())) mark(now());
+                        invalidate();
                     }
                     break;
                 case MotionEvent.ACTION_CANCEL:

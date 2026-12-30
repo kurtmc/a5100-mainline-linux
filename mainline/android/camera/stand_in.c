@@ -101,6 +101,7 @@ int main(int n, char **a)
 			memcpy(&photo, (void *)&l->photo, sizeof(photo));
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
+			printf("photo %u light: noise %u, range %u\n", number, photo.noise, photo.range);
 			printf("photo %u measure: red %u, blue %u, amber %d, green %d\n", number, white_wished(&photo, found).red, white_wished(&photo, found).blue, photo.white_amber, photo.white_green);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
@@ -115,6 +116,8 @@ int main(int n, char **a)
 				printf("closer %u at %u %u\n", wish.closer, wish.closer_x, wish.closer_y);
 			if (wish.white_measure != old.white_measure)
 				white_from = now_ms();
+			if (wish.hold != old.hold)
+				printf("controls: hold %u\n", wish.hold);
 		}
 		if (l->wanted == seen)
 			continue;

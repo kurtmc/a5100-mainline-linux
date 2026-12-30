@@ -105,7 +105,7 @@ int main(int argc, char **argv)
 			done = t + 3000;
 		}
 		if (real && !done && t - pressed > AWAKE && t - moved > AWAKE) {
-			half_press();
+			press(0);
 			pressed = t;
 		}
 		ms(100);

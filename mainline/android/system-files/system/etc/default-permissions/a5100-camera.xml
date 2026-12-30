@@ -2,5 +2,7 @@
 <exceptions>
     <exception package="local.a5100.camera">
         <permission name="android.permission.CAMERA" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_IMAGES" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_VIDEO" fixed="false" />
     </exception>
 </exceptions>

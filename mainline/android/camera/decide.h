@@ -6,6 +6,8 @@
 
 #define ISO(gain)	((divide(amount((gain) + 8 * STOP) * 25, 64) + 5) / 10 * 10)
 
+#define AUTO_ISO	3200	/* the camera chooses up to this one by itself */
+
 /* Copies the wishes if they are complete. Returns whether they have changed. */
 static int wishes_read(volatile struct live_shared *s, struct live_wish *to, unsigned int *seen)
 {
@@ -42,9 +44,17 @@ static unsigned int aperture_name(int a)
 	return apertures[i < sizeof(apertures) / sizeof(*apertures) ? i : sizeof(apertures) / sizeof(*apertures) - 1];
 }
 
+/* The slowest time that the camera chooses while there is more gain: 1/50 s, or with a long lens 1 s / its focal length on 35 mm film, as photographers do it by hand */
+static int time_steady(unsigned int focal)
+{
+	int hand = stops(10000000 * 2 / 3) - stops(focal + !focal);
+
+	return hand < stops(2 * STEADY) ? hand : stops(2 * STEADY);
+}
+
 static struct limits limits_of(const volatile struct live_shared *s)
 {
-	return (struct limits){ stops(s->time_least), stops(2 * STEADY), stops(500000), GAIN_STOPS * STOP, aperture_stops(s->widest), aperture_stops(s->narrowest) };
+	return (struct limits){ stops(s->time_least), time_steady(s->state.focal), stops(500000), stops(AUTO_ISO) - stops(100), aperture_stops(s->widest), aperture_stops(s->narrowest) };
 }
 
 /* The exposure of a photo, if BRIGHTNESS needs this much light. *off: how much brighter than that it will be. */
@@ -53,10 +63,16 @@ static struct exposure decide(const struct live_wish *w, int need, const volatil
 	struct limits l = limits_of(s);
 	struct exposure set = { w->time_us ? stops(w->time_us) : FREE, w->iso ? stops(w->iso) - stops(100) : FREE, w->aperture ? aperture_stops(w->aperture) : FREE }, e;
 
+	if (w->iso_most)
+		l.gain_most = stops(w->iso_most) - stops(100);
+	if (w->iso_least)
+		l.gain_least = stops(w->iso_least) - stops(100);
+	l.gain_least = l.gain_least < 0 ? 0 : l.gain_least > GAIN_MOST ? GAIN_MOST : l.gain_least;
+	l.gain_most = l.gain_most < l.gain_least ? l.gain_least : l.gain_most > GAIN_MOST ? GAIN_MOST : l.gain_most;
 	if (set.time != FREE)
 		set.time = set.time < l.time_least ? l.time_least : set.time > stops(s->time_most) ? stops(s->time_most) : set.time;
 	if (set.gain != FREE)
-		set.gain = set.gain < 0 ? 0 : set.gain > l.gain_most ? l.gain_most : set.gain;
+		set.gain = set.gain < 0 ? 0 : set.gain > GAIN_MOST ? GAIN_MOST : set.gain;
 	if (l.wide == l.narrow || set.aperture < l.wide)
 		set.aperture = set.aperture == FREE && l.wide != l.narrow ? FREE : l.wide;
 	if (set.aperture > l.narrow)

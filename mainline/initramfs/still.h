@@ -291,7 +291,8 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 #endif
 }
 
-#include "unbend.h"
+#include "unbend.h"	/* before hdr.h, which reads the picture through it */
+#include "hdr.h"
 
 enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
 
@@ -332,6 +333,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
 	p += (HEIGHT - lines) / 2 * (WIDTH / 2);
+	finish_picture(p, lines);
 	if (e) {
 		with = *e;
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
@@ -349,7 +351,8 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		j.room = PART;
 		j.size = 0;
 		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8) {
-			unbend_lines(band, p, y << !!half, 8 << !!half, lines);
+			unbend_lines(band, p, y << !!half, 8 << !!half, lines);	/* first: all that finish_picture() found out belongs to straight lines */
+			finish_band(band, p, y << !!half, 8 << !!half, lines);
 			if (half)
 				half_lines(halves, band);
 			jpeg_lines(&j, (unsigned char *)(half ? halves : band), row, 8, last);

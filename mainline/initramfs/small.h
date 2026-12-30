@@ -2,6 +2,8 @@
 /* A small copy of a photo, for its file. The includer has WIDTH and HEIGHT. */
 #include "jpeg.h"
 
+static void (*small_finish)(unsigned char *uyvy, unsigned int width, unsigned int lines);	/* finish.h: what the photo gets, too */
+
 /* The picture, with this many lines, with a 25th of its width and height, as a JPEG file. A pixel is the mean of 32 out of 625. Returns the size, or 0. */
 static unsigned int picture_small(const volatile unsigned int *p, unsigned int lines, unsigned char *out, unsigned int size)
 {
@@ -25,5 +27,7 @@ static unsigned int picture_small(const volatile unsigned int *p, unsigned int l
 			to[2] = colour >> 21;
 			to[3] = ((light[1] & 0xffff) + (light[1] >> 16)) >> 5;
 		}
+	if (small_finish)
+		small_finish(small, W, high);
 	return jpeg_write(out, size, small, W, high, 88, 0);
 }

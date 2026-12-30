@@ -29,7 +29,7 @@ final class WhiteField extends View {
         close();
     }
 
-    private void open() {
+    void open() {
         message = "Point at something white, then \u25cf";
         measuring = false;
         setVisibility(VISIBLE);
@@ -44,35 +44,29 @@ final class WhiteField extends View {
         return settings.white.value() == WhiteBalance.SETUP;
     }
 
-    /** A button goes down. dial: what is open. Returns whether it was for this field. */
-    boolean key(int key, boolean first, Setting dial) {
-        boolean open = getVisibility() == VISIBLE, centre = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER, shutter = key == KeyEvent.KEYCODE_FOCUS || key == KeyEvent.KEYCODE_CAMERA || key == KeyEvent.KEYCODE_VOLUME_DOWN;
-        if (!open) {
-            if (!centre || !first || dial == null || dial != settings.white && dial != settings.amber && dial != settings.green) return false;
-            open();
-            return true;
-        }
-        if (isCard() && (centre || shutter)) {
-            if (first && key != KeyEvent.KEYCODE_FOCUS) measure();
-            return true;
-        }
-        switch (key) {
-            case KeyEvent.KEYCODE_DPAD_LEFT:
-            case KeyEvent.KEYCODE_NAVIGATE_PREVIOUS: move(-1, 0); return true;
-            case KeyEvent.KEYCODE_DPAD_RIGHT:
-            case KeyEvent.KEYCODE_NAVIGATE_NEXT: move(1, 0); return true;
-            case KeyEvent.KEYCODE_DPAD_UP: move(0, 1); return true;
-            case KeyEvent.KEYCODE_DPAD_DOWN: move(0, -1); return true;
-            case KeyEvent.KEYCODE_DPAD_CENTER:
-            case KeyEvent.KEYCODE_ENTER:
-            case KeyEvent.KEYCODE_BACK: if (first) close(); return true;
-            default:
-                if (shutter || key == KeyEvent.KEYCODE_MENU) close();
-                return false;
-        }
+    boolean isOpen() {
+        return getVisibility() == VISIBLE;
     }
 
-    private void move(int amber, int green) {
+    /** Whether the centre button opens this field while the dial has that setting. */
+    boolean isFor(Setting dial) {
+        return dial == settings.white || dial == settings.amber || dial == settings.green;
+    }
+
+    /** The centre button: measure, or back to the dial. */
+    void press() {
+        if (isCard()) measure();
+        else close();
+    }
+
+    /** With "Custom Setup" the shutter button measures, as on Sony's. Returns whether this is so now. */
+    boolean shutter(int key, boolean first) {
+        if (!isOpen() || !isCard() || key != KeyEvent.KEYCODE_FOCUS && key != KeyEvent.KEYCODE_CAMERA && key != KeyEvent.KEYCODE_VOLUME_DOWN) return false;
+        if (first && key != KeyEvent.KEYCODE_FOCUS) measure();
+        return true;
+    }
+
+    void move(int amber, int green) {
         if (isCard()) return;
         settings.amber.go(settings.amber.at() + amber);
         settings.green.go(settings.green.at() + green);
@@ -89,8 +83,13 @@ final class WhiteField extends View {
         invalidate();
     }
 
+    /** Draws again, if it is seen: its white balance may be another one. */
+    void look() {
+        if (isOpen()) invalidate();
+    }
+
     /** The camera has taken another picture. */
-    void look(CaptureResult result) {
+    void taken(CaptureResult result) {
         if (!measuring || !settings.balance.isMeasured(result)) return;
         measuring = false;
         if (isCard()) { // else it is "Custom" now

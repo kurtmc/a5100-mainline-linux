@@ -12,6 +12,8 @@ final class WhiteBalance {
     /** The number of the last measurement that is done, and its gains, 0 if it did not work. */
     private static final CaptureResult.Key<int[]> MEASURED = new CaptureResult.Key<>("local.a5100.whiteMeasured", int[].class);
     static final int KELVIN = -1, CUSTOM = 21, SETUP = 22, MOST = 9; // MOST: steps of fine tuning, each way
+    static final int[] STEPS = java.util.stream.IntStream.rangeClosed(-MOST, MOST).toArray();
+    private static final int RED = 690, BLUE = 428; // daylight, for "Custom" until something is measured
     private static final int AUTO = CaptureRequest.CONTROL_AWB_MODE_AUTO, WARM = CaptureRequest.CONTROL_AWB_MODE_WARM_FLUORESCENT, COOL = CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, DAY = 11, DAYLIGHT = 12, FLASH = 13;
     static final int[] VALUES = {AUTO, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT,
             WARM, COOL, DAY, DAYLIGHT, FLASH, KELVIN, CUSTOM, SETUP};
@@ -27,8 +29,8 @@ final class WhiteBalance {
         this.white = white;
         this.amber = amber;
         this.green = green;
-        red = saved.getInt("whiteRed", 690); // daylight, until something is measured
-        blue = saved.getInt("whiteBlue", 428);
+        red = saved.getInt("whiteRed", RED);
+        blue = saved.getInt("whiteBlue", BLUE);
         tuned = white.value();
     }
 
@@ -46,14 +48,17 @@ final class WhiteBalance {
         }
     }
 
+    /** If another white balance was chosen, the fine tuning is now the one that belongs to it. */
+    void follow() {
+        if (white.value() == tuned) return;
+        saved.edit().putInt("amber" + tuned, amber.value()).putInt("green" + tuned, green.value()).apply();
+        tuned = white.value();
+        amber.set(saved.getInt("amber" + tuned, 0));
+        green.set(saved.getInt("green" + tuned, 0));
+    }
+
     /** counts: whether the photographer's choice counts in this mode. */
     void into(CaptureRequest.Builder b, boolean counts) {
-        if (white.value() != tuned) {
-            saved.edit().putInt("amber" + tuned, amber.value()).putInt("green" + tuned, green.value()).apply();
-            tuned = white.value();
-            amber.set(saved.getInt("amber" + tuned, 0));
-            green.set(saved.getInt("green" + tuned, 0));
-        }
         int[] gains = counts ? gains() : null;
         b.set(WHITE, new int[] {gains == null ? 0 : gains[0], gains == null ? 0 : gains[1], counts ? amber.value() : 0, counts ? green.value() : 0, asked});
         b.set(CaptureRequest.CONTROL_AWB_MODE, !counts || gains != null || white.value() == KELVIN ? AUTO : white.value());
@@ -81,14 +86,20 @@ final class WhiteBalance {
         return (amber.value() == 0 ? "" : " " + amber.name()) + (green.value() == 0 ? "" : " " + green.name());
     }
 
+    /** Every white balance forgets its fine tuning, and "Custom" what was measured. */
+    void reset() {
+        SharedPreferences.Editor e = saved.edit().remove("whiteRed").remove("whiteBlue");
+        for (int v : VALUES) e.remove("amber" + v).remove("green" + v);
+        e.apply();
+        red = RED;
+        blue = BLUE;
+        tuned = white.value();
+    }
+
     /** The names of the steps: B9 .. 0 .. A9. */
-    static Setting steps(SharedPreferences saved, String key, String title, char less, char more) {
-        int[] v = new int[2 * MOST + 1];
-        String[] n = new String[v.length];
-        for (int i = 0; i < v.length; i++) {
-            v[i] = i - MOST;
-            n[i] = v[i] == 0 ? "0" : (v[i] < 0 ? "" + less : "" + more) + Math.abs(v[i]);
-        }
-        return new Setting(key, title, v, n, saved.getInt(key, 0));
+    static String[] names(char less, char more) {
+        String[] n = new String[STEPS.length];
+        for (int i = 0; i < n.length; i++) n[i] = STEPS[i] == 0 ? "0" : (STEPS[i] < 0 ? "" + less : "" + more) + Math.abs(STEPS[i]);
+        return n;
     }
 }
