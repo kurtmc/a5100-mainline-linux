@@ -3,14 +3,18 @@
  * Live view runs while somebody asks for pictures. LISTS is a directory with the files of tools/still_replay.py, for full-size photos.
  * Photos wait for their files in a queue (queue.h), so the next one can be taken before. In between live view shows at least so many PICTURES: BETWEEN, if they are not given.
  *
- * Four processes: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), and some more make each photo's file.
+ * Five processes: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), the fourth looks for faces (people.h), and some more make each photo's file.
  */
 #include "photo.h"
 #include "glass.h"
+#include "people.h"
+#include "follow.h"
 
 #define FOLDER "/dev/a5100"
 #define BETWEEN	8	/* 25 a second. After a photo the sensor and the raw engine need a moment to be back in step with live view, and the light is measured again */
+#define SEARCH_LONGEST	45	/* pictures. A photo waits so long at most until the focus is found, or the lens would be somewhere on its way. In AF-C this also happens between the photos of a series */
 #define LIVE_LIGHTER	(4 * STOP)	/* more than that shows nothing but noise */
+#define FACES_EVERY 250000	/* us of rest between two looks for faces. A look takes a few hundredths of a second */
 
 static volatile struct live_shared *shared;
 static volatile struct glass *glass;
@@ -42,6 +46,27 @@ static void folder_prepare(int shutter)
 	shared->magic = LIVE_MAGIC;
 }
 
+/* Center Lock-on AF */
+static void follow(const unsigned int *picture)
+{
+	static struct follower f;
+	static unsigned int begun;
+	unsigned int wanted = shared->wish.lock;
+
+	if (wanted != begun) {
+		begun = wanted;
+		f.number = 0;
+		if (wanted)
+			follow_begin(&f, picture, wanted, shared->wish.lock_x, shared->wish.lock_y);
+	} else if (f.number && shared->wish.closer < 2) {
+		follow_picture(&f, picture, !glass->searching);
+	}
+	if (f.number)
+		*(struct live_face *)&shared->state.locked = follow_place(&f);
+	__sync_synchronize();
+	shared->state.lock = f.number;
+}
+
 /* Live view in the dark: its light time ends at 20 ms and its gain at 16, the rest is done here. 32 instructions for two points, 8 ms for a picture. */
 static void copy_lighter(unsigned int *picture, int steps)
 {
@@ -57,11 +82,13 @@ static void copier(volatile int *copy)
 {
 	unsigned int *to, ready;
 	const volatile unsigned int *cached = picture_cached(COLOUR, COLOUR_SIZE);
+	struct window places[WINDOWS];
+	struct live_face one = { 0 };
 	int lighter;
 
 	use_cores(7);
 	for (;; usleep(*copy ? 0 : 1000)) {
-		unsigned int next = shared->newest + 1;
+		unsigned int next = shared->newest + 1, count;
 
 		if (!*copy)
 			continue;
@@ -74,7 +101,12 @@ static void copier(volatile int *copy)
 		if (!lighter)
 			shared->newest = next;
 		*copy = 0;
-		glass->sharp = sharpness(to, &shared->wish);
+		follow(to);
+		if (!glass->searching)	/* one search looks at one thing */
+			one = shared->state.lock ? *(const struct live_face *)&shared->state.locked : place_parts(&shared->wish) && shared->state.face_main ? *(const struct live_face *)&shared->state.face[shared->state.face_main - 1] : (struct live_face){ 0 };
+		count = places_wished(&shared->wish, &one, places);
+		sharpness(to, places, count, glass->sharp);
+		glass->places = one.size ? ONE : count;
 		if (lighter) {
 			copy_lighter(to, lighter);
 			__sync_synchronize();
@@ -83,6 +115,40 @@ static void copier(volatile int *copy)
 		glass->picture_at = ready;
 		__sync_synchronize();
 		glass->picture = next;
+	}
+}
+
+/* Looks for faces. Whatever else there is to do goes first. */
+static void looker(void)
+{
+	static struct face_finder finder;
+	unsigned int missed = 0, last = 0, spent = 0, looks = 0;
+
+	use_cores(7);
+	syscall(__NR_setpriority, 0 /* PRIO_PROCESS */, 0, 15);
+	faces_prepare(&finder);
+	for (;; usleep(FACES_EVERY)) {
+		struct live_wish wish = *(const struct live_wish *)&shared->wish;
+		struct live_face face[LIVE_FACES];
+		unsigned int number = shared->newest, begin = now_us(), n;
+
+		if (!wish.faces || wish.closer > 1) {	/* or it is only a part of the picture */
+			people_forget(&shared->state);
+			continue;
+		}
+		if (number == last || glass->resting || glass->searching)	/* there is no new picture, or it is not sharp */
+			continue;
+		last = number;
+		faces_read(&finder, (const unsigned int *)((const char *)shared + LIVE_START + number % LIVE_PICTURES * 640 * 360 * 2));
+		if (shared->newest - number >= LIVE_PICTURES - 1)	/* a new one was written over it meanwhile */
+			continue;
+		n = faces_find(&finder, face);
+		people_seen(&shared->state, &wish, face, n, &missed);
+		spent += now_us() - begin;
+		if (++looks % 256 == 0) {
+			printf("faces: %u now, each look took %u us\n", n, spent / 256);
+			spent = 0;
+		}
 	}
 }
 
@@ -217,7 +283,7 @@ static void tell(struct live *l)
 
 int main(int argc, char **argv)
 {
-	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, between = argc > 2 ? strtoul(argv[2], 0, 10) : BETWEEN;
+	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, wished = 0, faces = 0, between = argc > 2 ? strtoul(argv[2], 0, 10) : BETWEEN;
 	static struct photo_lists lists;
 	static struct exif details;
 	static struct live l;
@@ -242,6 +308,8 @@ int main(int argc, char **argv)
 		copier(l.copy);
 	if (!fork())
 		glass_work((struct glass *)glass, shared);
+	if (!fork())
+		looker();
 	use_cores(8);
 	follow_first();
 	for (;;) {
@@ -250,7 +318,13 @@ int main(int argc, char **argv)
 		l.hold_light = glass->searching;
 		if (wishes_read(shared, &wish, &heard)) {
 			live_wishes(&l, &wish);
+			if (shared->state.face_main)	/* the metering knows nothing about it now */
+				faces = ~0u;
 			aperture_follow(live_decide(&l, &wish, &l.meter.off), 1);
+		}
+		if (shared->state.faces_looked != faces) {
+			faces = shared->state.faces_looked;
+			people_meter(&l.meter.zones, wish, &shared->state);
 		}
 		if (shared->wanted != seen) {
 			seen = shared->wanted;
@@ -288,7 +362,9 @@ int main(int argc, char **argv)
 		keep_alive(&l, &lists, 0);
 		if (live_step(&l))
 			tell(&l);
-		if ((shared->photo_wanted == number && !parts) || saving || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between) {	/* the place becomes free while live view shows its pictures */
+		if (shared->photo_wanted == number)
+			wished = l.corrected;
+		if ((shared->photo_wanted == number && !parts) || (!parts && glass->searching && l.corrected - wished < SEARCH_LONGEST) || saving || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between) {	/* the place becomes free while live view shows its pictures */
 			unsigned int rest = cycle_free(&l.c);
 
 			if (rest > 100)	/* the rest of Android needs this core, too. A picture waits at most this long for its next stage */
@@ -322,7 +398,7 @@ int main(int argc, char **argv)
 			hdr_end();	/* the new process has its own hold on the other two */
 		}
 		use_cores(8);
-		since = l.corrected;
+		since = wished = l.corrected;
 		live_begin(&l);
 		glass->resting = parts > 0;	/* all photos for HDR with the same focus */
 	}
