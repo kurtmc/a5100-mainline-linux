@@ -469,10 +469,10 @@ on zygote-start
     write /proc/sys/vm/overcommit_memory 1
     start zygote
 
-# Zygote alone until it begins to load its classes, 30 s at most. All the rest of the start waits for zygote, and on the camera the forty others that start here kept the four processors and the card busy: it needed 8 s to its first own line and 6 more to the classes. While it loads those (14 s) two processors and the card have little to do. (logcat gives up if logd is not ready yet, hence the loop.)
+# Zygote alone until it begins to load its classes, 30 s at most. All the rest of the start waits for zygote, and on the camera the forty others that start here kept the four processors and the card busy: it needed 8 s to its first own line and 6 more to the classes. While it loads those (14 s) two processors and the card have little to do. (logcat gives up if logd is not ready yet, hence the loop. KILL, because a shell that waits for a program puts TERM off until that ends.)
 # Meanwhile the card can already read what system_server and SystemUI consist of, with the lowest rank: 40 MB that system_server used to wait for at its beginning.
 on zygote-start && property:ro.a5100.zygote_first=1
-    exec - logd log -- /system/bin/timeout 30 /system/bin/sh -c "until logcat -b events -m 1 -s boot_progress_preload_start; do sleep 0.1; done"
+    exec - logd log -- /system/bin/timeout -s KILL 30 /system/bin/sh -c "until logcat -b events -m 1 -s boot_progress_preload_start; do sleep 0.1; done"
     readahead /system/framework/oat/arm --fully
     readahead /system/system_ext/priv-app/SystemUI/oat --fully
 
