@@ -624,6 +624,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     /** Another value was chosen. */
     private void changed() {
         settings.shift = 0;
+        settings.looks.follow();
         if (dial.of() == settings.distance && settings.assist.value() != 0 && !looking) {
             settings.closer = 2;
             main.removeCallbacks(allAgain);
@@ -668,6 +669,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** It has a value, but the camera chooses it. */
     private void refuse(Setting s) {
+        if (settings.looks.has(s) && settings.mode.value() != Settings.AUTO) {
+            column.say(settings.looks.why());
+            return;
+        }
         column.say(s == settings.time ? "set mode S" : s == settings.aperture ? "set mode A" : s == settings.distance ? "set focus MF" : s == settings.area ? "not in MF" : "not in " + settings.mode.name());
     }
 

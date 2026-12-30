@@ -150,7 +150,8 @@ final class Views {
             super(c);
             this.settings = settings;
             this.pick = pick;
-            all = new Setting[] {settings.drive, settings.focus, settings.area, settings.distance, settings.flash, settings.metering, settings.white, settings.kelvin};
+            all = new Setting[] {settings.drive, settings.focus, settings.area, settings.distance, settings.flash, settings.metering, settings.white, settings.kelvin,
+                    settings.looks.effect, settings.looks.style};
         }
 
         /** Draws again, if a setting changed what it shows. */
@@ -160,8 +161,9 @@ final class Views {
             now.clear();
             for (Setting s : all) {
                 if (!settings.counts(s) || s == settings.white && at == null && settings.counts(settings.kelvin)) continue;
+                if (at == null && settings.looks.plain(s)) continue;
                 now.add(s);
-                names.add(s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name());
+                names.add(s == settings.looks.effect && s.value() == 0 ? "Effect off" : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name());
             }
             if (!names.equals(before)) invalidate();
         }
@@ -193,6 +195,8 @@ final class Views {
                 text.setColor(ORANGE);
                 if (here) c.drawRect(w * i + 2, 3, w * (i + 1) - 2, HEIGHT - 3, text);
                 text.setColor(here ? Color.BLACK : Color.WHITE);
+                text.setTextScaleX(1);
+                text.setTextScaleX(Math.min(1, (w - 6) / text.measureText(names.get(i)))); // a long name gets narrow letters
                 c.drawText(names.get(i), w * (i + .5f), 22, text);
             }
         }

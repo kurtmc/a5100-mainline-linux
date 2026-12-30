@@ -52,6 +52,7 @@ final class Settings {
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
+    final Looks looks;
     final Setting isoLeast, isoMost, noise, range;
     final Setting review, zebra, assistTime, touch, showGraphic, showAll, showNothing, showHistogram, powerSave;
     final Setting[] keys = new Setting[Keys.MENU]; // what each button does, UP is empty
@@ -136,6 +137,7 @@ final class Settings {
         n = new String[75];
         for (int i = 0; i < 75; i++) n[i] = (v[i] = 2500 + 100 * i) + " K";
         kelvin = add("kelvin", "Colour temperature", v, n, 5500);
+        looks = new Looks(this, saved);
         flash = add("flash", "Flash", new int[] {FLASH_OFF, FLASH_AUTO, FLASH_ON}, new String[] {"Off", "Auto", "On"}, FLASH_OFF);
         info = add("info", "Display", new int[] {GRAPHIC, DETAILS, PLAIN, HISTOGRAM}, new String[] {"Graphic Display", "All Info.", "No Disp. Info.", "Histogram"}, DETAILS);
         grid = add("grid", "Grid Line", new int[] {0, 1, 2, 3}, new String[] {"Off", "Rule of 3rds Grid", "Square Grid", "Diag. + Square Grid"}, 0);
@@ -206,6 +208,7 @@ final class Settings {
     /** Back to what everything was in the beginning, or only what the menu has under Camera Settings. */
     void reset(boolean everything) {
         for (Setting s : all) if (everything || s.group == CAMERA) s.reset();
+        looks.reset();
         spotX = spotY = 500;
         shift = 0;
     }
@@ -219,6 +222,7 @@ final class Settings {
     void save() {
         SharedPreferences.Editor e = saved.edit();
         for (Setting s : all) e.putInt(s.key, s.value());
+        looks.save(e);
         e.putInt("spotX", spotX).putInt("spotY", spotY).apply();
     }
 
@@ -229,6 +233,7 @@ final class Settings {
         if (s == aperture) return canAperture && (m == A || m == M);
         if (s == noise || s == range) return m != AUTO;
         if (s == iso || s == metering || s == white) return m != AUTO;
+        if (looks.has(s)) return m != AUTO && looks.counts(s);
         if (s == isoLeast || s == isoMost) return m != AUTO && iso.value() == 0;
         if (s == brighter) return m == P || m == A || m == S || m == M && iso.value() == 0;
         if (s == kelvin) return m != AUTO && white.value() == -KELVIN_BY_HAND;
@@ -280,6 +285,7 @@ final class Settings {
         boolean byHand = counts(kelvin);
         b.set(KELVIN, byHand ? kelvin.value() : 0);
         b.set(CaptureRequest.CONTROL_AWB_MODE, byHand || !counts(white) ? CaptureRequest.CONTROL_AWB_MODE_AUTO : white.value());
+        looks.into(b, m != AUTO);
         if (!canFocus) return;
         int f = focus.value();
         b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_ONCE ? CaptureRequest.CONTROL_AF_MODE_AUTO : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_OFF);

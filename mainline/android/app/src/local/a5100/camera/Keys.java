@@ -41,7 +41,7 @@ final class Keys {
     // What the photographer can give a button to do (Custom Key Settings). A setting's key opens that setting. The others have a word of their own
     static final String NOT_SET = "", STANDARD = "standard", FN = "fn", LAST = "last", TIMER = "timer", AEL_TOGGLE = "aelToggle", AEL_HOLD = "aelHold", MAGNIFIER = "magnifier", AF_MF = "afMf", AF_MF_HOLD = "afMfHold", AF_ON = "afOn";
     /** Their places are what is saved, so a new one belongs at the end. One whose setting does not exist is not offered. */
-    static final String[] FUNCTIONS = {NOT_SET, STANDARD, FN, LAST, "mode", "drive", TIMER, "flash", "focus", "area", "brighter", "iso", "metering", "white", "style", "size", "shape", "quality", AEL_TOGGLE, AEL_HOLD, MAGNIFIER, AF_MF, AF_MF_HOLD, AF_ON, "peaking", "zebra", "grid"};
+    static final String[] FUNCTIONS = {NOT_SET, STANDARD, FN, LAST, "mode", "drive", TIMER, "flash", "focus", "area", "brighter", "iso", "metering", "white", "style", "size", "shape", "quality", AEL_TOGGLE, AEL_HOLD, MAGNIFIER, AF_MF, AF_MF_HOLD, AF_ON, "peaking", "zebra", "grid", "effect"};
     private static final String[] NAMES = {"Not set", "Standard", "Function Menu", "Last Dial", null, null, "Self-timer", null, null, null, null, null, null, null, null, null, null, null, "AEL toggle", "AEL hold", "Focus Magnifier", "AF/MF Ctrl Toggle", "AF/MF Control Hold", "AF On"};
     /** Sony's, and for "?" the row of settings in place of the In-Camera Guide. The centre button is Shoot Mode there, "Standard" has that, too. */
     private static final String[] TITLES = {"", "Down Button", "Left Button", "Right Button", "Center Button", "? Button"}, FIRST = {"", "brighter", "drive", "iso", STANDARD, FN};
