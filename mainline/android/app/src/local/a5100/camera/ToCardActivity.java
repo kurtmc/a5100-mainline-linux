@@ -23,7 +23,7 @@ import java.util.List;
 /**
  * Offers to bring older photos onto the memory card. Before Names.java they went into DCIM/Camera, which is inside of data.img, where no computer sees them. Nothing happens without an answer.
  * Copy: each photo gets the next number, in the order in which they were taken, and the copy is compared. Move: after that the photo in data.img is deleted.
- * Started with: am start -n local.a5100.camera/.ToCardActivity
+ * "Photos to Card" in the menu.
  */
 public class ToCardActivity extends Activity {
     private AlertDialog shown;

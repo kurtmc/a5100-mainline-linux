@@ -7,7 +7,7 @@ import java.nio.file.Files;
 /**
  * Names.java against folders like those of a memory card. On a computer:
  *   j=~/Android/Sdk/platforms/android-34/android.jar; t=$(mktemp -d); cp tools/names_test.java $t/NamesTest.java
- *   javac -d $t -cp $j $t/NamesTest.java mainline/android/app/src/local/a5100/camera/{Names,CameraActivity,Settings,Setting,Views,PhotosActivity}.java && java -cp $t:$j local.a5100.camera.NamesTest
+ *   javac -d $t -cp $j $t/NamesTest.java mainline/android/app/src/local/a5100/camera/*.java && java -cp $t:$j local.a5100.camera.NamesTest
  */
 public class NamesTest {
     private static int bad;
