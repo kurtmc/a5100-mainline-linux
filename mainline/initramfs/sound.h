@@ -52,7 +52,11 @@ static void sound_clock_off(void)
 	wr(SOUND_PLL + 0x28, 1);
 }
 
-/* Clock on and the block as after Sony's start (3c2f08). -1: the PLL that feeds it does not run. Sony's software starts it, this doesn't. */
+/*
+ * (3c2f08) sound_start() has to follow. -1: the PLL that feeds it does not run. Sony's software starts it, this doesn't.
+ * The PLL's register may be read before it runs: Sony's code that starts it waits for this bit (3cdc76), after a 1 to SOUND_PLL + 0x1010 that nothing takes back. That 1 is there because the camera always comes from a normal start of Sony's software.
+ * Never read the gate's own register, SOUND_PLL + 0x20: Sony's code reads only +0x24 and +0x28, after it wrote them (3cd5b4), so nothing shows that it is safe.
+ */
 static int sound_clock_on(void)
 {
 	if (!(rd(SOUND_PLL + 0x1004) & 1))
@@ -66,9 +70,10 @@ static int sound_clock_on(void)
 	sound_five(SOUND_GATES + 0x240);
 	sound_five(SOUND_GATES + 0x40);
 	(void)rd(SOUND_GATES + 0x40);	/* the clock is on */
-	SOUND_WRITE(sound_start_list);
 	return 0;
 }
+
+static void sound_start(void) { SOUND_WRITE(sound_start_list); }
 
 /* The way from memory to the speaker (3c1ac8, order 0x101 with 3). Silent until sound_play(). */
 static void sound_play_way(void) { SOUND_WRITE(sound_play_list); }

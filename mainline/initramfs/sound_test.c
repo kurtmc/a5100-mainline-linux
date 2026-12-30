@@ -36,7 +36,7 @@ static void part(const char *name)
 
 static void order(void)
 {
-	part("start"); sound_clock_on();
+	part("start"); sound_clock_on(); sound_start();
 	part("play"); sound_play_way();
 	part("play start"); sound_play(RING2, BYTES, RING2); sound_wait(SOUND_FRAME); sound_play_on();
 	part("off"); sound_off();
@@ -86,6 +86,7 @@ static void faults(void)
 	check((sim.plain[1] & 8) && !(sim.port[4] >> 24), "and no chip stays selected");
 	sim.fault = SIM_FINE;
 	sound_clock_on();
+	sound_start();
 	sound_play_way();
 	sound_play(RING, BYTES, RING);
 	sim.fault = SIM_RING_STUCK;

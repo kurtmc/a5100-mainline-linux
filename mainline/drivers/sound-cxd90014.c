@@ -15,9 +15,10 @@
  * It needs no node in the device tree: it is a module for kernels that run already.
  *
  * insmod sound-cxd90014.ko trial=N makes no sound card. It is for the first time on a camera, each step may only follow a good one:
- *   1	prints the four clock registers and touches nothing else
- *   2	prints what Sony's software left in the other shared registers, then clock on, the block as after Sony's start, off again, clock off
+ *   1	reads the three clock registers at 0xf3400140, 0xf3400148 and 0xf3400340 and touches nothing else
+ *   2	reads the other shared registers, then clock on, the block as after Sony's start, off again, clock off
  *   3	sends the codec chip the values that it has while nothing sounds, with everything switched off
+ * It says what it is about to do 0.1 s before it does it, so that the last line on the console tells what stopped the camera.
  */
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -55,7 +56,8 @@ static struct sound {
 	struct stream {
 		struct snd_pcm_substream *substream;
 		struct hrtimer timer;
-		bool open, wanted, runs;
+		bool open, wanted, runs, lapped;
+		ktime_t seen;			/* when at was read */
 		unsigned int at, period;	/* bytes from the start of the ring, and the period they are in */
 	} stream[2];
 } sound;
@@ -112,7 +114,7 @@ static void port_lock(void)
 	drm_modeset_lock_all(screen);
 	drm_for_each_crtc(crtc, screen)
 		if (crtc->state->commit)
-			wait_for_completion_timeout(&crtc->state->commit->hw_done, HZ / 5);
+			wait_for_completion_timeout(&crtc->state->commit->hw_done, HZ);
 }
 
 static void port_unlock(void) { drm_modeset_unlock_all(screen); }
@@ -132,23 +134,27 @@ static int codec_step(void)
 }
 
 /* Where a ring is, in bytes from its start. The caller has ring_lock. */
+/* After more than a whole ring without a look at it, the position doesn't tell that the hardware went past the program. ALSA would count no gap. */
 static unsigned int ring_at(struct stream *t)
 {
 	unsigned int play = t == &sound.stream[SNDRV_PCM_STREAM_PLAYBACK], at;
+	ktime_t now = ktime_get();
 
 	if (t->runs) {
+		if (ktime_to_ns(ktime_sub(now, t->seen)) > div_u64((u64)t->substream->runtime->buffer_size * NSEC_PER_SEC, RATE))
+			t->lapped = true;
 		at = rd(SOUND_RING(play ? SOUND_PLAY : SOUND_RECORD) + 0x14) - lower_32_bits(t->substream->runtime->dma_addr);
 		if (at < frames_to_bytes(t->substream->runtime, t->substream->runtime->buffer_size))
 			t->at = at;
 	}
+	t->seen = now;
 	return t->at;
 }
 
 static void ring_runs(struct stream *t, bool runs)
 {
 	guard(spinlock_irqsave)(&sound.ring_lock);
-	if (!runs)
-		ring_at(t);
+	ring_at(t);	/* the last position, or the time of the start */
 	t->runs = runs;
 }
 
@@ -177,6 +183,7 @@ static int stream_on(struct stream *t)
 			pr_err("sound: its PLL does not run\n");
 			return -EIO;
 		}
+		sound_start();
 		sound.clocked = true;
 	}
 	t->open = true;		/* also after an error, so that stream_off() takes back what was done */
@@ -265,7 +272,7 @@ static enum hrtimer_restart sound_timer(struct hrtimer *timer)
 	scoped_guard(spinlock_irqsave, &sound.ring_lock)
 		at = ring_at(t);
 	period = at / size;
-	if (period != t->period) {
+	if (period != t->period || t->lapped) {
 		t->period = period;
 		snd_pcm_period_elapsed(t->substream);
 	}
@@ -294,6 +301,7 @@ static int sound_open(struct snd_pcm_substream *substream)
 {
 	stream_of(substream)->substream = substream;
 	substream->runtime->hw = sound_hardware;
+	substream->wait_time = 1000;	/* ms. ALSA gives up after 100 with a short ring, and playing pauses about that long when a recording begins */
 	snd_pcm_hw_constraint_step(substream->runtime, 0, SNDRV_PCM_HW_PARAM_PERIOD_BYTES, UNIT);
 	return snd_pcm_hw_constraint_integer(substream->runtime, SNDRV_PCM_HW_PARAM_PERIODS);
 }
@@ -311,6 +319,7 @@ static int sound_prepare(struct snd_pcm_substream *substream)
 
 	guard(mutex)(&sound.lock);
 	t->at = t->period = 0;
+	t->lapped = false;
 	mod_delayed_work(system_wq, &sound.rest, SOUND_REST);
 	return stream_on(t);
 }
@@ -347,8 +356,12 @@ static int sound_sync_stop(struct snd_pcm_substream *substream)
 
 static snd_pcm_uframes_t sound_pointer(struct snd_pcm_substream *substream)
 {
+	struct stream *t = stream_of(substream);
+	unsigned int at;
+
 	guard(spinlock_irqsave)(&sound.ring_lock);
-	return bytes_to_frames(substream->runtime, ring_at(stream_of(substream)));
+	at = ring_at(t);
+	return t->lapped ? SNDRV_PCM_POS_XRUN : bytes_to_frames(substream->runtime, at);
 }
 
 static const struct snd_pcm_ops sound_ops = {
@@ -420,31 +433,61 @@ static int trial;
 module_param(trial, int, 0444);
 
 /* See the start of this file */
+static void trial_says(const char *what)
+{
+	pr_emerg("sound: %s\n", what);
+	msleep(100);
+}
+
+static void trial_reads(u32 addr)
+{
+	pr_emerg("sound: reading %08x\n", addr);
+	msleep(100);
+	pr_emerg("sound: %08x = %08x\n", addr, rd(addr));
+}
+
 static int sound_trial(void)
 {
-	static const u32 clocks[] = { 0xf3400140, 0xf3400148, 0xf3400340, 0xf2a20020 }, others[] = { 0xf2a21004, 0xf28040c8, 0xf28041ac, 0xf340214c };
-	int i, bad;
+	static const u32 clocks[] = { 0xf3400140, 0xf3400148, 0xf3400340 }, others[] = { 0xf28040c8, 0xf28041ac, 0xf340214c, 0xf2a21004 };
+	int i;
 
-	for (i = 0; i < 4 && trial <= 2; i++)
-		pr_info("sound: %08x = %08x\n", clocks[i], rd(clocks[i]));
-	if (trial == 2) {
-		for (i = 0; i < 4; i++)
-			pr_info("sound: %08x = %08x\n", others[i], rd(others[i]));
+	switch (trial) {
+	case 1:
+		for (i = 0; i < ARRAY_SIZE(clocks); i++)
+			trial_reads(clocks[i]);
+		break;
+	case 2:
+		for (i = 0; i < ARRAY_SIZE(others); i++)
+			trial_reads(others[i]);
+		trial_says("clock on");
 		if (sound_clock_on()) {
-			pr_err("sound: its PLL does not run\n");
+			trial_says("no, its PLL does not run");
 			return -EIO;
 		}
-		for (i = 0; i < 4; i++)
-			pr_info("sound: clock on, %08x = %08x\n", clocks[i], rd(clocks[i]));
-		for (i = 0; i < 3; i++)
-			pr_info("sound: ring %d: at %08x, busy %08x\n", i, rd(SOUND_RING(i) + 0x14), rd(SOUND_RING(i) + 0x1c));
-		bad = sound_off();
-		pr_info("sound: the block %s\n", bad ? "does not stop, so its clock stays on" : "has stopped, clock off");
-		if (!bad)
-			sound_clock_off();
+		for (i = 0; i < ARRAY_SIZE(clocks); i++)
+			trial_reads(clocks[i]);
+		trial_says("the block's first settings");
+		sound_start();
+		for (i = 0; i < 3; i++) {
+			trial_reads(SOUND_RING(i) + 0x14);
+			trial_reads(SOUND_RING(i) + 0x1c);
+		}
+		trial_says("the block off");
+		if (sound_off()) {
+			trial_says("it does not stop, so its clock stays on");
+			return -EIO;
+		}
+		trial_says("clock off");
+		sound_clock_off();
+		trial_says("good");
+		break;
+	case 3:
+		trial_says("the codec chip gets its values");
+		trial_says(codec_step() ? "no, its port does not answer" : "good");
+		break;
+	default:
+		return -EINVAL;
 	}
-	if (trial == 3)
-		pr_info("sound: codec chip %s\n", codec_step() ? "not reached" : "got its values");
 	return 0;
 }
 

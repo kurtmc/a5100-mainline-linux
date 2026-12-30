@@ -15,6 +15,7 @@ static struct {
 	unsigned int bursts;
 	/* What went through: frames that the speaker played, and how often one was not the last one plus 1 (left channel). 0 is no sound, so it counts to 65535 and begins with 1 */
 	unsigned int heard, breaks, recorded;
+	int jump;	/* how far the last of them went */
 	unsigned short last;
 } sim;
 static unsigned long long sim_us(void);
@@ -51,6 +52,7 @@ static unsigned int sim_ring(unsigned int n)
 			s[1] = ~s[0];
 		} else if (sim_audible() && s[0]) {
 			if (sim.heard++ && (unsigned short)s[0] != sim.last % 65535 + 1) {
+				sim.jump = (unsigned short)s[0] - sim.last;
 				if (sim.breaks++ < 8)
 					SIM_BREAK(sim.last, (unsigned short)s[0]);
 			}
@@ -84,7 +86,6 @@ static unsigned int rd(unsigned int addr)
 	case 0xf2a300b0: return sim.clocks[1];
 	case 0xf3400140: return sim.gates;
 	case 0xf3400340: return sim.resets;
-	case 0xf2a20020: return sim.pll;
 	case 0xf28040c8: case 0xf28041ac: case 0xf340214c: case 0xf3400148: return 0;
 	case 0xf2910130: return sim.plain[1];
 	}
@@ -178,7 +179,16 @@ static short *sim_memory(unsigned int addr)
 	return nothing;
 }
 
-static u32 sim_rd(u32 addr) { guard(raw_spinlock_irqsave)(&sim_lock); return rd(addr); }
+static unsigned int stall;	/* ms that this machine stands still after it read where a ring is, once */
+static u32 sim_rd(u32 addr)
+{
+	guard(raw_spinlock_irqsave)(&sim_lock);
+	u32 v = rd(addr);
+
+	if (stall && (addr & 0xfffff3ff) == 0xf3421014)
+		mdelay(xchg(&stall, 0));
+	return v;
+}
 static void sim_wr(u32 addr, u32 value) { guard(raw_spinlock_irqsave)(&sim_lock); wr(addr, value); }
 #define rd(addr) sim_rd(addr)
 #define wr(addr, value) sim_wr(addr, value)
@@ -189,9 +199,11 @@ static void port_lock(void) {}
 static void port_unlock(void) {}
 
 module_param_named(fault, sim.fault, int, 0644);
+module_param(stall, uint, 0644);
 module_param_named(wrong, sim.wrong, int, 0444);
 module_param_named(gates, sim.gates, uint, 0444);
 module_param_named(heard, sim.heard, uint, 0644);
 module_param_named(breaks, sim.breaks, uint, 0644);
+module_param_named(jump, sim.jump, int, 0444);
 module_param_named(bursts, sim.bursts, uint, 0444);
 #endif
