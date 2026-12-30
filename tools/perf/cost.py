@@ -21,7 +21,7 @@ SAVED, FILES = f"{ROOT}/build/cost", "/dev/shm/a5100-cost-files"  # the names of
 CONTROL = os.environ.get("COST", f"/dev/shm/a5100-swarm-{os.path.basename(ROOT)}/instructions")
 TURNS = f"{os.path.dirname(ROOT)}/TURNS"  # who runs now, if several machines on this computer take turns. The others stand still, with their clock
 THREAD = np.dtype([("tid", "<u4"), ("tgid", "<u4"), ("name", "S16")])
-COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("waits", "<i2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "pages", "jumps")])
+COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("waits", "<i2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "pages", "jumps", "code_ahead", "code_walks", "code_pages", "wrong")])
 PRICES = ["instruction", "near", "far", "store_near", "store_far", "ahead", "walk", "divide", "clock"]
 LATER = ["code_near", "code_far", "wrong", "indirect", "trap", "small", "pack"]  # prices that came with model 3
 MODELS = {0x74736F63: 1, 0x32736F63: 2, 0x33736F63: 3}  # what a result file begins with
@@ -231,7 +231,7 @@ def read(path):
     return t, np.frombuffer(data, COUNT, counts, at + t.nbytes), price
 
 
-COLUMNS = ["ms", "code", "instr", "near", "far", "ahead", "store", "walks", "divides", "calls", "waits", "jumps"]  # part of ms: waits for results (model 2: of floating point only. 3: less what starts together with the instruction before), and jumps, what a branch or an entry into the kernel costs beyond its instructions
+COLUMNS = ["ms", "code", "instr", "near", "far", "ahead", "store", "walks", "divides", "calls", "waits", "jumps", "l1i", "l1d", "itlb", "dtlb", "code_pages", "data_pages", "wrong"]  # part of ms: waits for results (model 2: of floating point only. 3: less what starts together with the instruction before), and jumps, what a branch or an entry into the kernel costs beyond its instructions. Then thousands of what the processor's own counters count, too: lines that the first caches did not have (code, data), pages that the TLB did not have, pages that the small table before it did not have, mispredicted branches
 
 
 def columns(c, p):
@@ -242,7 +242,8 @@ def columns(c, p):
     ns = runs * ((c["instructions"].astype(float) + c["words"] + c["waits"]) * p["instruction"] + c["divides"].astype(float) * p["divide"]) + code + c["near"] * float(p["near"]) + c["far"] * float(p["far"]) \
         + c["store_near"] * float(p["store_near"]) + c["store_far"] * float(p["store_far"]) + c["ahead"] * float(p["ahead"]) + c["walks"] * float(p["walk"]) + c["pages"] * float(p.get("small", 0)) + jumps
     k = lambda *names: sum(c[n].astype(float) for n in names) / 1e3
-    return np.stack([ns / 1e6, code / 1e6, runs * c["instructions"] / 1e6, k("near", "code_near"), k("far", "code_far"), k("ahead"), k("store_near", "store_far"), k("walks"), runs * c["divides"] / 1e3, 0 * runs, runs * c["waits"] * p["instruction"] / 1e6, jumps / 1e6], 1)
+    return np.stack([ns / 1e6, code / 1e6, runs * c["instructions"] / 1e6, k("near", "code_near"), k("far", "code_far"), k("ahead"), k("store_near", "store_far"), k("walks"), runs * c["divides"] / 1e3, 0 * runs, runs * c["waits"] * p["instruction"] / 1e6, jumps / 1e6, k("code_near", "code_far", "code_ahead"), k("near", "far", "ahead", "store_near", "store_far") - k("code_ahead"),
+                     k("code_walks"), k("walks") - k("code_walks"), k("code_pages"), k("pages") - k("code_pages"), k("wrong")], 1)
 
 
 def short(name):

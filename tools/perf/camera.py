@@ -5,6 +5,7 @@ camera.py WORKLOAD.. [--runs=5]   for each: that many runs with their times and 
 camera.py boot                    how long each part of the last start took, from card.sh on (read only: it starts nothing)
 camera.py memory                  is the memory slower while Settings scrolls? speed.c five times in peace, five times during slow swipes, five times in peace. 40 s, writes nothing
 camera.py loops                   what single instructions cost, and waiting for each other: tools/cost_loops.c three times, 10 s, writes nothing. For the prices in cost.c
+camera.py counters                what the processor's own counters say about the RenderThread of Settings while the list is pulled slowly: misses of the first caches and of the TLB per picture, 3 rounds, 3 minutes. Needs the pmu node in the device tree. Writes only two small files into /data/local/tmp
 camera.py show FILE [FILE]        a saved result again, or two side by side
 --label=WORD names the file, build/cost/camera-WORKLOAD-WORD.json. For a change that can be switched off: measure, switch, measure with another label, and once more the first one.
 --emulated=NAME                   in a machine of android_card.sh try, to test this program. Those times say nothing about the camera."""
@@ -223,6 +224,51 @@ def loops(m):
     return len(found) >= 40
 
 
+# The A5 has a counter for cycles and two for anything else, so three rounds of the same swipes. The driver makes these the events 0x01, 0x08, 0x03, 0x02, 0x05 and 0x10
+PAIRS = ("L1-icache-load-misses", "instructions"), ("L1-dcache-load-misses", "iTLB-load-misses"), ("dTLB-load-misses", "branch-misses")
+
+
+def counters(m, times):
+    """Are the misses that cost.c works out the ones that the processor has? The control is cost_loops: what it misses can be worked out by hand"""
+    here = "/data/local/tmp"
+    def read(text):
+        found = {n: int(v.replace(",", "")) for v, n in re.findall(r"^\s*([\d,]+)\s+([\w-]+)", text, re.M)}
+        shared = [p for p in re.findall(r"\((\d+)%\)", text) if p != "100"]
+        return found, f"counted only {shared[0]}% of the time" if shared else ""
+    if "pmu" not in m.root("ls /sys/bus/event_source/devices; ls /sys/bus/event_source/devices | grep -q armv7 && echo pmu"):
+        print("the kernel knows no counters: is the pmu node in the device tree, and what does dmesg | grep -i pmu say?")
+        return False
+    loops, all_in = m.program("cost_loops"), {}
+    m.root(f"cp {loops} /proc/{m.init}/root{here}/cost_loops; chmod 755 /proc/{m.init}/root{here}/cost_loops")
+    print("control, cost_loops as a whole, in thousands:")
+    for pair in PAIRS:
+        text = m.inside(f"cd {here}; simpleperf stat --group cpu-cycles,{','.join(pair)} -o stat.txt ./cost_loops > /dev/null 2> stat.err; cat stat.txt stat.err", 60)
+        found, wrong = read(text)
+        if len(found) < 3:
+            print(f"   {' and '.join(pair)}: not counted. simpleperf said: {text.strip()[-300:]}")
+        print("".join(f"   {n:24} {v / 1e3:12.1f}  {wrong}\n" for n, v in found.items() if n in pair or pair == PAIRS[0]), end="")
+    w = workloads.ALL["drag"]
+    w.once(m)
+    for i in range(times):
+        for pair in PAIRS:
+            w.ready(m)
+            m.root(f"""(nsenter -t {m.init} -r -m -p -i -u /system/bin/sh -c 'cd {here}; for t in /proc/$(pidof {workloads.SETTINGS})/task/*; do [ "$(cat $t/comm)" = RenderThread ] && x=${{t##*/}}; done; simpleperf stat --group cpu-cycles,{','.join(pair)} -t $x --duration 120 -o stat.txt > stat.err 2>&1; echo done >> stat.err' > /dev/null 2>&1 < /dev/null &); sleep 1.5""")
+            r = w.go(m)
+            m.inside("pkill -INT simpleperf; sleep 1")
+            found, wrong = read(m.inside(f"cat {here}/stat.txt {here}/stat.err"))
+            print(f"round {i + 1}, {' and '.join(pair)}: {r['work']:.0f} pictures {'; '.join([*r['faults'], wrong]).strip('; ')}", flush=True)
+            if len(found) < 3 or r["faults"] or wrong:
+                continue
+            for n, v in found.items():
+                all_in.setdefault(n, []).append(v / r["work"] / 1e3)
+    m.inside(f"rm -f {here}/stat.txt {here}/stat.err {here}/cost_loops")
+    lines = [f"{n:24} {statistics.median(v):10.2f}   ({min(v):.2f} to {max(v):.2f}, {len(v)} times)" for n, v in all_in.items()]
+    print("RenderThread of Settings, thousands per picture, median and range:\n" + "\n".join(lines))
+    os.makedirs(SAVED, exist_ok=True)
+    open(f"{SAVED}/camera-counters.txt", "w").write("\n".join(lines) + "\n")
+    return bool(lines)
+
+
 def beside(a, b):
     """Two results"""
     for title, of in ("ms, as Android measured it", lambda r: r["time"] or 0), ("ms of processor for each", lambda r: r["busy"] / r["work"]), ("ms from begin to end", lambda r: r["wall"]), ("MB read", lambda r: r["read"]):
@@ -243,8 +289,8 @@ if __name__ == "__main__":
     if words[:1] == ["show"]:
         sets = [json.load(open(p if os.path.exists(p) else f"{SAVED}/{p}.json")) for p in words[1:]]
         sys.exit(beside(*sets) if len(sets) == 2 else table(sets[0], rows))
-    if not words or any(w not in (*workloads.ALL, "boot", "memory", "loops") for w in words):
+    if not words or any(w not in (*workloads.ALL, "boot", "memory", "loops", "counters") for w in words):
         sys.exit(__doc__ + "\nThe workloads: " + ", ".join(f"{k} ({type(w).__doc__.splitlines()[0]})" for k, w in workloads.ALL.items()))
     m = emulated(options["emulated"]) if "emulated" in options else Camera()
-    good = [boot(m) is None if w == "boot" else memory(m) if w == "memory" else loops(m) if w == "loops" else run(m, w, int(options.get("runs", 5)), rows, options.get("label", ""), "no-profile" not in options) for w in words]
+    good = [boot(m) is None if w == "boot" else memory(m) if w == "memory" else loops(m) if w == "loops" else counters(m, int(options.get("runs", 3))) if w == "counters" else run(m, w, int(options.get("runs", 5)), rows, options.get("label", ""), "no-profile" not in options) for w in words]
     sys.exit(not all(good))

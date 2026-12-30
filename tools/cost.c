@@ -50,7 +50,7 @@ static const struct { const char *name; size_t at; } names[] = {
 	P(instruction), P(near), P(far), P(store_near), P(store_far), P(ahead), P(walk), P(divide), P(clock), P(code_near), P(code_far), P(wrong), P(indirect), P(trap), P(small), P(pack)
 };
 
-struct count { u32 thread, pc; unsigned short instructions, words, divides; short waits; u64 runs; u32 code_near, code_far, near, far, store_near, store_far, ahead, walks, pages, jumps; };	/* one piece of code in one thread. cost.py reads it */
+struct count { u32 thread, pc; unsigned short instructions, words, divides; short waits; u64 runs; u32 code_near, code_far, near, far, store_near, store_far, ahead, walks, pages, jumps, code_ahead, code_walks, code_pages, wrong; };	/* one piece of code in one thread. cost.py reads it. code_ahead, code_walks and code_pages are part of ahead, walks and pages: the processor's own counters tell code from data */
 struct thread { u32 tid, tgid; char name[16]; };
 struct block { u32 number, line, line2, pc; unsigned short lines, lines2, instructions, words, divides; short waits; unsigned char end, fetches; u32 after; };	/* words: those that the instructions move beyond one each */
 struct seen { struct count *count; u32 thread; };
@@ -318,7 +318,7 @@ static u32 look_up(struct cpu *c, struct count *n, u32 address, int code)
 	if (w[0] == key) goto end;
 	if (w[1] == key) { w[1] = w[0]; w[0] = key; goto end; }
 	w[1] = w[0]; w[0] = key;
-	n->walks++; ns += price.walk;
+	n->walks++; n->code_walks += code; ns += price.walk;
 	for (int level = 0; level < 2 - piece; level++) {
 		u32 line = level ? 0x20000000 + (mix(space, address >> 21) & 0xfffff) * 128 + 64 + (address >> 15) % 64 : 0x10000000 + (mix(space, 0) & 0x3ffff) * 512 + (address >> 23);
 		if (first(c, c->data, 4, line)) continue;
@@ -329,7 +329,7 @@ static u32 look_up(struct cpu *c, struct count *n, u32 address, int code)
 		}
 	}
 end:
-	c->ns += ns; n->pages++;
+	c->ns += ns; n->pages++; n->code_pages += code;
 	return ns;
 }
 
@@ -342,7 +342,7 @@ static inline void fetch(struct cpu *c, struct count *n, u32 line)
 	if (first(c, c->code, 2, line)) return;
 	switch (below(line, 0)) {
 	case 0: n->code_near++; ns = price.code_near; break;
-	case 1: n->ahead++; ns = price.ahead; break;
+	case 1: n->ahead++; n->code_ahead++; ns = price.ahead; break;
 	default: n->code_far++; ns = price.code_far;
 	}
 	c->ns += ns; c->straight += ns;	/* nothing is fetched in the meantime */
@@ -360,7 +360,7 @@ static inline void jump(struct cpu *c, const struct block *b)
 
 	if (l->end == MAYBE) {
 		unsigned char *g = &c->guess[l->number % sizeof c->guess];
-		if ((*g > 1) != !!away) ns = price.wrong;
+		if ((*g > 1) != !!away) { ns = price.wrong; if (c->now) c->now->wrong++; }
 		if (away) *g += *g < 3; else *g -= *g > 0;
 	} else if (l->end == SOMEWHERE) ns = price.indirect;
 	if (away) {
