@@ -41,7 +41,7 @@ public class HomeActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int key, KeyEvent event) {
-        if (key == KeyEvent.KEYCODE_CAMERA) {
+        if (key == KeyEvent.KEYCODE_CAMERA || key == KeyEvent.KEYCODE_FOCUS) {
             startActivity(new Intent(this, CameraActivity.class));
             return true;
         }

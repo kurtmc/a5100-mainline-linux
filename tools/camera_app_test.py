@@ -208,7 +208,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=2) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=2) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "presets", "ael", "closer", "peaking", "custom", "reset", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "sleep", "review"]  # functions of Machine
+OTHERS = ["cont", "quick", "away", "presets", "ael", "closer", "peaking", "custom", "reset", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "shutter", "sleep", "review"]  # functions of Machine
 
 
 def near(got, want):
@@ -476,6 +476,30 @@ class Machine:
         if (holds := re.findall(r"controls: hold (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())[-2:]) != ["1", "0"]:
             faults.append(f"the camera program heard hold {holds}")
         return self.say("buttons", faults)
+
+    def shutter(self):
+        """The shutter button as the camera's driver reports it: half way it looks for the focus, all the way it takes a photo. That holds on the home screen, in playback and while the app sleeps, too."""
+        faults = []
+        home = "am start -a android.intent.action.MAIN -c android.intent.category.HOME > /dev/null; sleep 3"
+        for what, before, steps, photos in [
+                ("live view, half", "", "half:1500 wait=2500", 0), ("live view", "", "half:2500 wait=1500 full:300 wait=2500", 1), ("live view, all at once", "", "half:500 wait=40 full:300 wait=3500", 1),
+                ("asleep, half", "SLEEP", "half:1500 wait=2500", 0), ("asleep", "SLEEP", "half:3500 wait=2500 full:300 wait=3500", 1), ("asleep, all at once", "SLEEP", "half:500 wait=40 full:300 wait=4500", 1),
+                ("home, half", home, "half:3000 wait=6000", 0), ("home", home, "half:9000 wait=7000 full:300 wait=4500", 1), ("playback", "input keyevent KEYCODE_MEDIA_PLAY_PAUSE; sleep 3", "half:9000 wait=7000 full:300 wait=4500", 1)]:
+            self.first(powerSave=10 if before == "SLEEP" else 0)
+            if before == "SLEEP":
+                time.sleep(13)
+                if self.look().get("dark") != "true":
+                    faults.append(f"{what}: it does not sleep")
+            elif before:
+                self.shell(before)
+            taken = len(self.printed())
+            self.press(steps, 40)
+            got = self.printed()[taken:]
+            if wrong := self.after([], dict(dark="false", open="PICTURE", half="false")):
+                faults.append(f"{what}: {wrong}")
+            if len(got) != photos or photos and got[0]["distance"] != 1000:
+                faults.append(f"{what}: photos {[(g['us'], g['distance']) for g in got]}, not {photos} in focus")
+        return self.say("shutter", faults)
 
     def sleep(self):
         """After 10 s without a button live view stops. The button that ends this does nothing else."""
