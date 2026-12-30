@@ -21,9 +21,9 @@ SAVED, FILES = f"{ROOT}/build/cost", "/dev/shm/a5100-cost-files"  # the names of
 CONTROL = os.environ.get("COST", f"/dev/shm/a5100-swarm-{os.path.basename(ROOT)}/instructions")
 TURNS = f"{os.path.dirname(ROOT)}/TURNS"  # who runs now, if several machines on this computer take turns. The others stand still, with their clock
 THREAD = np.dtype([("tid", "<u4"), ("tgid", "<u4"), ("name", "S16")])
-COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("waits", "<i2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "stream", "jumps")])
+COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("waits", "<i2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "pages", "jumps")])
 PRICES = ["instruction", "near", "far", "store_near", "store_far", "ahead", "walk", "divide", "clock"]
-LATER = ["code_near", "code_far", "wrong", "indirect", "trap"]  # prices that came with model 3
+LATER = ["code_near", "code_far", "wrong", "indirect", "trap", "small", "pack"]  # prices that came with model 3
 MODELS = {0x74736F63: 1, 0x32736F63: 2, 0x33736F63: 3}  # what a result file begins with
 KERNEL = 0xC0000000
 
@@ -240,7 +240,7 @@ def columns(c, p):
     code = c["code_near"] * float(p.get("code_near", p["near"])) + c["code_far"] * float(p.get("code_far", p["far"]))
     jumps = c["jumps"] * float(p["model"] > 2)
     ns = runs * ((c["instructions"].astype(float) + c["words"] + c["waits"]) * p["instruction"] + c["divides"].astype(float) * p["divide"]) + code + c["near"] * float(p["near"]) + c["far"] * float(p["far"]) \
-        + c["store_near"] * float(p["store_near"]) + c["store_far"] * float(p["store_far"]) + c["ahead"] * float(p["ahead"]) + c["walks"] * float(p["walk"]) + jumps
+        + c["store_near"] * float(p["store_near"]) + c["store_far"] * float(p["store_far"]) + c["ahead"] * float(p["ahead"]) + c["walks"] * float(p["walk"]) + c["pages"] * float(p.get("small", 0)) + jumps
     k = lambda *names: sum(c[n].astype(float) for n in names) / 1e3
     return np.stack([ns / 1e6, code / 1e6, runs * c["instructions"] / 1e6, k("near", "code_near"), k("far", "code_far"), k("ahead"), k("store_near", "store_far"), k("walks"), runs * c["divides"] / 1e3, 0 * runs, runs * c["waits"] * p["instruction"] / 1e6, jumps / 1e6], 1)
 

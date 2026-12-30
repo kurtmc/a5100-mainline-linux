@@ -32,21 +32,25 @@
 
 QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 
-enum { CPUS = 8, THREADS = 1 << 15, BLOCKS = 1 << 22, L2_SETS = 1024, L2_WAYS = 16, L1_LINES = 1024, WALKS = 128, AHEAD = 1u << 31, LINE = ~AHEAD };
+enum { CPUS = 8, THREADS = 1 << 15, BLOCKS = 1 << 22, L2_SETS = 1024, L2_WAYS = 16, L1_LINES = 1024, WALKS = 128, PACKED = 1 << 26, AHEAD = 1u << 31, LINE = ~AHEAD };
 typedef uint32_t u32;
 typedef uint64_t u64;
 
 /* What one costs in ns: an instruction, or each word of those that move several; a line from the second cache, from memory, and one that was fetched ahead; writing to a line that is not in the first cache (the write buffer hides most of it, and all of it if line follows line); a page that the TLB does not know; a division that the A5 has to do in software;
  * the same lines for code; a branch that goes the other way than the last times;  a jump to an address in a register, which the A5 does not know before;
  * a system call, interrupt or fault: getpid takes 635 ns on the camera and its instructions explain 337. The emulated processor is an A15, for which the kernel runs a loop at each entry against Spectre-BHB that the A5 does not need: 90 ns of the missing 298 are that loop.
- * Measured on the camera with tools/cost_loops.c (its table: tools/cost_loops.txt): all but store_near, store_far, walk alone and divide, which are guessed. That writing line after line costs nothing more: mainline/initramfs/speed.c. */
-static struct { u32 instruction, near, far, store_near, store_far, ahead, walk, divide, clock, code_near, code_far, wrong, indirect, trap; } price, usual = { 2, 41, 215, 20, 100, 49, 30, 80, 1, 46, 222, 14, 12, 208 };
+ * small: a page that is not among the last ten of code or of data, for which there is a small table before the TLB.
+ * Measured on the camera with tools/cost_loops.c (its table: tools/cost_loops.txt): all but store_near, store_far and divide, which are guessed. The walks through memory there contain more than one of these: of 234 ns for a
+ * read somewhere in 4 MB, 6 are the instruction, an eighth of the lines is still in the second cache, and of the pages the TLB knows an eighth. The entries of the page tables are found in the first cache: with 2048 pages
+ * next to each other one costs 22 ns more than one that the TLB knows, with a line of the table for each page 224 more. That writing line after line costs nothing more: mainline/initramfs/speed.c. */
+ /* pack=1 is no price but a question: what if the code of all programs and libraries, and of the kernel for itself, lay in the order in which it is first used, without what is never used in between? More than sorting functions can reach. */
+static struct { u32 instruction, near, far, store_near, store_far, ahead, walk, divide, clock, code_near, code_far, wrong, indirect, trap, small, pack; } price, usual = { 2, 43, 225, 20, 100, 49, 22, 80, 1, 42, 218, 14, 12, 208, 4, 0 };
 static const struct { const char *name; size_t at; } names[] = {
 #define P(x) { #x, offsetof(typeof(price), x) }
-	P(instruction), P(near), P(far), P(store_near), P(store_far), P(ahead), P(walk), P(divide), P(clock), P(code_near), P(code_far), P(wrong), P(indirect), P(trap)
+	P(instruction), P(near), P(far), P(store_near), P(store_far), P(ahead), P(walk), P(divide), P(clock), P(code_near), P(code_far), P(wrong), P(indirect), P(trap), P(small), P(pack)
 };
 
-struct count { u32 thread, pc; unsigned short instructions, words, divides; short waits; u64 runs; u32 code_near, code_far, near, far, store_near, store_far, ahead, walks, stream, jumps; };	/* one piece of code in one thread. cost.py reads it */
+struct count { u32 thread, pc; unsigned short instructions, words, divides; short waits; u64 runs; u32 code_near, code_far, near, far, store_near, store_far, ahead, walks, pages, jumps; };	/* one piece of code in one thread. cost.py reads it */
 struct thread { u32 tid, tgid; char name[16]; };
 struct block { u32 number, line, line2, pc; unsigned short lines, lines2, instructions, words, divides; short waits; unsigned char end, fetches; u32 after; };	/* words: those that the instructions move beyond one each */
 struct seen { struct count *count; u32 thread; };
@@ -64,7 +68,7 @@ static struct cpu {
 	struct seen *seen;	/* by the number of the block */
 	struct count **table; u32 mask, filled;
 	struct piece *pieces;
-	u32 data[L1_LINES], code[L1_LINES], walk[WALKS], space;
+	u32 data[L1_LINES], code[L1_LINES], walk[WALKS], small[2][10], oldest[2], space;
 } __attribute__((aligned(64))) cpus[CPUS];
 
 static qemu_plugin_id_t me;
@@ -76,7 +80,7 @@ static unsigned char l2_next[L2_SETS];
 static u64 origin;	/* host address of physical address 0 */
 static struct qemu_plugin_register *registers[CPUS][16];
 static struct thread *threads;
-static atomic_uint n_threads, n_blocks;
+static atomic_uint n_threads, n_blocks, n_packed, n_packed_kernel, *packed;	/* packed: where each line of memory with code would lie, see pack */
 static pthread_mutex_t naming = PTHREAD_MUTEX_INITIALIZER;
 static struct { u32 comm, pid, tgid; } where;	/* in the kernel's task_struct */
 static u32 thread_table[THREADS * 2];
@@ -301,26 +305,31 @@ static u32 mix(u32 a, u32 b) { a = (a ^ b * 40503u) * 2654435761u; return a ^ a 
 
 /*
  * Another page. The TLB has 128 entries for code and data together, two for each place. The kernel's own memory is mapped in pieces of 1 MB. What the TLB does not know is read from the tables in memory, through the
- * second cache like everything else: an entry for the MB, and one for the page. Where the tables lie is made up, the plugin does not see it, but not which entries share a line.
+ * caches like everything else: an entry for the MB, and one for the page. Where the tables lie is made up, the plugin does not see it, but not which entries share a line.
  */
-static u32 look_up(struct cpu *c, struct count *n, u32 address)
+static u32 look_up(struct cpu *c, struct count *n, u32 address, int code)
 {
 	int piece = address >= 0xc0000000 && address < 0xe0000000;
-	u32 space = address < 0xbf000000 ? c->space : 0, key = (address >> 12 & (piece ? ~0xffu : ~0u)) ^ space << 20, *w = &c->walk[(address >> (piece ? 20 : 12)) % (WALKS / 2) * 2], ns = price.walk;
+	u32 space = address < 0xbf000000 ? c->space : 0, key = (address >> 12 & (piece ? ~0xffu : ~0u)) ^ space << 20, *w = &c->walk[(address >> (piece ? 20 : 12)) % (WALKS / 2) * 2], ns = price.small;
 
-	if (w[0] == key) return 0;
-	if (w[1] == key) { w[1] = w[0]; w[0] = key; return 0; }
+	for (int k = 0; k < 10; k++) if (c->small[code][k] == key) return 0;
+	c->small[code][c->oldest[code]++ % 10] = key;
+
+	if (w[0] == key) goto end;
+	if (w[1] == key) { w[1] = w[0]; w[0] = key; goto end; }
 	w[1] = w[0]; w[0] = key;
-	n->walks++;
+	n->walks++; ns += price.walk;
 	for (int level = 0; level < 2 - piece; level++) {
 		u32 line = level ? 0x20000000 + (mix(space, address >> 21) & 0xfffff) * 128 + 64 + (address >> 15) % 64 : 0x10000000 + (mix(space, 0) & 0x3ffff) * 512 + (address >> 23);
+		if (first(c, c->data, 4, line)) continue;
 		switch (below(line, 0)) {
 		case 0: n->near++; ns += price.near; break;
 		case 1: n->ahead++; ns += price.ahead; break;
 		default: n->far++; ns += price.far;
 		}
 	}
-	c->ns += ns;
+end:
+	c->ns += ns; n->pages++;
 	return ns;
 }
 
@@ -381,9 +390,18 @@ static void run(unsigned v, void *data)
 	if (b->pc >> 5 == 0xffff0000 >> 5) { c->ns += price.trap; n->jumps += price.trap; }	/* the vectors */
 	n->runs++;
 	c->ns += (b->instructions + b->words + b->waits) * price.instruction + b->divides * price.divide;
-	if (n->pc >> 12 != c->code_page) { c->code_page = n->pc >> 12; c->straight += look_up(c, n, n->pc); }
+	if (price.pack && b->pc < 0xffff0000) {
+		for (u32 k = 0; k < b->lines + b->lines2; k++) {
+			u32 l = (k < b->lines ? b->line + k : b->line2 + k - b->lines) & (PACKED - 1), at = packed[l];
+			if (!at) { u32 none = 0; at = b->pc < 0xbf000000 ? atomic_fetch_add(&n_packed, 1) + 1 : PACKED / 2 + atomic_fetch_add(&n_packed_kernel, 1); if (!atomic_compare_exchange_strong(&packed[l], &none, at)) at = none; }
+			if (at >> 7 != c->code_page) { c->code_page = at >> 7; c->straight += look_up(c, n, at < PACKED / 2 ? 0x40000000 + (c->code_page << 12) : 0xc0000000, 1); }
+			fetch(c, n, 0x30000000 + at);
+		}
+		return;
+	}
+	if (n->pc >> 12 != c->code_page) { c->code_page = n->pc >> 12; c->straight += look_up(c, n, n->pc, 1); }
 	for (u32 k = 0; k < b->lines; k++) fetch(c, n, b->line + k);
-	if (b->lines2) { c->code_page++; c->straight += look_up(c, n, c->code_page << 12); }
+	if (b->lines2) { c->code_page++; c->straight += look_up(c, n, c->code_page << 12, 1); }
 	for (u32 k = 0; k < b->lines2; k++) fetch(c, n, b->line2 + k);
 }
 
@@ -400,13 +418,13 @@ static void touch(unsigned v, qemu_plugin_meminfo_t info, u64 address, void *non
 	h = qemu_plugin_get_hwaddr(info, address);
 	if (!h || qemu_plugin_hwaddr_is_io(h)) return;
 	line = qemu_plugin_hwaddr_phys_addr(h) >> 5;
-	if (address >> 12 != c->page) { c->page = address >> 12; look_up(c, n, address); }
+	if (address >> 12 != c->page) { c->page = address >> 12; look_up(c, n, address, 0); }
 	if (first(c, c->data, 4, line)) return;
 	if (store) {
 		int next = line - c->written < 3;	/* one line after the other, as memset does it */
 		int r = below(line, 1);
 		c->written = line;
-		if (next) n->stream++; else if (!r) { n->store_near++; c->ns += price.store_near; } else { n->store_far++; c->ns += price.store_far; }
+		if (next); else if (!r) { n->store_near++; c->ns += price.store_near; } else { n->store_far++; c->ns += price.store_far; }
 	} else switch (below(line, 0)) {
 	case 0: n->near++; c->ns += price.near; break;
 	case 1: n->ahead++; c->ns += price.ahead; break;
@@ -749,6 +767,7 @@ static void *tell(void *none)
 
 QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_t *info, int n, char **words)
 {
+	packed = mmap(0, sizeof *packed * PACKED, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	struct sockaddr_un a = { AF_UNIX };
 	pthread_t t;
 
