@@ -46,6 +46,7 @@
 #define SHUTTER_LEAST	244		/* us, 1/4000 s as photographers count it */
 #define SHUTTER_MOST	30000000
 #define SHUTTER_PROVED	62500		/* us, 1/16 s. Longer ones are tried on a PC only */
+static unsigned int shutter_longest = SHUTTER_PROVED;	/* photos with more light than that have the electronic shutter */
 #define SHUTTER_TV(tv)	(4096 + 256 * (tv))	/* 1/2^tv s */
 #define CA_PERIOD	50000		/* us from one CA_STATE to the next while the light falls in */
 

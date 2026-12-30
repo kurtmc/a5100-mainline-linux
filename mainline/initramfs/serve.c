@@ -1,9 +1,10 @@
 /*
- * serve LISTS [PICTURES] [flash=WHAT]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
+ * serve LISTS [PICTURES] [flash=WHAT] [shutter=US]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
  * Live view runs while somebody asks for pictures. LISTS is a directory with the files of tools/still_replay.py, for full-size photos.
  * Photos wait for their files in a queue (queue.h), so the next one can be taken before. In between live view shows at least so many PICTURES: BETWEEN, if they are not given.
  * flash: off, as without it. up: the power chip hears that the flash is up when the photographer wants it, nothing more. charge: the flash is charged when the photographer wants it, but photos are taken without it. signal: that, and 100 signals for the pre-flash that the power chip ignores.
  * low: photos with the flash as weak as it can be. on: photos with the flash (strobe.h).
+ * shutter: photos with more light than that get the electronic shutter. Without it SHUTTER_PROVED is the limit.
  *
  * Five processes, six with the flash: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), the fourth looks for faces (people.h), and some more make each photo's file.
  */
@@ -339,6 +340,11 @@ int main(int argc, char **argv)
 	int parts = 0;	/* photos still to take for the one that is wanted: hdr.h */
 	int flash = STROBE_OFF, tried = 0, again;
 
+	if (argc > 2 && !strncmp(argv[argc - 1], "shutter=", 8)) {	/* for tries on the camera, see SHUTTER_PROVED */
+		shutter_longest = strtoul(argv[--argc] + 8, 0, 10);
+		if (shutter_longest > SHUTTER_MOST)
+			return 2;
+	}
 	if (argc > 2 && !strncmp(argv[argc - 1], "flash=", 6))
 		flash = strobe_argument(argv[--argc]);
 	if (argc < 2 || argc > 3 || strlen(argv[1]) > 150 || flash < 0)
