@@ -4,9 +4,9 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 
 | Part | State |
 |---|---|
-| Start | 99 s from the start script to the home screen, measured on the camera |
+| Start | about a minute from the start script to the home screen, see [How fast it is](#how-fast-it-is) |
 | Touch, home screen, Settings, Files, Gallery | work |
-| Camera app of this repository | works, see [The camera app](#the-camera-app). A photo begins 0.2 to 0.6 s after the shutter button is pressed, its 24 megapixel file is ready 3 to 4 s later |
+| Camera app of this repository | works, see [The camera app](#the-camera-app). A photo begins 0.2 to 0.6 s after the shutter button is pressed, its 24 megapixel file is ready about 2 s later |
 | Photo viewer of this repository ("Playback") | works |
 | The camera's buttons | the shutter button works everywhere, also from the home screen and while the app sleeps. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
 | Wi-Fi | Android's own settings page finds networks on the camera. Joining one with a password works in the emulator, not tried on the camera yet |
@@ -16,19 +16,32 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 | Flash | not yet |
 | Sleep | the camera app stops live view and blackens the screen, the camera itself stays on |
 
-It is slow. The processor has four 504 MHz cores and no NEON, and a memory access that misses both caches takes 200 to 300 ns (`tools/memory_speed.c`).
+## How fast it is
 
-The camera's graphics chip draws the apps and puts the windows together (`docs/graphics-chip.md`). Measured on the camera, medians:
+The processor has four 504 MHz cores and no NEON, and a memory access that misses both caches takes 240 ns (`tools/memory_speed.c`). So the first version was slow. Measured on the camera before and after the work on speed of 30 and 31 December 2026, medians, both times with the graphics chip:
 
-| | graphics chip | processor (`a.gpu=off`) |
+| | before | after |
 |---|---|---|
-| Flick through Settings, painting a picture | 31 ms | 36 ms |
-| Press on a row, painting a picture | 19 ms | 27 ms |
-| Start of Gallery, files in memory / from the card | 1.7 to 2.1 s / 2.5 s | 3.0 s / 4.4 s |
-| Start of Files | 2.8 to 3.5 s / 3.5 s | 2.5 s / 3.3 s |
-| Start of Settings | 3.5 s / 5.6 s | 3.2 s / 5.4 s |
+| Android's start, from the start script to the home screen | 102 s | 66 s, one start, the first one with a new image |
+| Flick through Settings, from one picture to the next | 34 ms | 20 ms. The screen shows 50 pictures a second |
+| Start of Settings, files in memory / from the card | 3.7 s / 4.9 s | 2.4 s / 3.5 s |
+| Start of Files | 3.0 s / 3.7 s | 2.6 s / 2.9 s |
+| Start of Gallery | 1.8 s / 2.7 s | 1.5 s / 1.8 s |
+| Start of the camera app | 1.7 s / 1.9 s | 1.6 s / 1.4 s |
+| Shutter button pressed to the order for the photo | 0.26 s | 0.15 s |
+| File of a photo with 24 megapixels ready | 3.0 to 3.8 s | 1.6 to 1.8 s, the photos were 18% smaller |
+| Processors busy while nobody touches it | 2.5% | 0.9% |
 
-During a slow swipe a new picture comes every 26 ms. The chip is not the limit: the painting thread computes for 19 ms per picture, and the screen shows 50 per second. A start of Settings is 3.4 s of work in the app's main thread, nearly all of it Android's Java code. `cmd package compile -m speed-profile -f com.android.settings` shortens the start from the card to 4.6 s.
+What brought it, roughly in the order of the gain:
+
+- **Java code compiled ahead of time by a profile** of what the apps really run, and packed with zygote's classes into one small image (`tools/android_dex.py`). A full image is faster to run, but the memory it needs has to be read from the card again and again.
+- **Less to start.** Services and apps that a camera has no use for are left out (`*-remove.txt`), and what is left starts in an order that keeps the processors free for zygote.
+- **Drawing.** Android's walk through the views, its arithmetic and the ripple are written anew for a processor without NEON (`hwui_*`). The painting thread hands its pictures on beside its work, and everything starts 1 ms after the screen's beat.
+- **The graphics chip's driver** prepares its work on another thread and saves translated programs.
+- **The kernel** decodes NEON traps on a short way, asks the clock without a slow register, has no high memory (`CONFIG_VMSPLIT_3G_OPT`: a program can have 2.75 GB) and no accounting of memory groups.
+- **Photos.** Their files are made on all four cores.
+
+An emulated machine cannot tell how fast the camera is. `tools/perf` counts instructions and memory accesses there and works out the time with prices that were measured on the camera.
 
 ## The camera app
 
@@ -95,6 +108,7 @@ tools/build_android_kernel.sh camera && tools/build_reload.sh k-camera
 .venv/bin/python tools/android_camera.py data            # once: an empty data disk. It replaces an older one
 .venv/bin/python tools/android_camera.py start
 .venv/bin/python tools/android_camera.py stop            # before the camera is switched off or restarted
+.venv/bin/python tools/android_camera.py rest            # ends the camera program, and the lens goes to sleep
 ```
 
 On a new data disk the status bar's program crashes about a dozen times in the first minute, then it stays up. The cause is known in part: an empty list of permissions that it does not expect.

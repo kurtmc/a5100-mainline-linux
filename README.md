@@ -21,7 +21,7 @@ This is a hardware port in progress, not a replacement for Sony's software. **It
 | Mechanical shutter | works | light within 5% from 1/160 to 1/2000 s, 1/4000 s is 10 to 26% too bright. The camera uses it up to 8 s, longer times end with the electronic one. From 0.15 s on the power chip asks a question every 50 ms during the exposure and restarts the camera if nobody answers (`mainline/initramfs/shutter.h`) |
 | Memory card | works | 128 GB SDXC card with exFAT, photos saved and read back with the same checksums after a power cycle of the card |
 | Touch panel | works | taps and swipes in Android on the camera |
-| Android 13 (LineageOS 20) | runs, slowly | from files on the memory card, with a camera app that takes full-size photos. Wi-Fi finds networks. No Google apps in it yet. See `docs/android.md` |
+| Android 13 (LineageOS 20) | runs | from files on the memory card, with a camera app that takes full-size photos. Wi-Fi finds networks. No Google apps in it yet. See `docs/android.md` |
 | Battery level | works | from the power chip, falls in step with use |
 | Flash | not yet | the code for charging and firing is there and switched off. At the one try the camera stood still, and the cause is not known |
 | Speaker and microphones | work | a tone from the speaker was recorded with the camera's own two microphones, `mainline/drivers/sound-cxd90014.c`. Android's part ran in the emulator only |
