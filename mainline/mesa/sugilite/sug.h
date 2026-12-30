@@ -153,6 +153,7 @@ struct sug_vs_key {
 struct sug_fs_key {
    uint8_t swizzle[SUG_UNITS][4];
    bool swap;                   /* the target has blue first */
+   bool flat;                   /* the vertex program always writes 1 as w. Only set for programs that need the place on the screen. */
 };
 
 const struct nir_shader_compiler_options *sug_compiler_options(void);
@@ -167,6 +168,7 @@ struct sug_shader {
    bool pixel;
    bool prepared;               /* sug_nir_prepare() was done, which only matters for compiling */
    bool named;                  /* it has a name in the cache */
+   bool flat;                   /* vertex program: always writes 1 as w; pixel program: may use that */
    uint8_t name[32];
    struct list_head variants;
 };

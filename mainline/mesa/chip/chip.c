@@ -231,7 +231,7 @@ static void go(struct run *q, int runs, uint32_t start)
 			switch (op) {
 			case 0x01: F(k, 4) o.x[k] = a.x[k] + b.x[k]; break;
 			case 0x02: o.x[0] = a.x[0] + a.x[1] + a.x[2] + a.x[3]; F(k, 4) o.x[k] = o.x[0]; break;
-			case 0x03: F(k, 4) o.x[k] = a.x[k] * b.x[k]; break;
+			case 0x03: F(k, 4) o.x[k] = a.x[k] == 0 || b.x[k] == 0 ? 0 : a.x[k] * b.x[k]; break;	/* on the chip infinite * 0 is 0 (tools/gpu/explore.py numbers) */
 			case 0x04: F(k, 4) o.x[k] = 1 / a.x[0]; break;
 			case 0x05: F(k, 4) o.x[k] = 1 / sqrtf(a.x[0]); break;
 			case 0x07: F(k, 4) o.x[k] = exp2f(a.x[0]); break;
