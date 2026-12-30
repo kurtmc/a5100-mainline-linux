@@ -20,6 +20,9 @@ ORDER = [
     ("drive", "Auto P A S M"),
     ("focus", "Auto P A S M"),
     ("area", "Auto P A S M"),
+    ("early", "Auto P A S M"),
+    ("faces", "Auto P A S M"),
+    ("lockOn", "Auto P A S M"),
     ("metering", "P A S M"),
     ("white", "P A S M"),
     ("flash", "Auto P A S M"),
@@ -72,7 +75,17 @@ CASES = {
     "far": (pick("P", focus=MF) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)]),
 }
 
-OTHERS = ["closer", "peaking", "dmf"]  # functions of Machine
+# What the camera is told about the focus. Case: keys, what has to be true of the photo's line "photo N focus: .."
+FOCUS = {
+    "focus": ([], dict(mode=0, size=0, on=0, early=1)),
+    "early": (pick("P", early=-1), dict(mode=0, early=0)),
+    "af-c": (pick("P", focus=AF_C), dict(mode=1, on=1, early=0)),
+    "center": (pick("P", area=2), dict(x=500, y=500, size=180, high=320)),
+    "zone": (pick("P", area=1) + ["DPAD_CENTER", "DPAD_RIGHT", "DPAD_DOWN", "DPAD_LEFT", "DPAD_LEFT"], dict(x=167, y=833, size=333, high=333)),  # from the middle to the lower left
+    "spot": (pick("P", area=4) + ["DPAD_CENTER"] + ["DPAD_RIGHT"] * 4 + ["DPAD_DOWN"] * 2 + ["NAVIGATE_NEXT"], dict(x=600, y=576, size=150, high=266)),
+    "corner": (pick("P", area=3) + ["DPAD_CENTER"] + ["DPAD_RIGHT"] * 25 + ["DPAD_DOWN"] * 15, dict(x=970, y=947, size=60, high=106)),  # as far as it goes
+}
+OTHERS = ["closer", "peaking", "dmf", "af-s", "af-a", "face", "lock"]  # functions of Machine
 
 
 def near(got, want):
@@ -138,6 +151,9 @@ class Machine:
     def closers(self):
         return re.findall(r"closer (\d+ at \d+ \d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
 
+    def holds(self):
+        return [int(h) for h in re.findall(r"live view holds (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())]
+
     def half(self, ms):
         """Holds the shutter button half way for so long, and returns when Android knows."""
         if a.shell(self.name, "[ -x /run/press ]")[0]:
@@ -147,8 +163,8 @@ class Machine:
             a.shell(self.name, "base64 -d /run/press.64 > /run/press; chmod 755 /run/press")
         a.shell(self.name, f"(/run/press half:{ms} > /dev/null 2>&1 &); sleep 2.5")
 
-    def held(self, case, keys, ms, then, want, closer=None):
-        """The keys, then half a press for so long, more keys meanwhile, and the photo while it is still held. closer: what the magnifier has to do."""
+    def held(self, case, keys, ms, then, want, closer=None, hold=None):
+        """The keys, then half a press for so long, more keys meanwhile, and the photo while it is still held. closer: what the magnifier has to do. hold: whether live view keeps the exposure."""
         before, looks = len(self.printed()), len(self.closers())
         self.start(keys)
         time.sleep(1)
@@ -158,8 +174,84 @@ class Machine:
         while time.time() < stop and len(self.printed()) <= before:
             time.sleep(0.3)
         got = self.printed()[before:]
-        good = len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and closer in (None, self.closers()[looks:])
-        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got} {self.closers()[looks:]}\n   want {want} {closer}", flush=True)
+        good = len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and closer in (None, self.closers()[looks:]) and hold in (None, self.holds()[-1])
+        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got} {self.closers()[looks:]} {self.holds()[-1:]}\n   want {want} {closer} {hold}", flush=True)
+        return good
+
+    def focused(self, case):
+        keys, want = FOCUS[case]
+        look = lambda: re.findall(r"focus at (\d+) (\d+)\s+photo \d+ focus: mode (\d+), size (\d+) (\d+), on (\d+), early (\d+), by (-?\d+), live view holds (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
+        before, stop = len(look()), time.time() + 60
+        self.start(keys)
+        self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA", 60)
+        while time.time() < stop and len(look()) <= before:
+            time.sleep(0.3)
+        got = [dict(zip("x y mode size high on early by hold".split(), map(int, m))) for m in look()[before:]]
+        good = len(got) == 1 and all(abs(got[0][k] - v) <= 1 if v > 1 else got[0][k] == v for k, v in want.items())  # Android's pixels of the photo are finer than thousandths, but not a multiple
+        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got}\n   want {want}", flush=True)
+        return good
+
+    def af_s(self):
+        """Half a press holds the exposure, and in AF-A no longer once the subject has moved and the camera follows it."""
+        return self.held("af-s", pick("P"), 14000, ["WAKEUP"], photo(20005, 510, 350), hold=1)
+
+    def af_a(self):
+        return self.held("af-a", pick("P", focus=AF_A), 14000, ["WAKEUP"], photo(20005, 510, 350), hold=0)
+
+    def log(self):
+        return open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
+
+    def green(self, x, y, half):
+        """Whether there is a green frame around this place of live view, on a screen that may be ten seconds late."""
+        stop, box = time.time() + 15, (max(x - half, 0), max(y - half, 0), x + half, y + half)
+        with tempfile.TemporaryDirectory() as t:
+            while time.time() < stop:
+                subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
+                if sum(g > 200 and r < 120 and b < 120 for r, g, b in Image.open(f"{t}/s.png").convert("RGB").crop(box).get_flattened_data()) > 60:
+                    return True
+        return False
+
+    def drawn_face(self, *at):
+        a.shell(self.name, f"echo {' '.join(map(str, at))} > /dev/a5100/face" if at else "rm -f /dev/a5100/face")
+
+    def wait(self, pattern, seconds, since):
+        """The first match in what the stand-in has printed since then."""
+        stop = time.time() + seconds
+        while not (m := re.search(pattern, self.log()[since:])) and time.time() < stop:
+            time.sleep(0.3)
+        return m
+
+    def face(self):
+        """A drawn face is found, the focus is on it, and it is forgotten when it has gone."""
+        begin = len(self.log())
+        self.drawn_face(420, 190, 45)
+        self.start(pick("P"))
+        found = self.wait(r"face 1 of 1 at (\d+) (\d+), size (\d+)", 20, begin)
+        self.half(25000)
+        framed = self.green(420, 190, 75)
+        self.drawn_face()
+        gone = self.wait(r"face 0 of 0", 20, begin)
+        good = bool(found and gone and framed) and abs(int(found[1]) - 656) < 30 and abs(int(found[2]) - 528) < 50
+        print("good" if good else "BAD ", "face", "" if good else f"found {found and found.groups()}, green {framed}, gone {bool(gone)}", flush=True)
+        return good
+
+    def lock(self):
+        """Center Lock-on AF: the centre button begins it, and it stays with what moves away."""
+        self.drawn_face(320, 180, 40)
+        self.start(pick("P", faces=-1, lockOn=1))
+        time.sleep(3)
+        begin = len(self.log())
+        self.shell("input keyevent KEYCODE_DPAD_CENTER")
+        began = self.wait(r"lock 1 at 500 500", 15, begin)
+        for i in range(1, 13):
+            self.drawn_face(320 + 10 * i, 180 + 3 * i, 40)
+            time.sleep(0.5)
+        self.shell("input keyevent KEYCODE_CAMERA")
+        photo = self.wait(r"locked (\d+) at (\d+) (\d+)", 20, begin)
+        self.drawn_face()
+        gone = self.wait(r"lock 1 is lost", 20, begin)
+        good = bool(began and photo and gone) and photo[1] == "1" and abs(int(photo[2]) - 687) < 30 and abs(int(photo[3]) - 600) < 45
+        print("good" if good else "BAD ", "lock", "" if good else f"began {bool(began)}, in the photo {photo and photo.groups()}, lost {bool(gone)}", flush=True)
         return good
 
     def dmf(self):
@@ -184,6 +276,6 @@ if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
     m.android(f"pm grant {APP} android.permission.CAMERA")
-    results = [getattr(m, c)() if c in OTHERS else m.run(c) for c in sys.argv[2:] or [*CASES, *OTHERS]]
+    results = [getattr(m, c.replace("-", "_"))() if c in OTHERS else m.focused(c) if c in FOCUS else m.run(c) for c in sys.argv[2:] or [*CASES, *FOCUS, *OTHERS]]
     print(f"{sum(results)} of {len(results)} good")
     sys.exit(not all(results))

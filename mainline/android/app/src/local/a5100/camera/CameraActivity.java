@@ -51,6 +51,7 @@ import java.util.Locale;
  *   wheel      the main value of the mode: aperture, time, or in P another pair of both. With a dial open, its value
  *   up         what is shown. Right: ISO. Down: exposure compensation, in M time or aperture. Left: drive mode
  *   centre     where to focus. The arrows then move the zone or the spot, and the wheel makes the spot larger. With focus by hand: a part of the picture 2 and 4 times larger, which the arrows move
+ *              With Center Lock-on AF: the camera follows what is in the middle, or no longer
  *   ?          the last dial. In a dial, up and down go to the next one. Closes whatever is open
  *   Menu       all settings
  */
@@ -84,8 +85,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private boolean follows; // AF-A: the subject has moved while the button is half pressed
     private boolean halfPressed, pressed, letGo, asked, moving, busy; // asked: the camera has not yet answered to a new wish for the focus. letGo: the button is up again, but a photo still waits for the focus. moving: the arrows move the focus area
     private int focusState, photoAperture;
+    private int focusWindows; // the parts of the focus area that are sharp
+    private int[] faces = {0}; // see faces() in service.cc
+    private int[] locked = {0, 0, 0, 0}; // see Settings.LOCKED
     private int distance, found; // of the lens, thousandths of a dioptre, and where it was before a correction by hand
     private Runnable afterFocus; // the photo that waits for the focus
+    private final Runnable impatient = this::focusIsDone;
     private int countdown;
     private final ArrayDeque<Integer> waiting = new ArrayDeque<>(); // photos to come, each with its change of the exposure in thirds of a stop
     private Setting lastDial;
@@ -335,6 +340,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 }
                 if (afterFocus != null && focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) focusIsDone();
             }
+            Integer windows = result.get(Settings.FOCUS_WINDOWS);
+            if (windows != null) focusWindows = windows;
+            int[] seen = result.get(Settings.FACES);
+            if (seen != null && !Arrays.equals(seen, faces)) marks.faces(faces = seen);
+            seen = result.get(Settings.LOCKED);
+            if (seen != null && !Arrays.equals(seen, locked)) follow(seen);
             Float dioptres = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
             if (dioptres != null) distance = Math.round(dioptres * 1000);
             frame();
@@ -351,10 +362,26 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    /** Center Lock-on AF: where the subject is now. */
+    private void follow(int[] now) {
+        if (locked[0] != 0 && now[0] == 0 && settings.lock == locked[0]) { // the camera has lost it
+            settings.lock = 0;
+            tell();
+        }
+        marks.locked(locked = now);
+    }
+
+    /** Center Lock-on AF begins with what is at this place, in thousandths of live view, or ends. */
+    private void lock(boolean on, int x, int y) {
+        if (on) settings.lock(x, y);
+        else settings.lock = 0;
+        tell();
+    }
+
     private void frame() {
         boolean chosen = settings.counts(settings.area) && settings.area.value() != FocusArea.WIDE;
         marks.frame(moving ? Views.Marks.MOVED : settings.correcting ? Views.Marks.IDLE : focusState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED || halfPressed && focusState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ? Views.Marks.SHARP
-                : focusState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED ? Views.Marks.NOT_FOUND : chosen ? Views.Marks.IDLE : 0);
+                : focusState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED ? Views.Marks.NOT_FOUND : chosen ? Views.Marks.IDLE : 0, focusWindows);
     }
 
     // Taking photos
@@ -376,10 +403,17 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         }
         if (d > Settings.BRACKET) waiting.addAll(Arrays.asList(0, Settings.BRACKET - d, d - Settings.BRACKET));
         else waiting.add(0);
+        nextSharp();
+    }
+
+    /** The next photo, once the camera has found the focus. */
+    private void nextSharp() {
+        if (waiting.isEmpty()) return;
+        main.removeCallbacks(impatient);
         if (!settings.canFocus || focusState != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) next();
         else {
             afterFocus = this::next;
-            main.postDelayed(this::focusIsDone, FOCUS_PATIENCE);
+            main.postDelayed(impatient, FOCUS_PATIENCE);
         }
     }
 
@@ -437,7 +471,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         busy(false);
         if (session == null) return;
         if (settings.drive.value() == Settings.MANY && pressed && waiting.isEmpty()) waiting.add(0);
-        next();
+        nextSharp(); // in AF-C the subject may have moved during a series
     }
 
     private void busy(boolean b) {
@@ -512,8 +546,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (!settings.correcting) {
             settings.correcting = true;
             found = distance;
-            settings.closerX = settings.place.place(settings.area.value()).centerX();
-            settings.closerY = settings.place.place(settings.area.value()).centerY();
+            android.graphics.Rect sharp = settings.place.around(settings.area.value(), focusWindows);
+            boolean face = focusWindows == FocusArea.ON_ONE && faces[0] > 0;
+            settings.closerX = locked[0] != 0 ? locked[1] : face ? faces[3 * faces[0] - 2] : sharp.centerX();
+            settings.closerY = locked[0] != 0 ? locked[2] : face ? faces[3 * faces[0] - 1] : sharp.centerY();
         }
         settings.focusBy = Math.max(-found, Math.min(settings.closest() - found, settings.focusBy + by * CORRECTION));
         lookForAWhile();
@@ -605,6 +641,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     /** A touch on the picture focuses there. */
     private boolean touchPicture(View v, MotionEvent e) {
         if (e.getAction() != MotionEvent.ACTION_DOWN || close() || !settings.canFocus || settings.focus.value() == Settings.FOCUS_BY_HAND) return true;
+        if (settings.locks()) {
+            lock(true, Math.round(e.getX() * 1000 / LIVE_WIDTH), Math.round(e.getY() * 1000 / LIVE_HEIGHT));
+            return true;
+        }
         if (!FocusArea.isSpot(settings.area.value())) settings.area.set(FocusArea.SPOT_M);
         settings.place.put(settings.area.value(), Math.round(e.getX() * 1000 / LIVE_WIDTH), Math.round(e.getY() * 1000 / LIVE_HEIGHT));
         areaChanged();
@@ -691,6 +731,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     private void centre() {
         if (menu.isOpen()) menu.press();
+        else if (settings.locks() && dial.of() == null && !moving && !canCorrect()) lock(settings.lock == 0, 500, 500);
         else if (settings.counts(settings.distance) && (dial.of() == null || dial.of() == settings.distance) || canCorrect()) {
             int next = !looking ? 2 : settings.closer == 2 ? 4 : 1;
             look(next);

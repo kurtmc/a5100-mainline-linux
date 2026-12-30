@@ -3,10 +3,14 @@ package local.a5100.camera;
 import android.graphics.Rect;
 import android.hardware.camera2.params.MeteringRectangle;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** Where the camera looks for the focus, as Sony's "Focus Area" has it. Places and sizes are thousandths of live view's width and height. */
 final class FocusArea {
     static final int WIDE = 0, ZONE = 333, CENTRE = 180, SPOT_S = 60, SPOT_M = 100, SPOT_L = 150; // the values of the setting: how wide the area is
-    private static final int ALL = 400; // what the camera program takes for "Wide", shared.h
+    static final int ON_ONE = 0x8000; // on a face or on what is followed, not on parts of the area. shared.h
+    private static final int ALL_WIDE = 850, ALL_HIGH = 780; // what the camera program looks at with "Wide", in 5 x 3 parts. Of a zone it looks at 3 x 3 parts. mainline/initramfs/subject.h
     private static final int[] SPOTS = {SPOT_S, SPOT_M, SPOT_L};
 
     int x = 500, y = 500; // the middle of the flexible spot
@@ -28,14 +32,34 @@ final class FocusArea {
     }
 
     private static int high(int area) {
-        return area == WIDE ? ALL : area == ZONE ? ZONE : area * CameraActivity.LIVE_WIDTH / CameraActivity.LIVE_HEIGHT; // spots and centre are squares
+        return area == WIDE ? ALL_HIGH : area == ZONE ? ZONE : area * CameraActivity.LIVE_WIDTH / CameraActivity.LIVE_HEIGHT; // spots and centre are squares
     }
 
     /** What the camera looks at with this area. */
     Rect place(int area) {
-        int w = area == WIDE ? ALL : area, h = high(area), cx = isSpot(area) ? x : area == ZONE ? 167 + 333 * (zone % 3) : 500, cy = isSpot(area) ? y : area == ZONE ? 167 + 333 * (zone / 3) : 500;
+        int w = area == WIDE ? ALL_WIDE : area, h = high(area), cx = isSpot(area) ? x : area == ZONE ? 167 + 333 * (zone % 3) : 500, cy = isSpot(area) ? y : area == ZONE ? 167 + 333 * (zone / 3) : 500;
         int left = Math.max(0, Math.min(1000 - w, cx - w / 2)), top = Math.max(0, Math.min(1000 - h, cy - h / 2));
         return new Rect(left, top, left + w, top + h);
+    }
+
+    /** The parts of it that the focus was found with. windows: a bit for each, line by line. */
+    List<Rect> parts(int area, int windows) {
+        Rect all = place(area);
+        int across = area == WIDE ? 5 : area == ZONE ? 3 : 1, down = area == WIDE || area == ZONE ? 3 : 1;
+        List<Rect> parts = new ArrayList<>();
+        for (int i = 0; i < across * down; i++) {
+            if ((windows >> i & 1) == 0) continue;
+            int left = all.left + all.width() * (i % across) / across, top = all.top + all.height() * (i / across) / down;
+            parts.add(new Rect(left, top, left + all.width() / across, top + all.height() / down));
+        }
+        return parts;
+    }
+
+    /** All of these parts together. */
+    Rect around(int area, int windows) {
+        Rect r = new Rect();
+        for (Rect p : parts(area, windows)) r.union(p);
+        return r.isEmpty() ? place(area) : r;
     }
 
     /** The arrows: one step, or one zone. */

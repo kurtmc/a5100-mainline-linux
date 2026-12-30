@@ -2,6 +2,8 @@
  * Plays the camera program in the emulator, where there is no camera: stand_in PHOTO.jpg WIDTH HEIGHT [PICTURES-A-SECOND [SECONDS-FOR-A-PHOTO [LIGHT [ABLE]]]]
  * Live view is a grey ramp with coloured bars below it and a white bar that moves one step to the right with every picture. The steps are 16 pixels.
  * The scene looks as described if the sensor gets LIGHT us of light at ISO 100 and f/1, and brighter or darker with more or less. Its lamp has 5200 K. Everything is 1 m away, so the picture is only sharp if the lens is set to that.
+ * The focus follows if it should: the scene moves 3 s after half a press.
+ * With a file /dev/a5100/face, "X Y HALF-WIDTH" in points of live view, there is a drawn face, which is found as on the camera.
  * It says when live view should show a part of the picture, but shows all of it. The focus is found, but not in the upper left quarter. Every photo's settings are printed. ABLE: what the camera can do, the ABLE_ bits of shared.h.
  */
 #include <errno.h>
@@ -16,6 +18,9 @@
 #include <unistd.h>
 #include "decide.h"
 #include "../../initramfs/white.h"
+#include "../../initramfs/people.h"
+#include "../../initramfs/follow.h"
+#include "drawn_face.h"
 
 enum { W = 640, H = 360, HERE = 1000 };
 static const uint8_t bars[8][3] = { {235, 128, 128}, {210, 16, 146}, {170, 166, 16}, {145, 54, 34}, {106, 202, 222}, {81, 90, 240}, {41, 240, 110}, {16, 128, 128} };	/* Y U V of white, yellow, cyan, green, magenta, red, blue, black */
@@ -69,10 +74,56 @@ static void draw(uint8_t *p, unsigned at, unsigned bright, struct white white, i
 		memcpy(p, line[y >= H / 2], W * 2);
 }
 
+/* Draws the face into the next picture and looks for it */
+static void face(struct live_shared *l, const struct live_wish *w, unsigned char *picture)
+{
+	static struct face_finder finder;
+	static unsigned missed, pictures, said;
+	struct live_face found[LIVE_FACES];
+	FILE *f = fopen("/dev/a5100/face", "r");
+	int x, y, half, there = f && fscanf(f, "%d %d %d", &x, &y, &half) == 3;
+
+	if (f)
+		fclose(f);
+	if (there)
+		face_draw(picture, x, y, half);
+	if (!w->faces || (!there && !l->state.faces))
+		people_forget(&l->state);
+	else if (++pictures % 3 == 0) {
+		faces_prepare(&finder);
+		faces_read(&finder, (const unsigned int *)picture);
+		people_seen(&l->state, w, found, faces_find(&finder, found), &missed);
+	}
+	if (l->state.face_main != said) {
+		volatile struct live_face *m = &l->state.face[(said = l->state.face_main) ? said - 1 : 0];
+
+		printf("face %u of %u at %u %u, size %u\n", said, l->state.faces, m->x, m->y, m->size);
+	}
+}
+
+/* Center Lock-on AF */
+static void follow(struct live_shared *l, const struct live_wish *w, const unsigned char *picture)
+{
+	static struct follower f;
+	static unsigned begun;
+
+	if (w->lock != begun) {
+		if ((begun = w->lock))
+			follow_begin(&f, (const unsigned int *)picture, w->lock, w->lock_x, w->lock_y);
+		f.number = w->lock;
+		printf("lock %u at %u %u\n", w->lock, w->lock_x, w->lock_y);
+	} else if (f.number && !follow_picture(&f, (const unsigned int *)picture, 1)) {
+		printf("lock %u is lost\n", w->lock);
+	}
+	if (f.number)
+		*(struct live_face *)&l->state.locked = follow_place(&f);
+	l->state.lock = f.number;
+}
+
 int main(int n, char **a)
 {
 	unsigned count = 0, seen = 0, heard = 0, size = LIVE_START + W * H * 2 * LIVE_PICTURES, focus_from = 0, focus_seen = 0, focus_stop = 0, flash_from = 0;
-	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2, need = stops(n > 6 ? atoi(a[6]) : 8000), off, distance = 300, found_at = 0;
+	int fd, rate = n > 4 ? atoi(a[4]) : 10, wait = n > 5 ? atoi(a[5]) : 2, need = stops(n > 6 ? atoi(a[6]) : 8000), off, distance = 300, found_at = 0, moved = 0;
 	struct live_wish wish = { 0 };
 	struct live_shared *l;
 
@@ -100,7 +151,7 @@ int main(int n, char **a)
 			memcpy(&photo, (void *)&l->photo, sizeof(photo));
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
-			printf("photo %u focus: mode %u, size %u %u, on %u, by %d\n", number, photo.focus, photo.focus_size, photo.focus_high, photo.focus_on, photo.focus_by);
+			printf("photo %u focus: mode %u, size %u %u, on %u, early %u, by %d, live view holds %u, locked %u at %u %u\n", number, photo.focus, photo.focus_size, photo.focus_high, photo.focus_on, photo.focus_early, photo.focus_by, wish.hold, l->state.lock, l->state.locked.x, l->state.locked.y);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
 			usleep(wait * 1000000 + amount(e.time));
@@ -118,6 +169,7 @@ int main(int n, char **a)
 		seen = l->wanted;
 		if (wish.focus_start != focus_seen) {
 			focus_seen = wish.focus_start;
+			moved = 0;
 			focus_from = now_ms();
 			l->state.focus = FOCUS_SEARCHES;
 		}
@@ -125,10 +177,16 @@ int main(int n, char **a)
 			focus_stop = wish.focus_stop;
 			l->state.focus = FOCUS_RESTS;
 		}
+		if (wish.focus == FOCUS_ONCE && wish.focus_on && l->state.focus == FOCUS_SHARP && !moved && now_ms() - focus_from > 3000) {	/* the subject moves once, and the camera follows it */
+			moved = 1;
+			focus_from = now_ms();
+			l->state.focus = FOCUS_SEARCHES;
+		}
 		if (l->state.focus == FOCUS_SEARCHES && now_ms() - focus_from > 600) {
 			int found = wish.focus_x >= 500 || wish.focus_y >= 500;
 
 			distance = found_at = found ? HERE : 0;
+			l->state.focus_windows = (l->state.face_main && place_parts(&wish)) || l->state.lock ? FOCUS_ON_ONE : !wish.focus_size ? 3 << 7 : wish.focus_size < 250 ? 1 : 1 << 4;	/* the camera chose two of 5 x 3 places, or one of 3 x 3 */
 			l->state.focus = found ? FOCUS_SHARP : FOCUS_NOT_FOUND;
 		}
 		if (wish.focus == FOCUS_ONCE && wish.focus_by && l->state.focus != FOCUS_SEARCHES)
@@ -148,6 +206,8 @@ int main(int n, char **a)
 		l->state.focus_number = focus_seen;
 		off = off < -8 * STOP ? -8 * STOP : off > 6 * STOP ? 6 * STOP : off;
 		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), count * 16 % W, amount(off / 2 + 8 * STOP), wish.kelvin ? white_kelvin(wish.kelvin) : white_kelvin(5200), 1 + abs(distance - HERE) / 100);
+		face(l, &wish, (uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES));
+		follow(l, &wish, (uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES));
 		memset((void *)l->state.bars, 0, sizeof(l->state.bars));
 		for (unsigned i = 0; i < W * H; i += 97)
 			l->state.bars[((uint8_t *)l)[LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES) + i * 2 + 1] / 4]++;

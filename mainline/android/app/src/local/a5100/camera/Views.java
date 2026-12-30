@@ -226,22 +226,36 @@ final class Views {
 
     /** Lines and marks on the picture: the grid, the focus frame, the histogram, the seconds of the self-timer. */
     static final class Marks extends View {
+        private static final int OTHER = 0xffa0a0a0; // a face that does not count
         static final int IDLE = Color.WHITE, SHARP = 0xff40ff40, NOT_FOUND = 0xffff5030, MOVED = ORANGE;
         private static final int BARS_W = 130, BARS_H = 64, BARS_RIGHT = CameraActivity.FREE_WIDTH - 8;
         private final Paint line = paint(90, Paint.Align.CENTER);
         private final Settings settings;
-        private int colour, seconds;
-        private int[] bars;
+        private int colour, windows, seconds;
+        private int[] bars, faces = {0}, locked = {0, 0, 0, 0};
 
         Marks(Context c, Settings settings) {
             super(c);
             this.settings = settings;
         }
 
-        /** The colour of the focus frame, 0 for none. */
-        void frame(int colour) {
-            if (this.colour == colour) return;
+        /** The colour of the focus frame, 0 for none, and what is sharp in it. */
+        void frame(int colour, int windows) {
+            if (this.colour == colour && this.windows == windows) return;
             this.colour = colour;
+            this.windows = windows;
+            invalidate();
+        }
+
+        /** See faces() in service.cc. */
+        void faces(int[] f) {
+            faces = f;
+            invalidate();
+        }
+
+        /** See Settings.LOCKED. */
+        void locked(int[] l) {
+            locked = l;
             invalidate();
         }
 
@@ -267,6 +281,12 @@ final class Views {
             }
         }
 
+        /** A square with this middle and width, in thousandths. */
+        private Rect around(int x, int y, int size) {
+            int down = size * getWidth() / getHeight() / 2;
+            return new Rect(x - size / 2, y - down, x + size / 2, y + down);
+        }
+
         @Override
         protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight(), parts = settings.grid.value() == 1 ? 3 : 6;
@@ -290,7 +310,14 @@ final class Views {
                     c.drawLine(0, y, w, y, line);
                 }
             }
-            if (colour != 0) corners(c, settings.place.place(settings.area.value()), colour);
+            int one = colour == SHARP && windows == FocusArea.ON_ONE ? SHARP : IDLE;
+            for (int i = 1; i <= faces.length / 3; i++) corners(c, around(faces[3 * i - 2], faces[3 * i - 1], faces[3 * i]), i != faces[0] || locked[0] != 0 ? OTHER : one);
+            if (settings.locks()) { // two frames, one inside the other, where the camera will lock on or has done so
+                boolean on = locked[0] != 0;
+                for (int size = 100; size >= 80; size -= 20) corners(c, around(on ? locked[1] : 500, on ? locked[2] : 500, size), on ? one : OTHER);
+            }
+            if (colour == SHARP) for (Rect r : settings.place.parts(settings.area.value(), windows)) corners(c, r, colour);
+            else if (colour != 0) corners(c, settings.place.place(settings.area.value()), colour);
             line.setStyle(Paint.Style.FILL);
             if (seconds > 0) {
                 line.setColor(Color.WHITE);
