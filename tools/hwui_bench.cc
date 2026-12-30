@@ -1,5 +1,6 @@
-// Draws trees of views with the functions of a libhwui.so, without Android around it: hwui_bench scroll|fuzz raster|chip COUNT [PICTURE.ppm]. See hwui_bench.sh.
+// Draws trees of views with the functions of a libhwui.so, without Android around it: hwui_bench scroll|fuzz|ripple raster|chip COUNT [PICTURE.ppm]. See hwui_bench.sh.
 // scroll: a list like that of Settings moves by some points for each picture. fuzz: trees with everything that a view can have. raster: draws into memory and prints a sum of each picture.
+// ripple: each picture is a tap, which translates the program of Android's ripple (ripple.sksl) and draws one with it.
 // chip: draws with Skia's part for graphics chips on a driver that does nothing, to count the work of the painting thread.
 #include <dlfcn.h>
 #include <signal.h>
@@ -30,6 +31,7 @@
 #include "pipeline/skia/SkiaDisplayList.h"
 #include "pipeline/skia/ReorderBarrierDrawables.h"
 #include "RecordingCanvas.h"
+#include "pipeline/skia/AnimatedDrawables.h"
 #include "SkFont.h"
 #include "SkFontMgr.h"
 #include "SkRRect.h"
@@ -51,6 +53,9 @@ sk_sp<SkFontMgr> SkFontMgr_New_Custom_Empty();
 // Not to be found in the library
 GrDriverBugWorkarounds::GrDriverBugWorkarounds() = default;
 GrDriverBugWorkarounds::~GrDriverBugWorkarounds() = default;
+sk_sp<SkData> SkData::MakeWithCopy(const void* from, size_t size) { return PrivateNewWithCopy(from, size); }
+void SkData::operator delete(void* p) { ::operator delete(p); }
+SkRuntimeShaderBuilder::~SkRuntimeShaderBuilder() = default;
 int SkPath::countVerbs() const { return fPathRef->countVerbs(); }
 _LIBCPP_BEGIN_NAMESPACE_STD
 void __libcpp_verbose_abort(char const*, ...) { abort(); }
@@ -312,6 +317,25 @@ static void crashed(int, siginfo_t* i, void* c) {
     printf("\n"), fflush(stdout), _exit(9);
 }
 
+SkRuntimeEffect::Result translate(SkString) asm("library_ZN15SkRuntimeEffect13MakeForShaderE8SkString");  // the copy in the library and not one that the compiler makes here: hwui_ripple.cc takes over the call in it
+
+/* As RippleDrawable, android_graphics_Shader.cpp and AnimatedRippleDrawable do it */
+static void ripple(SkCanvas* canvas, const char* program, int k) {
+    auto [effect, why] = translate(SkString(program));
+    if (!effect) printf("no ripple: %s\n", why.c_str()), _exit(1);
+    auto value = [](float v) { return sp<CanvasPropertyPrimitive>(new CanvasPropertyPrimitive(v)); };
+    SkPaint paint;
+    RippleDrawableParams p{value(200), value(30), value(320), value((k % 8 + 1) / 8.f), value(k * 100), 0x40102030, new CanvasPropertyPaint(paint), SkRuntimeShaderBuilder(effect)};
+    p.effectBuilder.uniform("in_touch") = SkV2{100, 40};
+    p.effectBuilder.uniform("in_maxRadius") = 320 * 2.3f;
+    p.effectBuilder.uniform("in_hasMask") = 0.f;
+    p.effectBuilder.uniform("in_resolutionScale") = SkV2{1 / 640.f, 1 / 60.f};
+    p.effectBuilder.uniform("in_noiseScale") = SkV2{2.1f / 640, 2.1f / 60};
+    p.effectBuilder.uniform("in_sparkleColor") = SkV4{1, 1, 1, .5f};
+    canvas->clipRect(SkRect::MakeWH(640, 60));
+    AnimatedRippleDrawable::draw(canvas, p);
+}
+
 int main(int argc, char** argv) {
     struct sigaction act = {};
     act.sa_sigaction = crashed, act.sa_flags = SA_SIGINFO;
@@ -322,7 +346,7 @@ int main(int argc, char** argv) {
     dladdr(dlsym(l, "ABitmap_acquireRef"), &info);
     library = (char*)info.dli_fbase;
     DeviceInfo::setMaxTextureSize(4096);
-    const bool fuzz = !strcmp(argv[1], "fuzz"), chip = !strcmp(argv[2], "chip");
+    const bool fuzz = !strcmp(argv[1], "fuzz"), tap = !strcmp(argv[1], "ripple"), chip = !strcmp(argv[2], "chip");
     const int count = atoi(argv[3]);
     face = SkFontMgr_New_Custom_Empty()->makeFromStream(SkStream::MakeFromFile("/system/fonts/Roboto-Regular.ttf"), 0);
     if (!face) return printf("no font\n"), 1;
@@ -340,6 +364,11 @@ int main(int argc, char** argv) {
     if (!surface) return printf("no surface\n"), 1;
     SkCanvas* canvas = surface->getCanvas();
 
+    std::string program;
+    if (tap) {
+        FILE* f = fopen("/bench/ripple.sksl", "r");
+        for (int c; f && (c = getc(f)) != EOF;) program += c;
+    }
     Settings* settings = fuzz ? nullptr : new Settings();
     static char nowhere[4096];
     static char room[sizeof(TreeInfo)];
@@ -367,18 +396,24 @@ int main(int argc, char** argv) {
             if (!root) root = settings->root, root->node->makeRoot();
         }
         syscall(__NR_getppid, library + (getenv("STUBS_AT") ? strtoul(getenv("STUBS_AT"), 0, 16) : 0));  // where the code for NEON instructions is; tells a plugin of the emulator that the painting thread begins with a picture
+        if (tap) {
+            canvas->save();
+            canvas->clear(0xffeeeeee);
+            ripple(canvas, program.c_str(), k);
+            canvas->restore();
+        }
         TreeInfo& tree = *(TreeInfo*)memset(room, 0, sizeof room);
         DamageAccumulator damage;
         tree.mode = TreeInfo::MODE_FULL, tree.runAnimations = true, tree.damageAccumulator = &damage, tree.damageGenerationId = ++generation, tree.disableForceDark = 1;
         *(void**)&tree.canvasContext;
         *(void**)((char*)&tree.prepareTextures + 4 - ((uintptr_t)&tree.prepareTextures & 3)) = nowhere;
         const_cast<SkISize&>(tree.screenSize) = {640, 360};
-        root->node->prepareTree(tree);
+        if (!tap) root->node->prepareTree(tree);
         SkRect dirty;
         damage.finish(&dirty);
         canvas->save();
         canvas->androidFramework_setDeviceClipRestriction(fuzz && rnd(2) ? SkIRect::MakeXYWH(rnd(300), rnd(100), 300, 200) : SkIRect::MakeWH(640, 360));
-        {
+        if (!tap) {
             RenderNodeDrawable d(root->node.get(), canvas);
             d.draw(canvas);
         }
