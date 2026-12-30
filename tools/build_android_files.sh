@@ -2,10 +2,10 @@
 # Build our own programs for Android into build/android/vendor-files and build/android/system-files, in the folders they have in the images. A file that did not change keeps its date. Needs tools/fetch_android_interfaces.sh, and libbinder_ndk.so of the system image in vendor/android/tree2.
 set -euo pipefail
 p=$(cd "$(dirname "$0")/.." && pwd); m=$p/mainline/android; a=$p/vendor/android/src/aosp; o=$p/build/android; n=$(ls -d ~/Android/Sdk/ndk/28.* | sort -V | tail -1)/toolchains/llvm/prebuilt/linux-x86_64/bin
-f="--target=armv7a-linux-androideabi33 -mcpu=cortex-a5 -mfpu=vfpv4-d16 -mfloat-abi=softfp -mllvm -post-RA-scheduler=0 -O2 -Wall -Wno-unused-parameter -fPIC -fvisibility=hidden -I$n/../sysroot/usr/include/drm -I$a/libhardware/include -I$a/core/libcutils/include -I$a/core/libutils/include -I$a/core/libsystem/include -I$a/native/libs/nativebase/include -I$a/native/libs/arect/include"
+f="--target=armv7a-linux-androideabi33 -mcpu=cortex-a5 -mfpu=vfpv4-d16 -mfloat-abi=softfp -mllvm -post-RA-scheduler=0 -O2 -Wall -Wno-unused-parameter -fPIC -fvisibility=hidden -I$n/../sysroot/usr/include/drm -I$a/libhardware/include -I$a/core/libcutils/include -I$a/core/libutils/include -I$a/core/libsystem/include -I$a/native/libs/nativebase/include -I$a/native/libs/arect/include -I$a/media/audio/include"
 put() { mkdir -p "$(dirname "$2")"; cmp -s "$1" "$2" || cp "$1" "$2"; }
 mkdir -p "$o"/{new,vendor-files/lib/hw,system-files,host-files/usr/share/camera}
-for x in gralloc.default:gralloc "hwcomposer.waydroid:screen compose"; do  # in the place of Waydroid's
+for x in gralloc.default:gralloc audio.primary.a5100:sound "hwcomposer.waydroid:screen compose"; do  # in the place of Waydroid's
 	"$n/clang" $f -shared -Wl,-s,-soname,${x%:*}.so -o "$o/new/${x%:*}.so" $(for s in ${x#*:}; do echo "$m/$s.c"; done) -llog $([[ $x != *compose* ]] || echo -lEGL -lGLESv2); put "$o/new/${x%:*}.so" "$o/vendor-files/lib/hw/${x%:*}.so"
 done
 
@@ -39,6 +39,15 @@ open(sys.argv[2], "w").write(t)
 sys.exit(n == 0)
 P
 put "$o/new/manifest.xml" "$o/vendor-files/etc/vintf/manifest.xml"
+
+# Volume Settings has 7 steps. With Android's curve for a speaker the first ones cannot be heard: here each step is 4 dB.
+python3 -I - "$p/vendor/android/tree/vendor/etc/default_volume_tables.xml" "$o/new/default_volume_tables.xml" <<'P'
+import re, sys
+t, n = re.subn(r'(name="DEFAULT_DEVICE_CATEGORY_SPEAKER_VOLUME_CURVE">).*?(</reference>)', r"\1<point>1,-2800</point><point>100,0</point>\2", open(sys.argv[1]).read(), flags=re.S)
+open(sys.argv[2], "w").write(t)
+sys.exit(n != 1)
+P
+put "$o/new/default_volume_tables.xml" "$o/vendor-files/etc/default_volume_tables.xml"
 
 # The camera app. As a part of the system it may have its permission from the start.
 [ "$o/new/A5100Camera.apk" -nt "$(find "$m/app" -type f -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)" ] || "$p/tools/build_camera_app.sh" "$o/new/A5100Camera.apk"
