@@ -263,6 +263,13 @@ strhi r3, [r0, #40]
 vstrhi d16, [r0, #32]
 vstrhi d18, [r0, #48]
 bx lr
+armfn doubled	@ the sum goes past the largest number with a sign: the compiler made x >> 63 from this
+vld1.8 {d16, d17}, [r1]
+vadd.i64 q9, q8, q8
+vshr.s64 q10, q9, #63
+vst1.8 {d18, d19}, [r0]!
+vst1.8 {d20, d21}, [r0]
+bx lr
 armfn arm_asks	@ the same in ARM code, where the function that answers ends under a condition
 push {r4, lr}
 mov r4, r0

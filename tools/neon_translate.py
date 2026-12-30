@@ -625,7 +625,9 @@ def c_body(name, key, uses):
 
 # Without the last scheduler: it moves inline assembly whose result is not used past a copy into the same register (clang 19 and 23.1.7).
 FLAGS = ["-mllvm", "-post-RA-scheduler=0", "--target=armv7a-none-eabi", "-mcpu=cortex-a5", "-mthumb", "-mfloat-abi=soft", "-O2", "-ffreestanding", "-fno-builtin", "-fomit-frame-pointer", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-         "-fno-jump-tables", "-fno-stack-protector", "-munaligned-access", "-mno-implicit-float", "-ffunction-sections", "-w", f"-I{NEON}"]
+         "-fno-jump-tables", "-fno-stack-protector", "-munaligned-access", "-mno-implicit-float", "-ffunction-sections", "-w",
+         "-fwrapv",  # neon.h adds numbers with a sign, too: without this the compiler makes (x + x) >> 63 from VADD.I64 and VSHR.S64 to x >> 63
+         f"-I{NEON}"]
 
 
 def compile_bodies(keys, uses, base, folder):
