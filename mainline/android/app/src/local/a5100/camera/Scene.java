@@ -61,7 +61,7 @@ final class Scene {
         to.flash.hold(s == null ? FREE : s.flash);
     }
 
-    static void into(CaptureRequest.Builder b, Scene s) {
+    static void into(Order b, Scene s) {
         b.set(Settings.TIME_FIRST, s == null ? 0 : s.first);
         b.set(Settings.TIME_MOST, s == null ? 0 : s.most);
     }

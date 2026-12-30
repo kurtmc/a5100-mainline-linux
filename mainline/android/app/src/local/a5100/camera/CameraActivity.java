@@ -25,6 +25,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
@@ -40,10 +41,10 @@ import android.widget.ImageView;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
@@ -72,6 +73,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private static final int FAST_IN = 202, FAST_OUT = 203; // the zoom lever pushed all the way, see keys-zoom.kl
     private static final long LATE = 200, SAVE_AFTER = 3000; // ms
     private static final int HELD_LONG = 10; // repeats, 20 of them come in a second
+    private static final int HEAD = 1 << 17; // bytes. What a photo says about itself is at its beginning, with the small picture
     private static final int PLAYBACK = 2; // for Android's answers about it
     private static final int CORRECTION = 20; // thousandths of a dioptre for each click of the wheel in DMF. At 50 mm and f/5.6 the depth of field is 45 to each side
 
@@ -90,7 +92,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private String id;
     private CameraDevice camera;
     private CameraCaptureSession session;
-    private CaptureRequest.Builder preview;
+    private Order preview, still; // live view, and a photo
     private ImageReader photos;
     private Uri lastPhoto;
     private boolean surfaceReady, resumed, opening;
@@ -391,7 +393,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private void shut() {
         session = null;
         lives = false;
-        preview = null;
+        preview = still = null;
         if (camera != null) camera.close();
         camera = null;
         leaving = false;
@@ -414,11 +416,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
                 public void onConfigured(CameraCaptureSession s) {
                     if (camera != device) return;
                     try {
-                        preview = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                        preview.addTarget(live.getHolder().getSurface());
+                        preview = new Order(device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW), live.getHolder().getSurface());
                         session = s;
                         tellNow();
                         ready();
+                        main.post(CameraActivity.this::prepareStill);
                     } catch (CameraAccessException | IllegalStateException e) {
                         Log.e(TAG, "no live view", e);
                     }
@@ -448,6 +450,22 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         }, 1500);
     }
 
+    /** What does not depend on the photo is done before somebody presses the button. */
+    private void prepareStill() {
+        if (session == null) return;
+        try {
+            orderStill(Drive.PLAIN);
+        } catch (CameraAccessException | IllegalStateException e) {
+            Log.w(TAG, "the camera is gone", e);
+        }
+    }
+
+    private CaptureRequest orderStill(Drive.Photo photo) throws CameraAccessException {
+        if (still == null) still = new Order(camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE), photos.getSurface());
+        photo.into(still, settings);
+        return still.build();
+    }
+
     /** Live view follows the settings from now on. The camera hears it after the screen was drawn, because Android takes some ms for it, and only once if more presses wait. */
     private void tell() {
         if (toTell || session == null || leaving) return;
@@ -458,12 +476,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private void tellNow() {
         toTell = false;
         if (session == null || leaving || isDark() || playing()) return;
-        settings.into(preview, 0);
-        boolean same = going && Drive.isBracket(settings); // the photos of a bracket only differ by what it changes
-        int half = settings.lockHalf.value();
-        preview.set(CaptureRequest.CONTROL_AE_LOCK, held || same || halfPressed && (half == Settings.HALF_ON || half == Settings.HALF_AUTO && settings.focus.value() != Settings.FOCUS_FOLLOW && !follows));
-        preview.set(CaptureRequest.CONTROL_AWB_LOCK, same);
-        if (held && settings.lock.value() != 0) preview.set(Settings.FOCUS_ON, 0); // the focus stays, in AF-C too
+        fill();
         try {
             session.setRepeatingRequest(preview.build(), new Watch(), main);
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
@@ -471,9 +484,18 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         }
     }
 
+    private void fill() {
+        settings.into(preview, 0);
+        boolean same = going && Drive.isBracket(settings); // the photos of a bracket only differ by what it changes
+        int half = settings.lockHalf.value();
+        preview.set(CaptureRequest.CONTROL_AE_LOCK, held || same || halfPressed && (half == Settings.HALF_ON || half == Settings.HALF_AUTO && settings.focus.value() != Settings.FOCUS_FOLLOW && !follows));
+        preview.set(CaptureRequest.CONTROL_AWB_LOCK, same);
+        if (held && settings.lock.value() != 0) preview.set(Settings.FOCUS_ON, 0); // the focus stays, in AF-C too
+    }
+
     private void trigger(int what) {
         if (session == null || !settings.canFocus || settings.focus.value() == Settings.FOCUS_BY_HAND) return;
-        if (toTell) tellNow();
+        if (toTell) fill(); // live view hears of it afterwards: the photo is in a hurry
         try {
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, what);
             session.capture(preview.build(), new Watch(), main);
@@ -657,16 +679,13 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             if (letGo) half(false);
             return;
         }
-        if (toTell) tellNow();
+        if (toTell && Drive.isBracket(settings)) tellNow(); // its photos need the light held first. Others have all settings with them
         Drive.Photo photo = waiting.poll();
         sent++;
         column.busy(++unsaved);
         column.say(settings.drive.value() == Drive.BRACKET_ONE ? (single == 0 ? Drive.photos(settings).size() : single) + "/" + Drive.photos(settings).size() : "");
         try {
-            CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
-            b.addTarget(photos.getSurface());
-            photo.into(b, settings);
-            session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
+            session.capture(orderStill(photo), new CameraCaptureSession.CaptureCallback() {
                 @Override
                 public void onCaptureFailed(CameraCaptureSession s, CaptureRequest request, CaptureFailure failure) {
                     column.say("no photo");
@@ -705,17 +724,24 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             int end = jpeg.remaining() - 5;
             boolean noted = end > 0 && jpeg.get(end) == 'R' && jpeg.get(end + 1) == 'A' && jpeg.get(end + 2) == 'W';
             int raw = noted ? jpeg.get(end + 3) - '0' : 0;
-            byte[] bytes = new byte[noted ? end : end + 5];
-            jpeg.get(bytes);
+            jpeg.limit(jpeg.position() + (noted ? end : end + 5));
+            byte[] head = new byte[Math.min(jpeg.remaining(), HEAD)];
+            jpeg.duplicate().get(head);
             Names names = Names.next(this);
-            long size = raw == Settings.RAW_ALONE ? 0 : bytes.length;
+            long size = raw == Settings.RAW_ALONE ? 0 : jpeg.remaining();
             lastSmall = null;
-            if (raw != Settings.RAW_ALONE) lastPhoto = keep(names, ".JPG", "image/jpeg", new ByteArrayInputStream(bytes));
+            if (raw != Settings.RAW_ALONE) lastPhoto = keep(names, ".JPG", "image/jpeg", out -> {
+                for (ByteBuffer rest = jpeg.duplicate(); rest.hasRemaining(); ) out.write(rest);
+            });
             if (raw != 0) {
                 File file = new File(RAW_FILES, jpeg.get(end + 4) - '0' + ".dng");
                 try {
                     size += file.length();
-                    Uri uri = keep(names, ".DNG", "image/x-adobe-dng", new FileInputStream(file));
+                    Uri uri = keep(names, ".DNG", "image/x-adobe-dng", out -> {
+                        try (FileInputStream in = new FileInputStream(file)) {
+                            for (long at = 0, all = file.length(), n; at < all; at += n) if ((n = in.getChannel().transferTo(at, all - at, out)) <= 0) throw new IOException("the raw picture ends early");
+                        }
+                    });
                     if (raw == Settings.RAW_ALONE) lastPhoto = uri;
                 } catch (IOException | RuntimeException e) {
                     if (raw == Settings.RAW_ALONE) throw e;
@@ -725,7 +751,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
                     file.delete(); // it lies in memory
                 }
             }
-            saved(bytes, size, raw == Settings.RAW_ALONE);
+            saved(head, jpeg, size, raw == Settings.RAW_ALONE);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "not saved", e);
             column.say("not saved");
@@ -733,20 +759,25 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         main.post(this::finished);
     }
 
+    /** Writes what is in a file, without a detour through Java's memory. */
+    private interface Content {
+        void to(FileChannel out) throws IOException;
+    }
+
     /** One file for the collection. Nobody sees it before it is complete, and nothing is left of it if that fails. */
-    private Uri keep(Names names, String end, String type, InputStream from) throws IOException {
+    private Uri keep(Names names, String end, String type, Content what) throws IOException {
         ContentValues v = new ContentValues();
         v.put(MediaStore.Images.Media.DISPLAY_NAME, names.file + end);
         v.put(MediaStore.Images.Media.MIME_TYPE, type);
         v.put(MediaStore.Images.Media.RELATIVE_PATH, names.folder);
         v.put(MediaStore.Images.Media.IS_PENDING, 1);
         Uri uri = null;
-        try (InputStream in = from) {
+        try {
             uri = Names.insert(getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-            long size = 0;
-            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                byte[] part = new byte[1 << 16];
-                for (int n; (n = in.read(part)) > 0; size += n) out.write(part, 0, n);
+            long size;
+            try (ParcelFileDescriptor f = getContentResolver().openFileDescriptor(uri, "w"); FileOutputStream out = new FileOutputStream(f.getFileDescriptor())) {
+                what.to(out.getChannel());
+                size = out.getChannel().position();
             }
             ContentValues done = new ContentValues();
             done.put(MediaStore.Images.Media.IS_PENDING, 0);
@@ -761,9 +792,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     }
 
     /** Shows it. If that fails, the photo stays: save() deletes only what is not complete. */
-    private void saved(byte[] jpeg, long size, boolean rawAlone) {
+    private void saved(byte[] head, ByteBuffer jpeg, long size, boolean rawAlone) {
         try {
-            Bitmap small = new ExifInterface(new ByteArrayInputStream(jpeg)).getThumbnailBitmap(); // the photo's own, 240 points wide
+            Bitmap small = new ExifInterface(new ByteArrayInputStream(head)).getThumbnailBitmap(); // the photo's own, 240 points wide
             if (!rawAlone) lastSmall = small;
             column.last(small == null ? coarse(jpeg) : Bitmap.createScaledBitmap(small, 90, 90 * small.getHeight() / small.getWidth(), true));
             status.saved(size);
@@ -774,10 +805,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     }
 
     /** Of a photo without a small picture all has to be read, which takes seconds. */
-    private static Bitmap coarse(byte[] jpeg) {
+    private static Bitmap coarse(ByteBuffer jpeg) {
+        byte[] b = new byte[jpeg.remaining()];
+        jpeg.duplicate().get(b);
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inSampleSize = 64;
-        return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+        return BitmapFactory.decodeByteArray(b, 0, b.length, o);
     }
 
     // Movies

@@ -416,7 +416,7 @@ final class Settings {
     }
 
     /** Tells the camera about all of it. */
-    void into(CaptureRequest.Builder b, int brighterBy) {
+    void into(Order b, int brighterBy) {
         int m = mode.value();
         b.set(CaptureRequest.CONTROL_AE_MODE, !used(flash) || flash.value() == FLASH_OFF ? CaptureRequest.CONTROL_AE_MODE_ON : flash.value() == FLASH_AUTO ? CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH : CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
         b.set(FLASH_SLOWLY, flash.value() == FLASH_SLOW ? 1 : 0);
