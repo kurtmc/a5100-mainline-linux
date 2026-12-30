@@ -20,7 +20,7 @@ def debugfs(image, commands, write=False):
     return r.stdout
 
 
-TOOL = hashlib.sha256(b"".join(open(f, "rb").read() for f in (neon_translate.__file__, f"{neon_translate.NEON}/neon.h", f"{neon_translate.NEON}/uses.cc"))).digest()
+TOOL = hashlib.sha256(b"".join(open(f, "rb").read() for f in (*(f"{neon_translate.PROJECT}/tools/{n}" for n in ("neon_translate.py", "neon_registers.py", "neon_direct.py", "neon_needs.c")), f"{neon_translate.NEON}/neon.h", f"{neon_translate.NEON}/uses.cc"))).digest()
 CACHE = f"{neon_translate.PROJECT}/build/neon/cache"
 
 
