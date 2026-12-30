@@ -6,15 +6,16 @@ import android.content.IntentFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.os.BatteryManager;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.StatFs;
 import android.view.View;
 
-/** The battery, how many photos still fit on the card, and the focal length of the zoom, in the upper left corner of the picture. */
+/** The battery, how many photos still fit on the card, the focal length of the zoom, and whether the flash is ready, in the upper left corner of the picture. */
 final class Status extends View {
-    static final int WIDTH = 190, HEIGHT = 22;
+    static final int WIDTH = 206, HEIGHT = 22;
     private static final long EVERY = 30000; // ms
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Settings settings;
@@ -22,7 +23,9 @@ final class Status extends View {
     private final Runnable ask = this::ask;
     private volatile boolean on;
     private volatile float real = 1; // how large the last photos were, compared with what is expected
+    private final Path bolt = new Path();
     private int battery = -1, photos = -1, focal;
+    private int flash; // Settings.SIGN_
     private String text = "";
 
     Status(Context c, Settings settings, Handler main, Handler background) {
@@ -31,6 +34,8 @@ final class Status extends View {
         this.main = main;
         this.background = background;
         paint.setTextSize(15);
+        for (float[] p : new float[][] {{6, 0}, {0, 8}, {4, 8}, {2, 14}, {9, 5}, {5, 5}, {9, 0}}) if (bolt.isEmpty()) bolt.moveTo(p[0], p[1]); else bolt.lineTo(p[0], p[1]);
+        bolt.close();
     }
 
     /** From now on, and with every call at once. */
@@ -77,6 +82,18 @@ final class Status extends View {
         write();
     }
 
+    /** A lightning: white when the flash is ready, grey when it has to be charged before the next photo, red when it has to be pushed up. */
+    void flash(int sign) {
+        if (sign == flash) return;
+        flash = sign;
+        invalidate();
+    }
+
+    /** For tests */
+    String flash() {
+        return new String[] {"none", "down", "empty", "ready"}[flash];
+    }
+
     private void write() {
         text = (battery < 0 ? "" : battery + "%   ") + (photos < 0 ? "" : photos + "   ") + (focal == 0 ? "" : focal + " mm");
         invalidate();
@@ -97,5 +114,11 @@ final class Status extends View {
         }
         paint.setColor(Color.WHITE);
         c.drawText(text, x, 16, paint);
+        if (flash == Settings.SIGN_NONE) return;
+        paint.setColor(flash == Settings.SIGN_DOWN ? 0xffff5030 : flash == Settings.SIGN_EMPTY ? 0xff808080 : Color.WHITE);
+        c.save();
+        c.translate(x + (text.isEmpty() ? 0 : paint.measureText(text) + 6), 4);
+        c.drawPath(bolt, paint);
+        c.restore();
     }
 }

@@ -43,12 +43,13 @@ The app (`mainline/android/app`) follows Sony's menus and names. "Camera" means 
 | Faces, Center Lock-on AF | Faces are found in live view with whole numbers only, and guide focus and exposure | laptop |
 | Drive | Single, Cont., self-timers, brackets of exposure and white balance. A photo does not wait for the file of the one before it: up to six wait, and their files are made in order | two in a row camera, the rest laptop |
 | Picture | 24, 12 and 6 megapixels, 3:2 and 16:9, Fine and Standard, white balance with fine tuning, lens correction | camera, 12 megapixels and lens correction laptop |
+| Creative Style, Picture Effect | Sony's six styles, each with its own contrast, saturation and sharpness, and the effects that need no heavy filter: Toy Camera, Pop Color, Posterization, Retro, Soft High-key, Partial Color, High Contrast Mono. A look is a row of a table in `mainline/initramfs/style.h`, chosen by eye and not measured from Sony's pictures. The same function applies it to live view and to the photo, so both look the same | laptop, live view in the emulator |
 | High ISO NR, D-Range Optimizer, Auto HDR | They work on the developed picture before it becomes a file, and cost nothing while they are off | camera, NR Low and most DRO levels laptop |
 | Help for the eye | peaking, magnifier, zebra, grids, histogram, level of the battery | camera, zebra in the emulator |
 | Buttons | Keys that can be set: left, right, down, centre and "?". After Pwr Save Start Time live view stops, and the press that wakes it does nothing else | camera, presses made by software |
 | Playback | Wheel and arrows for the next photo, zoom lever to enlarge or for the index, up for facts and histogram, "?" to delete, Menu for the rest. A photo is only deleted after a question that is on the screen, never if it is protected. Rotating changes 12 bytes of the file and does not write the picture again | stock Android on a PC |
 
-Missing: flash, sound, movies, RAW, Creative Styles, panorama, Hand-held Twilight, Anti Motion Blur, Smile Shutter.
+Missing: flash, sound, movies, RAW, the other Picture Effects (Soft Focus, HDR Painting, Rich-tone Mono, Miniature, Watercolor, Illustration), panorama, Hand-held Twilight, Anti Motion Blur, Smile Shutter.
 
 ## How it fits together
 

@@ -6,7 +6,7 @@
  */
 #pragma once
 #define LINES_16_9 3376	/* as Sony's software does it */
-#define LIVE_MAGIC 0x4976694d
+#define LIVE_MAGIC 0x4a76694d
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 #define LIVE_BARS 64
@@ -21,8 +21,9 @@ enum { FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND };
 enum { FOCUS_RESTS, FOCUS_SEARCHES, FOCUS_SHARP, FOCUS_NOT_FOUND };
 enum { NOISE_OFF, NOISE_LOW, NOISE_NORMAL };
 enum { RANGE_OFF, RANGE_AUTO = 6, RANGE_HDR = 10 };	/* D-Range Optimizer, and between them its levels 1 to 5. Three photos put together: HDR, or HDR + 1 to 6 stops between the first and the last */
-enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS };
 enum { RAW_NONE, RAW_ALONE, RAW_AND_JPEG };	/* ALONE: then photo.jpg is only to look at, with half of the width and height */
+enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS, FLASH_SLOW };	/* SLOW: always, and in the dark the time gets as long as without the flash, so that the background is seen, too */
+enum { FLASH_IS_DOWN, FLASH_IS_EMPTY, FLASH_IS_READY };	/* flash_ready. EMPTY: it is up, but it was not charged since then or since the last photo. The camera charges it when the focus is asked for or a photo */
 enum { ABLE_APERTURE = 1, ABLE_FOCUS = 2, ABLE_ZOOM = 4, ABLE_FLASH = 8, ABLE_SHUTTER = 16 };	/* what this camera program can do. SHUTTER: times below 1/70 s */
 
 /* What the photographer set. */
@@ -52,7 +53,8 @@ struct live_wish {
 	unsigned int faces;			/* 1: look for faces. The focus is on one if focus_size is 0 or a large place, and the exposure is for it with METER_ALL */
 	unsigned int lock, lock_x, lock_y;	/* another number each time: follow what is at this place, in thousandths, and focus on it. 0: nothing */
 	int focus_by;				/* FOCUS_ONCE, after a search: the photographer corrects what was found, thousandths of a dioptre. 0 when a search begins */
-	unsigned int flash;
+	unsigned int flash;			/* FLASH_NEVER .. */
+	int flash_more;				/* thirds of a stop, for the light of the flash only */
 	int zoom;				/* 1: closer, 2: closer and fast, -1 and -2: wider, 0: rests */
 	unsigned int quality;			/* of the photo's JPEG file */
 	unsigned int raw;			/* RAW_: also a DNG file */
@@ -89,6 +91,7 @@ struct live_shared {
 	unsigned int widest, narrowest;			/* the lens, as above */
 	unsigned int focal_least, focal_most, closest;	/* closest: thousandths of a dioptre */
 	volatile unsigned int newest;		/* counts pictures. The last complete one is number newest % LIVE_PICTURES. 0: none yet */
+	volatile unsigned int picture_us[LIVE_PICTURES];	/* when each of them was complete, by a clock that nobody sets */
 	volatile struct live_state state;
 	/* The service writes these. */
 	volatile unsigned int wanted;		/* counts up while somebody looks at live view */

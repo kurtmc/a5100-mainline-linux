@@ -59,9 +59,10 @@ import java.util.Locale;
  *   the other sides of the wheel, its centre and ?: what the photographer chose in the menu, see Keys.java. In a dial, up and down go to the next one. ? closes whatever is open
  *   centre     while the arrows move the zone or the spot, the wheel makes the spot larger. With Center Lock-on AF: the camera follows what is in the middle, or no longer
  *   Menu       all settings, and one step back in it
+ *   movie      starts a movie and ends it. Photos, the menu, the magnifier and playback have to wait meanwhile
  * In the dial of the white balance the centre button opens the field for its fine tuning (WhiteField).
  */
-public class CameraActivity extends Activity implements SurfaceHolder.Callback {
+public class CameraActivity extends Activity implements SurfaceHolder.Callback, Movie.Owner {
     static final String TAG = "a5100";
     static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
     private static final String RAW_FILES = "/dev/a5100/raw"; // mainline/android/camera/shared.h
@@ -87,6 +88,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private WhiteField field;
     private Menu menu;
     private Scales scales;
+    private Movie movie;
     private String id;
     private CameraDevice camera;
     private CameraCaptureSession session;
@@ -131,6 +133,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private boolean toTell;
     private boolean lives; // live view has begun
     private Meter meter;
+    private Sounds sounds;
+    private boolean sharp; // the camera has found the focus, and keeps it
+    private boolean refused; // what the button that was just pressed should have done
 
     @Override
     protected void onCreate(Bundle state) {
@@ -161,6 +166,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             main.postDelayed(this::prepare, 1500);
             return;
         }
+        sounds = Sounds.of(this);
         live = new SurfaceView(this);
         live.getHolder().setFixedSize(LIVE_WIDTH, LIVE_HEIGHT);
         live.getHolder().addCallback(this);
@@ -181,6 +187,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         dark.setBackgroundColor(Color.BLACK);
         dark.setVisibility(View.INVISIBLE);
         menu = new Menu(this, settings, this::changed, this::refuse, Setup.lines(this, () -> own(Keys.MAGNIFIER, 0), this::playback, this::goHome, () -> reset(false), () -> reset(true)));
+        movie = new Movie(this, this);
+        movie.setOnClickListener(v -> film(false));
         marks.setOnTouchListener(this::touchPicture);
         lastDial = settings.iso;
         FrameLayout all = Meter.ON ? meter = new Meter(this) : new FrameLayout(this);
@@ -190,6 +198,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         put(all, status, Status.WIDTH, Status.HEIGHT, 0, Views.Strip.HEIGHT);
         put(all, scales, FREE_WIDTH, Scales.HEIGHT, 0, LIVE_HEIGHT - Scales.HEIGHT);
         put(all, strip, FREE_WIDTH, Views.Strip.HEIGHT, 0, 0);
+        put(all, movie, Movie.WIDTH, Movie.HEIGHT, FREE_WIDTH - Movie.WIDTH, Views.Strip.HEIGHT);
         put(all, field, FREE_WIDTH, LIVE_HEIGHT - Views.Dial.HEIGHT, 0, 0);
         put(all, dial, FREE_WIDTH, Views.Dial.HEIGHT, 0, LIVE_HEIGHT - Views.Dial.HEIGHT);
         put(all, closed, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
@@ -202,6 +211,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         setContentView(all);
         show();
         if (resumed) {
+            settings.volume.set(sounds.volume());
             awake();
             status.start();
         }
@@ -234,6 +244,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         super.onResume();
         resumed = true;
         if (settings != null) {
+            settings.volume.set(sounds.volume()); // it is also changed elsewhere
             awake();
             status.start();
         }
@@ -329,12 +340,14 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void stop() {
+        film(false);
         waiting.clear();
         main.removeCallbacks(telling);
         toTell = false;
         halfPressed = pressed = letGo = again = asked = held = going = soon = false;
         countdown = single = 0;
         if (marks != null) marks.seconds(0);
+        if (sounds != null) sounds.stop(Sounds.Tone.LAST_SECONDS);
         if (column != null) column.hold(false);
         leaving = session != null && unsaved > 0;
         if (!leaving) {
@@ -423,6 +436,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         try {
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, what);
             session.capture(preview.build(), new Watch(), main);
+            if (what == CaptureRequest.CONTROL_AF_TRIGGER_START) sounds.wake(); // after the camera has heard it
             asked = true;
         } catch (CameraAccessException | IllegalStateException e) {
             Log.e(TAG, "no focus", e);
@@ -435,6 +449,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         @Override
         public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request, TotalCaptureResult result) {
             if (session != s) return;
+            Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
+            boolean found = focus != null && focus == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED; // first of all: after a quick press this may be the picture that ends the focus
+            if (found && !sharp && !follows && settings.focus.value() != Settings.FOCUS_FOLLOW) sounds.play(Sounds.Tone.FOCUS);
+            sharp = found;
             int[] photo = result.get(Settings.TAKEN);
             if (photo != null) {
                 closed.setVisibility(photo[1] > photo[0] ? View.VISIBLE : View.INVISIBLE);
@@ -444,7 +462,6 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
             lives = true;
-            Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
             if (request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_IDLE) asked = false;
             else if (!asked) { // else this picture is from before the camera heard about the focus
                 int before = focusState;
@@ -462,6 +479,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             if (seen != null && !Arrays.equals(seen, locked)) follow(seen);
             Float lens = result.get(CaptureResult.LENS_FOCUS_DISTANCE), mm = result.get(Settings.FOCAL);
             if (mm != null && settings.canZoom) status.focal(Math.round(mm));
+            Integer flash = result.get(Settings.FLASH_READY);
+            if (flash != null) status.flash(settings.flashSign(flash));
             if (lens != null) lensAt = lens;
             frame();
             field.taken(result);
@@ -515,9 +534,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         out.println("a5100 held: " + held);
         out.println("a5100 unsaved: " + unsaved);
         out.println("a5100 dark: " + isDark());
+        out.println("a5100 sound: " + sounds);
         out.println("a5100 half: " + halfPressed);
         out.println("a5100 closed: " + (closed.getVisibility() == View.VISIBLE));
         out.println("a5100 reviewing: " + (reviewed.getVisibility() == View.VISIBLE));
+        out.println("a5100 flashSign: " + status.flash());
         for (Setting s : settings.all) out.println("a5100 " + s.key + ": " + s.name());
     }
 
@@ -528,12 +549,14 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (countdown > 0) { // a second press stops the self-timer
             countdown = 0;
             marks.seconds(0);
+            sounds.stop(Sounds.Tone.LAST_SECONDS);
             return;
         }
         if (session == null && resumed) {
             soon = true;
             return;
         }
+        if (filming()) return;
         if (session == null || leaving || !waiting.isEmpty()) { // a photo that is only waiting for its file keeps nobody from taking the next one
             column.say("busy");
             return;
@@ -562,6 +585,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private void count() {
         if (countdown == 0) return;
         marks.seconds(countdown);
+        if (countdown > 1) sounds.play(countdown == 2 ? Sounds.Tone.LAST_SECONDS : Sounds.Tone.SECOND);
         main.postDelayed(() -> {
             if (countdown == 0) return;
             if (--countdown > 0) {
@@ -713,6 +737,53 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
     }
 
+    // Movies
+
+    /** Says so, if a movie is being made. */
+    private boolean filming() {
+        if (movie.running()) column.say("recording");
+        return movie.running();
+    }
+
+    private void film(boolean yes) {
+        if (movie == null || movie.running() == yes) return;
+        if (yes && (countdown > 0 || !waiting.isEmpty() || taken < sent)) column.say("photo first"); // while the file of a photo is being made, a movie only has fewer pictures
+        else if (yes && session != null) {
+            close();
+            sounds.play(Sounds.Tone.MOVIE_STARTS);
+            sounds.follow(false, settings.volume.value()); // the microphones would hear every other beep
+            boolean began = movie.start(settings.movie.value(), settings.audio.value() != 0);
+            column.say(began ? "" : "card full");
+            if (!began) beepAgain();
+        } else if (!yes) {
+            movie.stop();
+            column.say("");
+            beepAgain();
+            sounds.play(Sounds.Tone.MOVIE_ENDS);
+        }
+        settings.filming = movie.running();
+        tell();
+    }
+
+    private void beepAgain() {
+        sounds.follow(settings.signals.value() != 0, settings.volume.value());
+    }
+
+    @Override
+    public void movieStopped(String why) {
+        settings.filming = false;
+        beepAgain();
+        sounds.play(Sounds.Tone.MOVIE_ENDS);
+        tell();
+        column.say(why);
+    }
+
+    @Override
+    public void movieSaved(Uri uri, Bitmap small) {
+        lastPhoto = uri;
+        if (small != null) column.last(small);
+    }
+
     /** Auto Review: the photo that was just saved, for some seconds or until a button. Only its small picture, 240 points wide: to read all of it takes seconds. */
     private void review(byte[] jpeg) throws IOException {
         Bitmap b = new ExifInterface(new ByteArrayInputStream(jpeg)).getThumbnailBitmap();
@@ -752,7 +823,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void sleep() {
-        if (session == null || unsaved > 0 || countdown > 0 || halfPressed || !waiting.isEmpty()) { // it works
+        if (session == null || unsaved > 0 || countdown > 0 || halfPressed || !waiting.isEmpty() || movie.running()) { // it works
             awake();
             return;
         }
@@ -786,6 +857,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         settings.preset();
         single = 0;
         settings.balance.follow();
+        sounds.follow(settings.signals.value() != 0 && !settings.filming, settings.volume.value());
         settings.looks.follow();
         if (dial.of() == settings.distance) lookForAWhile();
         saveSoon();
@@ -796,7 +868,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** The wheel moves the focus: the magnifier comes, and goes again by itself. */
     private void lookForAWhile() {
-        if (settings.assist.value() == 0 || looking) return;
+        if (settings.assist.value() == 0 || looking || movie.running()) return;
         settings.closer = 2;
         moveCloser(0, 0);
         main.removeCallbacks(allAgain);
@@ -859,6 +931,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** It has a value, but the camera chooses it. */
     private void refuse(Setting s) {
+        refused = true;
+        sounds.play(Sounds.Tone.CANNOT);
         if (settings.looks.has(s) && settings.looks.on()) {
             column.say(settings.looks.why());
             return;
@@ -950,6 +1024,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void playback() {
+        if (filming()) return;
         Intent i = new Intent(this, PhotosActivity.class);
         startActivity(lastPhoto == null ? i : i.setData(lastPhoto));
     }
@@ -1023,7 +1098,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private void press(int button, int by, boolean quick) {
         int across = button == Keys.LEFT || button == Keys.RIGHT ? by : 0, down = by - across;
         Keys.Where where = where();
-        switch (Keys.what(where, button)) {
+        refused = false;
+        Keys.Do what = Keys.what(where, button);
+        switch (what) {
             case DISP:
                 int displays = settings.info.size();
                 for (int i = 0; i < displays; i++) {
@@ -1083,12 +1160,15 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                 break;
             case LARGER: larger(); break;
             case OPEN_MENU:
+                if (filming()) break;
                 close();
                 menu.open(true);
                 show();
                 break;
             case CLOSE: close(); break;
         }
+        if (!refused && what != Keys.Do.NOTHING)
+            sounds.play(what.goesOn ? by < 0 ? Sounds.Tone.UP : Sounds.Tone.DOWN : what == Keys.Do.OPEN_MENU ? Sounds.Tone.MENU : what == Keys.Do.BACK || what == Keys.Do.CLOSE ? Sounds.Tone.BACK : Sounds.Tone.SELECT);
     }
 
     /** Bigger steps in a long list. Three are a whole stop where a step is a third. */
@@ -1193,6 +1273,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** The magnifier: 2 times, 4 times, and all of the picture again. */
     private void larger() {
+        if (filming()) return; // the movie shows what live view shows
         int next = !looking ? 2 : settings.closer == 2 ? 4 : 1;
         look(next);
         looking = next > 1;
@@ -1240,7 +1321,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             case KeyEvent.KEYCODE_ZOOM_IN: if (first) zoom(event.getScanCode() == FAST_IN ? 2 : 1); return true;
             case KeyEvent.KEYCODE_ZOOM_OUT: if (first) zoom(event.getScanCode() == FAST_OUT ? -2 : -1); return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: if (first) playback(); return true;
-            case KeyEvent.KEYCODE_MEDIA_RECORD: if (first) column.say("no video yet"); return true;
+            case KeyEvent.KEYCODE_MEDIA_RECORD: if (first) film(!movie.running()); return true;
             default: return super.onKeyDown(key, event);
         }
     }

@@ -9,7 +9,7 @@ get() { # FOLDER PROJECT PATHS...
 }
 get interfaces hardware/interfaces camera/{common,device,metadata,provider}/aidl common/{,fmq/}aidl graphics/common/aidl wifi/supplicant/aidl
 get native frameworks/native libs/{arect,binder/ndk,nativebase}
-get media system/media camera private/camera/include
+get media system/media audio/include camera private/camera/include
 get core system/core libcutils/include libsystem/include libutils/include
 get libhardware hardware/libhardware include
 get wpa_supplicant_8 external/wpa_supplicant_8 src wpa_supplicant
