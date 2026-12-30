@@ -107,3 +107,11 @@
 /system/product/overlay/IconShapeVessel
 # Loading this network rule takes 18 of the 23 seconds that all of them take on the camera, and only computers that mark their packets need it.
 /system/apex/com.android.tethering/etc/bpf/net_shared/dscp_policy.o
+# Of the instructions that are left, these take 77%: faster forwarding for phones that share their connection (offload.o, most of it), a test, times per processor clock (time_in_state.o, the camera has one clock), memory and work of graphics chips whose drivers report them, and photo folders in a kernel of Android's. Who asks for them gets "not there" and goes on without.
+# What stays: rules and counters per app (netd.o, netd ends without it), blocked ports (block.o), and Wi-Fi that has only IPv6 (clatd.o).
+/system/apex/com.android.tethering/etc/bpf/offload.o
+/system/apex/com.android.tethering/etc/bpf/test.o
+/system/etc/bpf/fuse_media.o
+/system/etc/bpf/gpu_mem.o
+/system/etc/bpf/gpu_work.o
+/system/etc/bpf/time_in_state.o
