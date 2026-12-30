@@ -2,16 +2,17 @@
 """Translate every ARM program and library in an Android image (ext4) with neon_translate.py: neon_patch_image.py IN.img OUT.img [PREFIX PROFILE...]
 
 PROFILE is what the kernel shows in /sys/kernel/debug/neon/profile, PREFIX is where the image is mounted in the paths there ("" for the system image, "/vendor" for the vendor image).
+The other images in the folder of IN.img must be there too: a call may only go straight to a function when no other library has one of that name (android_calls.py).
 Works without root: debugfs reads the files from the image and puts the new ones in with the same owner, mode and labels. Compiled Java code (.odex, .oat) goes through neon_oat.py."""
 import collections, hashlib, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_fixes, android_hooks, android_memory, neon_oat, neon_translate
+import android_calls, android_crypto, android_divide, android_fixes, android_hooks, android_layer, android_memory, neon_oat, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
 
-C_LIBRARIES = ("/system/apex/com.android.runtime/lib/bionic/libc.so", "/system/lib/bootstrap/libc.so")  # these get faster memory functions, see android_memory.py
+C_LIBRARIES = ("/system/apex/com.android.runtime/lib/bionic/libc.so", "/system/lib/bootstrap/libc.so", "/system/apex/com.android.runtime/bin/linker", "/system/bin/bootstrap/linker")  # these get faster memory functions, see android_memory.py
 HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc", "/system/bin/surfaceflinger": "renderengine_cpu.cc"}  # libraries that get functions of mainline/android before the translation
 
 
@@ -20,8 +21,43 @@ def debugfs(image, commands, write=False):
     return r.stdout
 
 
-TOOL = hashlib.sha256(b"".join(open(f, "rb").read() for f in (*(f"{neon_translate.PROJECT}/tools/{n}" for n in ("neon_translate.py", "neon_registers.py", "neon_direct.py", "neon_needs.c")), f"{neon_translate.NEON}/neon.h", f"{neon_translate.NEON}/uses.cc"))).digest()
+MADE_BY = ("tools/neon_translate.py", "tools/neon_registers.py", "tools/neon_direct.py", "tools/neon_needs.c", "mainline/neon/neon.h", "mainline/neon/uses.cc",
+           "tools/android_hooks.py", "tools/android_calls.py", "tools/android_crypto.py", "tools/android_divide.py", "mainline/android/divide.c", "tools/android_layer.py", "mainline/android/layer.c")
+TOOL = hashlib.sha256(b"".join(open(f"{neon_translate.PROJECT}/{f}", "rb").read() for f in MADE_BY)).digest()
 CACHE = f"{neon_translate.PROJECT}/build/neon/cache"
+
+
+def shared(source):
+    """The names of functions that more than one file has, in this image and the others in its folder."""
+    images = sorted(os.path.join(os.path.dirname(os.path.abspath(source)), n) for n in os.listdir(os.path.dirname(os.path.abspath(source))) if n.endswith(".img"))
+    key = hashlib.sha256(TOOL + repr([(os.path.basename(i), os.path.getsize(i), os.path.getmtime(i)) for i in images]).encode()).hexdigest()
+    kept = f"{CACHE}/{key}.names"
+    if not os.path.exists(kept):
+        with tempfile.TemporaryDirectory(prefix="names") as folder:
+            for n, i in enumerate(images):
+                os.mkdir(f"{folder}/{n}")
+                debugfs(i, [f"rdump / {folder}/{n}"])
+            names = android_calls.shared([folder])
+        with open(kept, "w") as f:
+            f.write("\n".join(sorted(names)))
+    return set(open(kept).read().split("\n"))
+
+
+OTHERS = set()  # what shared() says
+
+
+def improved(path, data, apart):
+    """The file with the changes that need no more room and that every file can get. They come before the translation, because that adds code. apart: shared() has not looked at this file."""
+    new = android_layer.patched(data, lambda _: None) if path == "/system/bin/surfaceflinger" else data
+    new = android_divide.patched(new, lambda _: None) or new
+    new = android_crypto.patched(new, lambda _: None) or new
+    new = bytearray(new if apart else android_calls.patched(new, OTHERS, lambda _: None))
+    if new != data and b"FIPS integrity test\0" in data:
+        elf = neon_translate.Elf(data)
+        code = neon_translate.Code(elf)
+        code.follow(elf.seeds())
+        neon_translate.resealed(elf, code, new)
+    return bytes(new)
 
 
 def work(job):
@@ -36,7 +72,8 @@ def work(job):
             f.write(result)
         return path, target, ""
     neon_translate.THREADS = 3
-    kept = f"{CACHE}/{hashlib.sha256(TOOL + repr(seeds).encode() + data).hexdigest()}"
+    apart = bool(android_calls.APART.search(path))
+    kept = f"{CACHE}/{hashlib.sha256(TOOL + repr((seeds, apart, sorted(OTHERS))).encode() + data).hexdigest()}"
     if os.path.exists(f"{kept}.note"):
         note = open(f"{kept}.note").read()
         if not os.path.exists(kept):
@@ -46,14 +83,15 @@ def work(job):
     if len(data) > 24 << 20:
         return path, None, "FAILED too big for the reach of a branch"
     try:
-        result = neon_translate.translate(data, seeds, notes.append)
+        better = improved(path, data, apart)
+        result = neon_translate.translate(better, seeds, notes.append) or (better if better != data else None)
     except Exception as e:  # one file that cannot be translated must not stop the others: it stays as it was, and the kernel emulates its instructions
         return path, None, f"FAILED {type(e).__name__}: {str(e)[:200]}"
-    for name, content in ((kept, result), (target, result), (f"{kept}.note", notes[-1].encode() if result else b"")):
+    for name, content in ((kept, result), (target, result), (f"{kept}.note", notes[-1].encode() if notes and result else b"")):
         if content is not None:
             with open(name, "wb") as f:
                 f.write(content)
-    return path, target if result else None, notes[-1] if result else ""
+    return path, target if result else None, notes[-1] if notes and result else ""
 
 
 def main():
@@ -89,6 +127,7 @@ def main():
                     data = android_memory.patched(f.read())
                 with open(folder + "/tree" + path, "wb") as f:
                     f.write(data)
+        others = shared(source)
         jobs = []
         for d, _, files in os.walk(f"{folder}/tree"):
             for name in files:
@@ -103,7 +142,7 @@ def main():
                     jobs.append((path, p, f"{folder}/new/{len(jobs)}", sorted(seeds.get(path.removeprefix("/system") if path.startswith("/system/apex/") else path, ()))))
         jobs.sort(key=lambda j: -os.path.getsize(j[1]))
         done, failed, grown = [], [], 0
-        with ProcessPoolExecutor(int(os.environ.get("JOBS", 14))) as pool:
+        with ProcessPoolExecutor(int(os.environ.get("JOBS", 14)), initializer=globals().update, initargs=({"OTHERS": others},)) as pool:
             for r in as_completed([pool.submit(work, j) for j in jobs]):
                 path, target, note = r.result()
                 if target:

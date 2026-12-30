@@ -19,6 +19,7 @@ def main():
     for f in (line.split() for q in profiles for line in open(q)):
         if len(f) == 6: seeds[f[5]].add((int(f[2], 16), int(f[3] == "t")))
     os.makedirs(image.CACHE, exist_ok=True)
+    image.OTHERS = image.shared(f"{p}/vendor/android/img/system.img")
     with tempfile.TemporaryDirectory(prefix="gpu", dir=os.path.dirname(os.path.abspath(out))) as folder:
         for path in SYSTEM:
             to = f"{folder}/tree{path}"
