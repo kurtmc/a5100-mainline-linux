@@ -1,6 +1,6 @@
 #pragma once
 /*
- * The built-in flash, as far as it is traced in Sony's software. Nothing here charges it or fires it, this file only reads the state messages.
+ * The built-in flash, as far as it is traced in Sony's software: the state messages, and the signal for the pre-flash. The permission to charge is in front.h, the talk about a photo in shutter.h.
  * The power chip (the CA, see shutter.h) does all the work: it charges the capacitor, measures its voltage, and gives the fire pulse when the shutter is fully open. This side only allows it.
  * Both sides send their state in frames of 128 bytes: a kind, 0, the size of the entries, 0, then entries { number, size, 0, 0, data }, and a sum in the last two bytes.
  *
@@ -43,4 +43,56 @@ static int flash_allowed(const unsigned char *frame)
 	const unsigned char *d = state_entry(frame, STATE_POWER, 1);
 
 	return d ? !!(d[0] & FLASH_MAY_CHARGE) : -1;
+}
+
+/*
+ * The signal for the pre-flash. After shutter_flash_step() has returned 0 the CA waits 300 ms at most for its pin P64, and fires the pre-flash when that goes high (24b5e). If it does not, that is an error, see above.
+ * The signal is an output of the sync unit, a neighbour of the one that live view sets for every picture (0xf3c04100 in picture.h). Sony writes these four registers in a photo with the flash and at no other time
+ * (build/live/still2, 75.40 and 85.43 ms after the full press, by 46a93e). That the output leads to P64 is not measured, but nothing else of this chip moves while the CA waits.
+ *
+ * Times are counted from the frame's sync in steps of 444 ns (46a7f6, 602fea: ns, rounded). Sony's begins 135 us before the frame ends and is 100 us long (39b000):
+ *	frames of 10 ms, as recorded:	10000 - 135 =  9865 us = 22218 = 0x56ca, to  9965 us = 0x57ab
+ *	frames of 20 ms, live view:	20000 - 135 = 19865 us = 44741 = 0xaec5, to 19965 us = 0xafa6	Sony's function has this case, it was not recorded
+ * Why there: the sensor reads one line after the other from the sync on, and at the end of the frame before all of them collect light, if they do it for the whole 20 ms.
+ * What is written takes effect at the next sync. In the recording the signal was written 1.2 ms after the sync at 74.2 ms, and must have come at 94.04: the CA asks for the next message at 94.40, and Sony looks at exactly
+ * the pictures that are read from 94.2 and from 104.2 ms on, with the pre-flash and without. It writes "off" one frame after "on", so there is one signal.
+ * In live view a picture is read in half 1, so the light has to come at the end of half 0: "on" in half 1, "off" in half 0.
+ */
+#define SIGNAL		0xf3c04200
+#define SIGNAL_COUNT(us)	(((us) * 1000 + 222) / 444)
+enum { SIGNAL_FRAME = 20000, SIGNAL_FROM = SIGNAL_FRAME - 135, SIGNAL_LONG = 100, SIGNAL_WRITE = 1200 };	/* us */
+
+static void signal_off(void)
+{
+	static const unsigned int off[][2] = { { 0, 0x1001 }, { 0, 0x1001 }, { 4, 0x7114 }, { 4, 0x7114 }, { 4, 0x7104 }, { 8, 0 }, { 12, 0 } };
+
+	for (unsigned int i = 0; i < sizeof(off) / sizeof(*off); i++)
+		wr(SIGNAL + off[i][0], off[i][1]);
+}
+
+static void signal_on(void)
+{
+	static const unsigned int on[][2] = { { 0, 0x1001 }, { 0, 0x1001 }, { 4, 0x7004 }, { 4, 0x7104 }, { 4, 0x7114 }, { 8, SIGNAL_COUNT(SIGNAL_FROM) }, { 12, SIGNAL_COUNT(SIGNAL_FROM) + SIGNAL_COUNT(SIGNAL_LONG) } };
+
+	for (unsigned int i = 0; i < sizeof(on) / sizeof(*on); i++)
+		wr(SIGNAL + on[i][0], on[i][1]);
+}
+
+enum { SIGNAL_WAITS, SIGNAL_ON, SIGNAL_OVER };
+struct signal { int state; unsigned int at; };	/* at: when it was written, now_us() */
+
+/* Call this all the time while live view runs. half, us: where live view is, us after its last sync, or anything above a frame if that is not known. Returns the state. After SIGNAL_ON it always has to go on until SIGNAL_OVER, or signal_off(). */
+static int signal_step(struct signal *s, unsigned int half, unsigned int us)
+{
+	int here = us >= SIGNAL_WRITE && us < SIGNAL_FRAME / 2;
+
+	if (s->state == SIGNAL_WAITS && half && here) {
+		signal_on();
+		s->at = now_us();
+		s->state = SIGNAL_ON;
+	} else if (s->state == SIGNAL_ON && ((!half && here) || now_us() - s->at > SIGNAL_FRAME * 3 / 2)) {
+		signal_off();
+		s->state = SIGNAL_OVER;
+	}
+	return s->state;
 }
