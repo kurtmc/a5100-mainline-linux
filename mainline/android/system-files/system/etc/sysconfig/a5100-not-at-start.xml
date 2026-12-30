@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What these do after each start: touch screen gestures and keys of phones, statistics about the device for LineageOS, and old memory dumps of programmers. Each app costs a process of its own right when the camera is needed. The apps themselves stay. -->
+<config>
+    <component-override package="org.lineageos.lineageparts">
+        <component class="org.lineageos.lineageparts.BootReceiver" enabled="false" />
+        <component class="org.lineageos.lineageparts.lineagestats.ReportingServiceManager" enabled="false" />
+    </component-override>
+    <component-override package="com.android.shell">
+        <component class="com.android.shell.HeapDumpReceiver" enabled="false" />
+    </component-override>
+</config>
