@@ -11,7 +11,8 @@
  */
 #define SOUND_FRAME	20000
 #define SOUND_BLOCK	0xf3420000
-#define SOUND_GATES	0xf3400100	/* +0x40 clock gates, +0x48 divider, +0x240 resets. +4 clears */
+#define SOUND_GATES	0xf3400100	/* +0x40 clock gates, +0x48 divider with a mask in the upper half, +0x240 resets. +4 clears */
+#define SOUND_GATES_ON	0x515
 #define SOUND_PLL	0xf2a20000	/* +0x20 its gate for the sound (+4 sets, +8 clears), +0x1004 bit 0: it runs */
 #define SOUND_ARB	0xf2804000	/* order of the ways to memory: +0xc8 reads, +0x1ac writes */
 #define SOUND_SYNC	0xf340214c
@@ -53,24 +54,30 @@ static void sound_clock_off(void)
 }
 
 /*
- * (3c2f08) sound_start() has to follow. -1: the PLL that feeds it does not run. Sony's software starts it, this doesn't.
+ * 1: the clock is on, as Sony's software leaves it. Then it stays on for ever and sound_start() is not needed: Sony's software switches it on once, and nothing was found in it that switches
+ * it off (3c2dd8 would, but nobody calls it). Whether anything else in the processor needs it is not known. 0: it is off. -1: the PLL that feeds it does not run. Sony's software starts it, this doesn't.
  * The PLL's register may be read before it runs: Sony's code that starts it waits for this bit (3cdc76), after a 1 to SOUND_PLL + 0x1010 that nothing takes back. That 1 is there because the camera always comes from a normal start of Sony's software.
  * Never read the gate's own register, SOUND_PLL + 0x20: Sony's code reads only +0x24 and +0x28, after it wrote them (3cd5b4), so nothing shows that it is safe.
  */
-static int sound_clock_on(void)
+static int sound_clock_found(void)
 {
 	if (!(rd(SOUND_PLL + 0x1004) & 1))
 		return -1;
+	return rd(SOUND_GATES + 0x40) == SOUND_GATES_ON && rd(SOUND_GATES + 0x240) == SOUND_GATES_ON;
+}
+
+/* (3c2f08) From off. sound_start() has to follow. */
+static void sound_clock_on(void)
+{
 	wr(SOUND_ARB + 0xc8, rd(SOUND_ARB + 0xc8) & 8);
 	wr(SOUND_ARB + 0x1ac, rd(SOUND_ARB + 0x1ac) & 8);
 	wr(SOUND_SYNC, 0x21);
 	sound_clock_off();
-	wr(SOUND_GATES + 0x48, 0x3c0014);
+	wr(SOUND_GATES + 0x48, 0x3c0014);	/* bits 2 to 5 become 0x14. It reads back 0x114 */
 	wr(SOUND_PLL + 0x24, 1);
 	sound_five(SOUND_GATES + 0x240);
 	sound_five(SOUND_GATES + 0x40);
 	(void)rd(SOUND_GATES + 0x40);	/* the clock is on */
-	return 0;
 }
 
 static void sound_start(void) { SOUND_WRITE(sound_start_list); }
