@@ -373,6 +373,29 @@ static unsigned int asked_early(int before_the_job, unsigned int *late)
 	ioctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
 	return wrong;
 }
+/* Microseconds until the lines are there, if another program looked at the tiles 150 ms ago and has not drawn since */
+static unsigned int only_looked(void)
+{
+	unsigned int size = 368 << 16 | 640, t;
+	struct drm_sugilite_gem_new a = { .size = 640 * 368 * 4, .flags = SUGILITE_BO_CACHED };
+	struct drm_prime_handle p = { .flags = O_CLOEXEC | O_RDWR };
+	struct timespec moment = { .tv_nsec = 150000000 };
+	int other = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC), wrong = other < 0;
+
+	wrong += !!ioctl(fd, DRM_IOCTL_SUGILITE_GEM_NEW, &a);
+	struct drm_sugilite_gem_tiles tiles = { .handle = a.handle, .tiles = size, .bytes = 4 };
+	struct drm_sugilite_gem_sync sync = { .handle = a.handle, .to = SUGILITE_SYNC_FOR_CPU, .size = a.size };
+	struct drm_gem_close c = { .handle = a.handle };
+	wrong += !!ioctl(fd, DRM_IOCTL_SUGILITE_GEM_TILES, &tiles);
+	p.handle = a.handle;
+	wrong += !!ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &p) + !!ioctl(other, DRM_IOCTL_PRIME_FD_TO_HANDLE, &p);
+	struct drm_sugilite_gem_info look = { .handle = p.handle };
+	wrong += !!ioctl(other, DRM_IOCTL_SUGILITE_GEM_INFO, &look) + (look.tiles != size);
+	nanosleep(&moment, NULL);
+	t = us(); wrong += !!ioctl(fd, DRM_IOCTL_SUGILITE_GEM_SYNC, &sync); t = us() - t;
+	close(other); close(p.fd); ioctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
+	return wrong ? ~0u : t;
+}
 static void newer(void)
 {
 	struct drm_version v = { 0 };
@@ -394,6 +417,10 @@ static void newer(void)
 	}
 	printf("     the job came %u us after the question\n", late);
 	result("tiles become lines after a job that is still to come", wrong, 0, 0, 0);
+	unsigned int best = ~0u;
+	for (int i = 0; i < 5; i++) { unsigned int t = only_looked(); if (t < best) best = t; }
+	printf("     %u us for the lines, with a program that only looked\n", best);
+	result("nobody waits for a program that only looked", best > 50000, 0, 0, 0);
 }
 
 /*

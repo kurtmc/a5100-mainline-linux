@@ -103,7 +103,7 @@ struct sugilite_bo {
 };
 
 struct sugilite_file {
-	bool looked;			/* this program knows of tiles in a shared picture, and its next job may read them */
+	unsigned long looked;		/* when this program saw tiles in a shared picture that its next job may read, or 0 */
 	struct drm_sched_entity entity;
 	struct mutex lock;		/* order of jobs, last */
 	struct dma_fence *last;		/* of the newest job */
@@ -504,7 +504,7 @@ static int submit(struct drm_file *file, struct sugilite_job *job, u32 flags, s3
 	f->last = dma_fence_get(&job->base.s_fence->finished);
 	drm_sched_entity_push_job(&job->base);
 	mutex_unlock(&f->lock);
-	WRITE_ONCE(f->looked, false);
+	WRITE_ONCE(f->looked, 0);
 	wake_up_all(&to_sugilite(file->minor->dev)->handed_in);
 
 	if (fd < 0)
@@ -616,8 +616,12 @@ static int bo_untile(struct sugilite_bo *bo)
 	list_for_each_entry(file, &drm->filelist, lhead) {
 		struct sugilite_file *f = file->driver_priv;
 
-		/* It looks and draws within milliseconds. But perhaps it does not draw at all. */
-		wait_event_timeout(to_sugilite(drm)->handed_in, !READ_ONCE(f->looked), HZ / 10);
+		/* It looks and draws within milliseconds. But perhaps it does not draw at all: 100 ms after its look nobody waits for it any more. */
+		unsigned long looked = READ_ONCE(f->looked);
+		long left = looked + HZ / 10 - jiffies;
+
+		if (looked && left > 0)
+			wait_event_timeout(to_sugilite(drm)->handed_in, !READ_ONCE(f->looked), left);
 		file_wait(f);
 	}
 	mutex_unlock(&drm->filelist_mutex);
@@ -903,7 +907,7 @@ static int gem_info_ioctl(struct drm_device *drm, void *data, struct drm_file *f
 		mutex_lock(&bo->lock);
 		a->tiles = bo->tiles;
 		if (bo->tiles && bo->tiles != SUGILITE_BLANK)
-			WRITE_ONCE(f->looked, true);
+			WRITE_ONCE(f->looked, jiffies | 1);
 		mutex_unlock(&bo->lock);
 	} else {
 		a->tiles = 0;
@@ -951,7 +955,7 @@ static int gem_sync_ioctl(struct drm_device *drm, void *data, struct drm_file *f
 	if (to > SUGILITE_SYNC_FOR_CHIP || a->offset > obj->size || a->size > obj->size - a->offset) {
 		ret = -EINVAL;
 	} else if (to == a->to) {
-		WRITE_ONCE(f->looked, false);	/* who asks for lines does not wait for itself */
+		WRITE_ONCE(f->looked, 0);	/* who asks for lines does not wait for itself */
 		ret = bo_lines(to_bo(obj), to == SUGILITE_SYNC_FOR_CPU, to == SUGILITE_SYNC_FOR_CHIP);
 	}
 	if (!ret)
