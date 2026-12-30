@@ -13,7 +13,8 @@ DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debug
 
 
 C_LIBRARIES = ("/system/apex/com.android.runtime/lib/bionic/libc.so", "/system/lib/bootstrap/libc.so", "/system/apex/com.android.runtime/bin/linker", "/system/bin/bootstrap/linker")  # these get faster memory functions, see android_memory.py
-HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc", "/system/bin/surfaceflinger": "renderengine_cpu.cc", "/system/lib/libaudioutils.so": "audio.cc"}  # libraries that get functions of mainline/android before the translation
+HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc", "/system/bin/surfaceflinger": "renderengine_cpu.cc", "/system/lib/libaudioutils.so": "audio.cc",
+         "/system/apex/com.android.art/lib/libart.so": "art.cc"}  # libraries that get functions of mainline/android before the translation
 
 
 def debugfs(image, commands, write=False):
