@@ -313,7 +313,7 @@ def code(parts, thumb, free):
         if t is None:
             if 13 in used:
                 return None
-            t = saved = next(r for r in (12, 3, 2, 1, 0) if r not in used)
+            t = saved = next(r for r in (12, 3, 2, 1, 0, *range(4, 12)) if r not in used)
         parts = [p if isinstance(p, int) else tuple(t if x is T else x for x in p) for p in parts]
         if saved is not None:
             parts = [("push", saved), *parts, ("pop", saved)]
