@@ -1,0 +1,41 @@
+# Zygote, the process that all apps come from. Made from Android's init.zygote32.rc: Copyright (C) 2012 The Android Open Source Project, Apache License 2.0
+# Only with a.zygote=two on the kernel's command line. Android loads 16000 classes here first (14 s on the camera), then starts system_server. No app starts for the next 20 s. So here are two of them: this one only starts
+# system_server, and the one below loads the classes meanwhile and starts the apps. As long as 4425 classes have no compiled code, both check them, and this one keeps 15 MB for that: too much for this camera.
+# One zygote that loads the classes after system_server's start is worse: then each app has its own copy of all these objects, 7 MB.
+# Android itself has two on processors with 32 and 64 bit. It asks the socket "zygote" first, so that is the one for the apps, and there it waits until the classes are loaded (listen).
+service zygote /system/bin/app_process -Xzygote /system/bin --zygote --start-system-server --enable-lazy-preload --socket-name=zygote_secondary
+    class main
+    priority -20
+    user root
+    group root readproc reserved_disk
+    socket zygote_secondary stream 660 root system
+    socket usap_pool_secondary stream 660 root system
+    onrestart exec_background - system system -- /system/bin/vdc volume abort_fuse
+    # The apps are in the other one's process group. They have to end with system_server.
+    onrestart restart zygote_secondary
+    onrestart write /sys/power/state on
+    # NOTE: If the wakelock name here is changed, then also
+    # update it in SystemSuspend.cpp
+    onrestart write /sys/power/wake_lock zygote_kwl
+    onrestart restart audioserver
+    onrestart restart cameraserver
+    onrestart restart media
+    onrestart restart media.tuner
+    onrestart restart netd
+    onrestart restart wificond
+    task_profiles ProcessCapacityHigh
+    critical window=${zygote.critical_window.minute:-off} target=zygote-fatal
+
+# The apps' zygote. The names are the wrong way round because netd.rc restarts both by these names, and because Android asks this socket first.
+service zygote_secondary /system/bin/app_process -Xzygote /system/bin --zygote
+    class main
+    priority -20
+    user root
+    group root readproc reserved_disk
+    socket zygote stream+listen 660 root system
+    socket usap_pool_primary stream 660 root system
+    onrestart restart zygote
+    task_profiles ProcessCapacityHigh
+
+on zygote-start
+    start zygote_secondary

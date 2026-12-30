@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # First program of the small Alpine system that LineageOS runs in. It puts Android's file systems together and starts Android's init as the first process of its own namespace, as Waydroid does it, but without LXC and Python.
-# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android) a.start=long (nothing from the start before) a.preload=first (the old order at the start) a.lock=1 (a lock screen without a PIN too)
+# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android) a.start=long (nothing from the start before) a.zygote=two (see init.zygote_two.rc) a.lock=1 (a lock screen without a PIN too)
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH; export WORDS="$*"
 bb=/bin/busybox; [ -e /bin/ls ] || { $bb mount -o remount,rw /; $bb --install -s; }
 [ -e /proc/self ] || mount -t proc proc /proc; mount -t sysfs sysfs /sys; [ -c /dev/null ] || mount -t devtmpfs dev /dev
@@ -84,7 +84,7 @@ fi
 lock=$(arg lock); for p in /data/system_de/0/spblob/*.pwd; do [ -f "$p" ] && [ "$(head -c 4 "$p" | od -An -tx1 | tr -d ' ')" != ffffffff ] && lock=1; done
 open=$r/system/etc/framework-res-open.apk; [ "$lock" != 1 ] && [ -f $open ] && mount --bind $open $r/system/framework/framework-res.apk
 
-[ "$(arg preload)" = first ] && echo "ro.a5100.preload=--start-system-server" >> /run/waydroid.prop  # as Android does it, to compare, see init.zygote32.rc
+[ "$(arg zygote)" = two ] && echo "ro.a5100.zygote=zygote_two" >> /run/waydroid.prop  # an experiment, see init.zygote_two.rc
 echo "ro.a5100.image=$image" >> /run/waydroid.prop  # for init.rc
 
 [ -n "$(arg hold)" ] && { say "holding"; exec sleep 100000; }

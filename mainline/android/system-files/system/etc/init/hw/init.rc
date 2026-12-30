@@ -8,7 +8,7 @@
 import /init.environ.rc
 import /system/etc/init/hw/init.usb.rc
 import /system/etc/init/hw/init.usb.configfs.rc
-import /system/etc/init/hw/init.${ro.zygote}.rc
+import /system/etc/init/hw/init.${ro.a5100.zygote:-zygote32}.rc
 # The services of Android's parts. They are in /apex later, but nothing is there yet when this is read.
 import /system/apex/com.android.adbd/etc/init.rc
 import /system/apex/com.android.art/etc/init.rc
