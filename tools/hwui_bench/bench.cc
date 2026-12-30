@@ -27,6 +27,7 @@
 #include "DamageAccumulator.h"
 #include "RenderNode.h"
 #include "TreeInfo.h"
+#include "VectorDrawable.h"
 #include "pipeline/skia/RenderNodeDrawable.h"
 #include "pipeline/skia/SkiaDisplayList.h"
 #include "pipeline/skia/ReorderBarrierDrawables.h"
@@ -218,6 +219,22 @@ struct Settings {
 };
 
 static View* anything(int depth, int w, int h);
+// A drawing made of lines, an icon mostly. Not drawn here, that needs more of Android: only hwui's question whether it has changed and lies on the window counts
+static std::vector<VectorDrawableRoot*> icons;
+static void change(VectorDrawableRoot* v, bool animated) { if (animated) v->mCache.dirty = true; else v->mStagingProperties.mNonAnimatableProperties.viewportWidth++, v->mStagingProperties.mNonAnimatablePropertiesDirty = true; }
+static VectorDrawableRoot* some_icon() {
+    static void* nothing[32];
+    static void** group = nothing;
+    for (auto& f : nothing) f = (void*)+[] { return 0; };
+    if (icons.size() > 20) return icons[rnd(20)];
+    auto v = (VectorDrawableRoot*)calloc(1, sizeof(VectorDrawableRoot));
+    *(void**)&v->mRootNode = &group;
+    v->mStagingProperties.mNonAnimatableProperties.bounds = SkRect::MakeWH(5 + rnd(40), 5 + rnd(40));
+    change(v, false);
+    icons.push_back(v);
+    return v;
+}
+
 static void content(Recorder& c, int depth, int w, int h) {
     SkPaint p;
     for (int n = rnd(5); n--;) {
@@ -239,6 +256,7 @@ static void content(Recorder& c, int depth, int w, int h) {
             case 11: p.setAntiAlias(true); c.mRecorder.drawLine(x, y, r, b, p); break;
             case 12: c.translate(part(5), part(5)); break;
             case 13: if (!rnd(4)) c.mRecorder.drawColor(p.getColor(), SkBlendMode::kSrcOver); break;
+            case 14: { SkMatrix m = c.mRecorder.getTotalMatrix(); VectorDrawableRoot* v = some_icon(); if (rnd(2)) change(v, false); c.list->appendVD(v, m.preTranslate(x, y)); break; }
             default:
                 if (depth > 0) {
                     std::vector<View*> v;
@@ -373,8 +391,7 @@ int main(int argc, char** argv) {
         for (int c; f && (c = getc(f)) != EOF;) program += c;
     }
     Settings* settings = fuzz ? nullptr : new Settings();
-    static char nowhere[4096];
-    static char room[sizeof(TreeInfo)];
+    alignas(TreeInfo) static char room[sizeof(TreeInfo)];
     int64_t generation = 1;
     for (int k = 0; k < count; k++) {
         static View* root;
@@ -387,8 +404,10 @@ int main(int argc, char** argv) {
                 else if (rnd(2)) p.setAlpha(rnd(5) / 4.f), v->dirty();
                 else v->record([&](Recorder& c) { content(c, 0, v->w, v->h); });
             }
+            if (!icons.empty() && rnd(2)) change(icons[rnd(icons.size())], true);
+            if (!icons.empty() && rnd(2)) all[rnd(all.size())]->record([&](Recorder& c) { change(icons[0], false), c.list->appendVD(icons[0], SkMatrix()); });  // it only turns out to be changed when hwui takes over the new list
         } else if (fuzz) {
-            all.clear();
+            all.clear(), icons.clear();
             seed = k * 7919 + 1;
             receiver = false;
             root = new View(0, 0, 640, 360);
@@ -405,13 +424,14 @@ int main(int argc, char** argv) {
             ripple(canvas, program.c_str(), k);
             canvas->restore();
         }
-        TreeInfo& tree = *(TreeInfo*)memset(room, 0, sizeof room);
+        static char context[1 << 16];  // without a window: hwui says then that it is as large as can be
+        TreeInfo& tree = *new (room) TreeInfo(TreeInfo::MODE_FULL, *(renderthread::CanvasContext*)context);
+        tree.prepareTextures = false;
         DamageAccumulator damage;
         tree.mode = TreeInfo::MODE_FULL, tree.runAnimations = true, tree.damageAccumulator = &damage, tree.damageGenerationId = ++generation, tree.disableForceDark = 1;
-        *(void**)&tree.canvasContext;
-        *(void**)((char*)&tree.prepareTextures + 4 - ((uintptr_t)&tree.prepareTextures & 3)) = nowhere;
-        const_cast<SkISize&>(tree.screenSize) = {640, 360};
         if (!tap) root->node->prepareTree(tree);
+        unsigned seen = 0;  // for which icons hwui says that their change will be drawn
+        for (unsigned i = 0; i < icons.size(); i++) seen |= icons[i]->mWillBeConsumed << i, icons[i]->mWillBeConsumed = icons[i]->mCache.dirty = false;
         SkRect dirty;
         damage.finish(&dirty);
         canvas->save();
@@ -426,7 +446,7 @@ int main(int argc, char** argv) {
         } else {
             uint64_t sum = 14695981039346656037ull;
             for (int i = 0; i < 640 * 360; i++) sum = (sum ^ pixels[i]) * 1099511628211ull;
-            printf("%d %016llx damage %g %g %g %g\n", k, (unsigned long long)sum, dirty.fLeft, dirty.fTop, dirty.fRight, dirty.fBottom);
+            printf("%d %016llx damage %g %g %g %g icons %x\n", k, (unsigned long long)sum, dirty.fLeft, dirty.fTop, dirty.fRight, dirty.fBottom, seen);
             if (argc > 4 && k == count - 1) {
                 FILE* f = fopen(argv[4], "wb");
                 fprintf(f, "P6 640 360 255\n");
