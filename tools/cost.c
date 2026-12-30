@@ -58,7 +58,7 @@ static struct cpu {
 
 	struct count *now;
 	u64 ns, random;
-	u32 thread, line, code_line, page, written;
+	u32 thread, line, code_line, page, code_page, written;
 	int busy;
 	u64 since, worked;	/* host time of this processor's last start, and how long it has run */
 	struct seen *seen;	/* by the number of the block */
@@ -235,7 +235,7 @@ static void switched(unsigned v, void *none)
 
 	thread_of(reg(v, 0));	/* the last name counts: a new process gets its own late */
 	k = thread_of(reg(v, 2));
-	if (threads[k].tgid != threads[c->thread].tgid) c->page = ~0;
+	if (threads[k].tgid != threads[c->thread].tgid) c->page = c->code_page = ~0;
 	c->space = threads[k].tgid; c->thread = k; c->line = c->code_line = ~0;
 	if (wanted != counting) qemu_plugin_reset(me, change, NULL);
 }
@@ -297,6 +297,33 @@ static int first(struct cpu *c, u32 *cache, int ways, u32 line)
 	return 0;
 }
 
+static u32 mix(u32 a, u32 b) { a = (a ^ b * 40503u) * 2654435761u; return a ^ a >> 15; }
+
+/*
+ * Another page. The TLB has 128 entries for code and data together, two for each place. The kernel's own memory is mapped in pieces of 1 MB. What the TLB does not know is read from the tables in memory, through the
+ * second cache like everything else: an entry for the MB, and one for the page. Where the tables lie is made up, the plugin does not see it, but not which entries share a line.
+ */
+static u32 look_up(struct cpu *c, struct count *n, u32 address)
+{
+	int piece = address >= 0xc0000000 && address < 0xe0000000;
+	u32 space = address < 0xbf000000 ? c->space : 0, key = (address >> 12 & (piece ? ~0xffu : ~0u)) ^ space << 20, *w = &c->walk[(address >> (piece ? 20 : 12)) % (WALKS / 2) * 2], ns = price.walk;
+
+	if (w[0] == key) return 0;
+	if (w[1] == key) { w[1] = w[0]; w[0] = key; return 0; }
+	w[1] = w[0]; w[0] = key;
+	n->walks++;
+	for (int level = 0; level < 2 - piece; level++) {
+		u32 line = level ? 0x20000000 + (mix(space, address >> 21) & 0xfffff) * 128 + 64 + (address >> 15) % 64 : 0x10000000 + (mix(space, 0) & 0x3ffff) * 512 + (address >> 23);
+		switch (below(line, 0)) {
+		case 0: n->near++; ns += price.near; break;
+		case 1: n->ahead++; ns += price.ahead; break;
+		default: n->far++; ns += price.far;
+		}
+	}
+	c->ns += ns;
+	return ns;
+}
+
 static inline void fetch(struct cpu *c, struct count *n, u32 line)
 {
 	u32 ns;
@@ -354,7 +381,9 @@ static void run(unsigned v, void *data)
 	if (b->pc >> 5 == 0xffff0000 >> 5) { c->ns += price.trap; n->jumps += price.trap; }	/* the vectors */
 	n->runs++;
 	c->ns += (b->instructions + b->words + b->waits) * price.instruction + b->divides * price.divide;
+	if (n->pc >> 12 != c->code_page) { c->code_page = n->pc >> 12; c->straight += look_up(c, n, n->pc); }
 	for (u32 k = 0; k < b->lines; k++) fetch(c, n, b->line + k);
+	if (b->lines2) { c->code_page++; c->straight += look_up(c, n, c->code_page << 12); }
 	for (u32 k = 0; k < b->lines2; k++) fetch(c, n, b->line2 + k);
 }
 
@@ -371,13 +400,7 @@ static void touch(unsigned v, qemu_plugin_meminfo_t info, u64 address, void *non
 	h = qemu_plugin_get_hwaddr(info, address);
 	if (!h || qemu_plugin_hwaddr_is_io(h)) return;
 	line = qemu_plugin_hwaddr_phys_addr(h) >> 5;
-	if (address >> 12 != c->page) {
-		u32 page = c->page = address >> 12, key = page ^ (address < 0xc0000000 ? c->space << 20 : 0), *w = &c->walk[page % (WALKS / 2) * 2];
-		if (w[0] != key) {
-			if (w[1] != key) { n->walks++; c->ns += price.walk; }
-			w[1] = w[0]; w[0] = key;
-		}
-	}
+	if (address >> 12 != c->page) { c->page = address >> 12; look_up(c, n, address); }
 	if (first(c, c->data, 4, line)) return;
 	if (store) {
 		int next = line - c->written < 3;	/* one line after the other, as memset does it */
@@ -655,7 +678,7 @@ static void change(void *none)
 			c->seen = mmap(0, sizeof(struct seen) * BLOCKS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 			c->ns = 0; n_blocks = 0;
 		}
-		c->now = NULL; c->line = c->code_line = c->page = ~0; c->last = NULL; c->straight = c->ns; c->fetched = 0;
+		c->now = NULL; c->line = c->code_line = c->page = c->code_page = ~0; c->last = NULL; c->straight = c->ns; c->fetched = 0;
 	}
 	qemu_plugin_register_vcpu_init_cb(me, begin, NULL);
 	qemu_plugin_register_vcpu_tb_trans_cb(me, translate, NULL);

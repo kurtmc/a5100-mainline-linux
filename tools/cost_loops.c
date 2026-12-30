@@ -29,6 +29,27 @@ static uint32_t place[64] __attribute__((aligned(64)));
 	printf("%-52s %7.2f\n", name, best); \
 } while (0)
 
+/* Reads in pages out of order: what the tables of pages cost. All of them are the same page of zeros, so the data itself is always in the first cache. The entries for 8 pages next to each other share a line of the table; with 32 KB between them each has its own */
+static void pages(int n, int apart, const char *what)
+{
+	char *m = mmap(NULL, (size_t)n * apart, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	uint32_t *at = malloc(n * sizeof *at), x = 0;
+	int rounds = n < 30000 ? 30000 / n : 1;
+	double t, best = 1e18;
+
+	if (m == MAP_FAILED || !at) { printf("%s: no memory\n", what); return; }
+	for (int k = 0; k < n; k++) at[k] = (uint32_t)(uintptr_t)m + k * (uint32_t)apart + k * 7 % 128 * 32;
+	for (int k = n - 1; k > 0; k--) { int j = rand() % (k + 1); uint32_t y = at[k]; at[k] = at[j]; at[j] = y; }
+	for (int k = 0; k < 4; k++) {	/* the first round only makes the entries */
+		t = now();
+		for (int i = 0; i < rounds; i++) for (int j = 0; j < n; j++) x = *(volatile uint32_t *)(uintptr_t)(at[j] + x);
+		t = (now() - t) / rounds / n;
+		if (k && t < best) best = t;
+	}
+	printf("%-52s %7.2f\n", what, best);
+	munmap(m, (size_t)n * apart); free(at);
+}
+
 /* A walk through lines out of order: as data, where each address comes from the line before, and as code, where each line has a jump to the next one */
 static void walk(uint32_t *m, int kb, int code)
 {
@@ -103,5 +124,9 @@ int main(void)
 	uint32_t *m = mmap(0, 4 << 20, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (m == MAP_FAILED) { puts("no memory that can be written and run"); return 1; }
 	for (int code = 0; code < 2; code++) for (int kb = 16; kb <= 4096; kb *= 16) walk(m, kb, code);
+	pages(8, 4096, "a read in another page, 8 pages");
+	pages(100, 4096, "a read in another page, 100 pages");
+	pages(2048, 4096, "a read in another page, 2048 pages");
+	pages(32768, 32768, "a read in another page, 32768 pages far apart");
 	return 0;
 }
