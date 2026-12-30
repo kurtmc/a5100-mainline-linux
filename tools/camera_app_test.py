@@ -443,7 +443,7 @@ class Machine:
             time.sleep(0.3)
 
     def shows(self, line, seconds):
-        """Waits inside the machine until the app says this. Asked from outside, each answer takes some seconds on a busy computer, and a photo is only shown for 5."""
+        """Waits inside the machine until the app says this. Asked from outside, each answer takes some seconds on a busy computer."""
         return "seen" in self.shell(f"end=$(($(date +%s) + {seconds * PATIENCE})); until dumpsys activity {APP}/.CameraActivity | grep -q '{line}' && echo seen; do [ $(date +%s) -gt $end ] && break; done", seconds + 10)
 
     def say(self, case, faults):
@@ -548,15 +548,17 @@ class Machine:
         faults = []
         for end, want, by, seconds in ("", "PICTURE", 1, 12), ("right", "DIAL iso", 2, 5):  # it is shown for 5 s, and for 10 s
             self.start(pick("P", review=by) + ["CAMERA"])
-            if not self.shows("reviewing: true", 25):
+            if not self.shows("reviews: 1", 25):
                 faults.append("no photo to see")
             if end:
                 self.key(end, True, False)
             if wrong := self.after([], dict(reviewing="false", open=want), seconds):
                 faults.append(f"after {end or 'waiting'}: {wrong}")
+        taken = len(self.printed())
         self.start(pick("P", review=-1) + ["CAMERA"])
-        if self.shows("reviewing: true", 12):
-            faults.append("a photo is shown, but it is off")
+        self.come(taken + 1)
+        if wrong := self.after([], dict(unsaved="0", reviews="0"), 20):
+            faults.append(f"it is off: {wrong}")
         return self.say("review", faults)
 
     def press(self, steps, seconds=20):
