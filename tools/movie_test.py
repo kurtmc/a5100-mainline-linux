@@ -72,9 +72,9 @@ def look(data, long):
         f.flush()
         about = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_packets", "-of", "json", f.name], capture_output=True, text=True).stdout)
         got = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-map", "0:v", "-fps_mode", "passthrough", "-enc_time_base", "1/90000", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True)
-        heard = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-map", "0:a?", "-map", "0:v", "-f", "null", "-"], capture_output=True)
-    if got.stderr or got.returncode or heard.stderr:
-        raise Wrong("ffmpeg: " + (got.stderr + heard.stderr).decode()[:300])
+        heard = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-map", "0:a?", "-f", "wav", "-"], capture_output=True).stderr if len(about["streams"]) > 1 else b""
+    if got.stderr or got.returncode or heard:
+        raise Wrong("ffmpeg: " + (got.stderr + heard).decode()[:300])
     s = about["streams"]
     if len(s) == 2:  # with sound, if the machine has a microphone
         end = float(s[1]["start_time"]) + float(s[1]["duration"])
