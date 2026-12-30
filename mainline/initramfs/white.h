@@ -98,12 +98,20 @@ static inline struct lights white_lights(int need)
 	return (struct lights){ { -400 + day * 2 / 3, -58 }, { 480, 161 - day / 8 } };	/* 2700 K, and in the open 4500 K, to 7800 K. Bluer light is rare, and a blue wall is not */
 }
 
-/* Can this point be grey? The picture has gains with the hue "now". */
+/*
+ * Can this point be grey? The picture has gains with the hue "now". GREY: yes. PERHAPS: only if these gains are far off, for a much warmer light. Then all colours look stronger than they are, the more the
+ * darker the picture is: a white wall under a light bulb seems to need a change of up to 1.5 times what it needs. And it seems to be less green than any light, which is why more of that is allowed the further the change goes.
+ */
+enum { COLOURED, PERHAPS, GREY };
 static inline int white_grey(const struct lights *l, struct hue now, int y, int u, int v)
 {
-	int warm = HUE_WARM(u, v) + now.warm * y, off = HUE_OFF(u, v) + now.off * y;
+	int change = HUE_WARM(u, v), warm = change + now.warm * y, off = HUE_OFF(u, v) + now.off * y;
 
-	return warm >= l->least.warm * y && warm <= l->most.warm * y && off >= l->least.off * y && off <= l->most.off * y;
+	if (off > l->most.off * y)
+		return COLOURED;
+	if (warm >= l->least.warm * y && warm <= l->most.warm * y && off >= l->least.off * y)
+		return GREY;
+	return change < -STOP * y && warm - change / 2 >= l->least.warm * y && off >= l->least.off * y + change * 5 / 8 ? PERHAPS : COLOURED;
 }
 
 /* The hue that makes these points grey */
@@ -115,15 +123,24 @@ static inline struct hue white_of(const struct tint *t, struct hue now)
 	return (struct hue){ now.warm + ratio(warm, bright), now.off + ratio(off, bright) };
 }
 
-/* The automatic white balance after one more measurement. t: the points that can be grey, of 3600. hue: of the gains that they had. If one colour fills the picture there are none, and what was found before is the best guess. */
-static inline struct white white_next(struct white w, const struct tint *t, struct hue hue, const struct lights *l)
+/*
+ * The automatic white balance after one more measurement. t: the points that can be grey, of 3600. hue: of the gains that they had. If one colour fills the picture there are none, and what was found before is the best guess.
+ * perhaps: those that can be grey if that guess is far off, 0: it is not. They count if there are many, as light falls on everything. They show the way, and half of it is enough until the others are found.
+ */
+#define WHITE_FEW	72	/* fewer grey points than this say nothing */
+#define WHITE_LOST	25	/* measurements, 5 s. If nothing was grey for so long, the light may be another one. A wooden table in front of the camera is no reason to doubt what was found a moment ago */
+static inline struct white white_next(struct white w, const struct tint *t, const struct tint *perhaps, struct hue hue, const struct lights *l)
 {
 	struct hue is = white_hue(w), to = { up_to(is.warm, l->least.warm, l->most.warm), up_to(is.off, l->least.off, l->most.off) };
 
 	if (__builtin_abs(to.warm - is.warm) > STOP / 2)	/* from a room into the sun: that light is not there any more, and it makes other colours so wrong that nothing looks grey */
 		return white_gains((struct hue){ (l->least.warm + l->most.warm) / 2, 0 });
-	if (t->count >= 72)
+	if (t->count >= WHITE_FEW) {
 		to = white_of(t, hue);
+	} else if (perhaps && perhaps->count >= 360) {
+		to = white_of(perhaps, hue);
+		to = (struct hue){ up_to((to.warm + hue.warm) / 2, l->least.warm, l->most.warm), up_to(to.off, l->least.off, l->most.off) };
+	}
 	if (white_near(to, is))
 		return w;
 	return white_gains((struct hue){ is.warm + (to.warm - is.warm) * 3 / 4, is.off + (to.off - is.off) * 3 / 4 });
