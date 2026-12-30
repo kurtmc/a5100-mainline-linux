@@ -148,6 +148,7 @@ int main(int n, char **a)
 		memset((void *)l->state.bars, 0, sizeof(l->state.bars));
 		for (unsigned i = 0; i < W * H; i += 97)
 			l->state.bars[((uint8_t *)l)[LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES) + i * 2 + 1] / 4]++;
+		l->picture_us[(count + 1) % LIVE_PICTURES] = now_ms() * 1000;
 		__sync_synchronize();
 		l->newest = ++count;
 	}

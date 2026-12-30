@@ -2,11 +2,13 @@
 """Works the camera app in the emulator with its buttons, and compares what the stand-in for the camera (mainline/android/camera/stand_in.c) prints for each photo with what was set.
 
 camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, started with a.camera=test. The app starts from its first settings for each case, so the cases do not depend on each other.
-The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong."""
+The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong.
+The cases "movie.." are in movie_test.py."""
 import os, re, subprocess, sys, tempfile, time
 from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
+import movie_test
 
 APP = "local.a5100.camera"
 # After Menu: the settings in the order of the app's list, and the modes in which each counts. M with ISO Auto.
@@ -25,6 +27,7 @@ ORDER = [
     ("info", "Auto P A S M"),
     ("grid", "Auto P A S M"),
     ("shape", "Auto P A S M"),
+    ("movie", "Auto P A S M"),
     ("size", "Auto P A S M"),
     ("quality", "Auto P A S M"),
 ]
@@ -86,6 +89,10 @@ class Machine:
     def shell(self, command, seconds=30):
         quoted = command.replace("'", "'\\''")
         return a.shell(self.name, f"nsenter -t {a.INIT} -r -m -p -i -u -S 2000 -G 2000 /system/bin/sh -c '{a.ENVIRONMENT} {quoted}'", seconds)[1]
+
+    def beside(self, command, seconds=30):
+        """In the system around Android"""
+        return a.shell(self.name, command, seconds)[1]
 
     def printed(self):
         text = open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
@@ -150,6 +157,6 @@ if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
     m.android(f"pm grant {APP} android.permission.CAMERA")
-    results = [getattr(m, c)() if c in ("closer", "peaking") else m.run(c) for c in sys.argv[2:] or [*CASES, "closer", "peaking"]]
+    results = [getattr(m, c)() if c in ("closer", "peaking") else movie_test.CASES[c](m) if c in movie_test.CASES else m.run(c) for c in sys.argv[2:] or [*CASES, "closer", "peaking", *movie_test.CASES]]
     print(f"{sum(results)} of {len(results)} good")
     sys.exit(not all(results))

@@ -53,8 +53,9 @@ import java.util.Locale;
  *   centre     where to focus. With the area "Spot" the arrows then move it. With focus by hand: a part of the picture 2 and 4 times larger, which the arrows move
  *   ?          the last dial. In a dial, up and down go to the next one. Closes whatever is open
  *   Menu       all settings
+ *   movie      starts a movie and ends it. Photos, the menu and playback have to wait meanwhile
  */
-public class CameraActivity extends Activity implements SurfaceHolder.Callback {
+public class CameraActivity extends Activity implements SurfaceHolder.Callback, Movie.Owner {
     static final String TAG = "a5100";
     static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
     private static final int FAST_IN = 202, FAST_OUT = 203; // the zoom lever pushed all the way, see keys-zoom.kl
@@ -69,6 +70,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private Views.Dial dial;
     private Views.Marks marks;
     private Views.Menu menu;
+    private Movie movie;
     private String id;
     private CameraDevice camera;
     private CameraCaptureSession session;
@@ -124,6 +126,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         dial = new Views.Dial(this, this::changed);
         marks = new Views.Marks(this, settings);
         menu = new Views.Menu(this, settings, this::changed, new String[] {"Playback", "Android"}, this::playback, this::goHome);
+        movie = new Movie(this, this);
+        movie.setOnClickListener(v -> film(false));
         marks.setOnTouchListener(this::touchPicture);
         lastDial = settings.iso;
         FrameLayout all = new FrameLayout(this);
@@ -131,6 +135,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         put(all, live, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, marks, LIVE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, strip, FREE_WIDTH, Views.Strip.HEIGHT, 0, 0);
+        put(all, movie, Movie.WIDTH, Movie.HEIGHT, 8, Views.Strip.HEIGHT + 8);
         put(all, dial, FREE_WIDTH, Views.Dial.HEIGHT, 0, LIVE_HEIGHT - Views.Dial.HEIGHT);
         put(all, menu, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, column, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, FREE_WIDTH, 0);
@@ -249,6 +254,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void stop() {
+        film(false);
         session = null;
         preview = null;
         if (camera != null) camera.close();
@@ -356,7 +362,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             marks.seconds(0);
             return;
         }
-        if (session == null || busy || !waiting.isEmpty()) return;
+        if (session == null || busy || !waiting.isEmpty() || filming()) return;
         close();
         int d = settings.drive.value();
         if (d == Settings.TIMER_2 || d == Settings.TIMER_10) {
@@ -477,13 +483,48 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
     }
 
+    // Movies
+
+    /** Says so, if a movie is being made. */
+    private boolean filming() {
+        if (movie.running()) column.say("recording");
+        return movie.running();
+    }
+
+    private void film(boolean yes) {
+        if (movie == null || movie.running() == yes) return;
+        if (yes && (busy || countdown > 0 || !waiting.isEmpty())) column.say("photo first");
+        else if (yes && session != null) {
+            close();
+            column.say(movie.start(settings.movie.value()) ? "" : "card full");
+        } else if (!yes) {
+            movie.stop();
+            column.say("");
+        }
+        settings.filming = movie.running();
+        tell();
+    }
+
+    @Override
+    public void movieStopped(String why) {
+        settings.filming = false;
+        tell();
+        column.say(why);
+    }
+
+    @Override
+    public void movieSaved(Uri uri, Bitmap small) {
+        lastPhoto = uri;
+        if (small != null) column.last(small);
+    }
+
     // Settings
 
     /** Another value was chosen. */
     private void changed() {
         settings.shift = 0;
         show();
-        if (dial.of() == settings.distance && settings.assist.value() != 0 && !looking) {
+        if (dial.of() == settings.distance && settings.assist.value() != 0 && !looking && !movie.running()) {
             settings.closer = 2;
             main.removeCallbacks(allAgain);
             main.postDelayed(allAgain, CLOSER_AFTER_WHEEL);
@@ -580,6 +621,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void playback() {
+        if (filming()) return;
         Intent i = new Intent(this, PhotosActivity.class);
         startActivity(lastPhoto == null ? i : i.setData(lastPhoto));
     }
@@ -647,6 +689,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private void centre() {
         if (menu.isOpen()) menu.press();
         else if (settings.counts(settings.distance) && (dial.of() == null || dial.of() == settings.distance)) {
+            if (filming()) return; // the movie shows what live view shows
             int next = !looking ? 2 : settings.closer == 2 ? 4 : 1;
             look(next);
             looking = next > 1;
@@ -686,12 +729,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             case KeyEvent.KEYCODE_ZOOM_IN: if (first) zoom(event.getScanCode() == FAST_IN ? 2 : 1); return true;
             case KeyEvent.KEYCODE_ZOOM_OUT: if (first) zoom(event.getScanCode() == FAST_OUT ? -2 : -1); return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: if (first) playback(); return true;
-            case KeyEvent.KEYCODE_MEDIA_RECORD: if (first) column.say("no video yet"); return true;
+            case KeyEvent.KEYCODE_MEDIA_RECORD: if (first) film(!movie.running()); return true;
             case KeyEvent.KEYCODE_BACK:
                 if (first && !close()) pick(settings.counts(lastDial) ? lastDial : settings.drive);
                 return true;
             case KeyEvent.KEYCODE_MENU:
-                if (!first) return true;
+                if (!first || filming()) return true;
                 boolean open = menu.isOpen();
                 close();
                 menu.open(!open);

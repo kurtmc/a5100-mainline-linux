@@ -53,6 +53,7 @@ struct live_shared {
 	unsigned int widest, narrowest;			/* the lens, as above */
 	unsigned int focal_least, focal_most, closest;	/* closest: thousandths of a dioptre */
 	volatile unsigned int newest;		/* counts pictures. The last complete one is number newest % LIVE_PICTURES. 0: none yet */
+	volatile unsigned int picture_us[LIVE_PICTURES];	/* when each of them was complete, by a clock that nobody sets */
 	volatile struct live_state state;
 	/* The service writes these. */
 	volatile unsigned int wanted;		/* counts up while somebody looks at live view */

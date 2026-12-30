@@ -348,6 +348,7 @@ class Hardware {
     }
 };
 static Hardware hardware;
+#include "film.h"
 
 // What an app asks for, in the camera program's words
 
@@ -836,5 +837,6 @@ int main() {
     int e = AServiceManager_addService(provider->asBinder().get(), "android.hardware.camera.provider.ICameraProvider/internal/0");
     SAY("service started: %d", e);
     if (e) return 1;
+    std::thread([] { static Film film; film.run(); }).detach();
     ABinderProcess_joinThreadPool();
 }

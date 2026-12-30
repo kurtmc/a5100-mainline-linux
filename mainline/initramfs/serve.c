@@ -52,6 +52,7 @@ static void copier(volatile int *copy)
 		ready = now_us();
 		to = (unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE);
 		copy_lines(to, cached && !picture_fresh(COLOUR, COLOUR_SIZE) ? cached : small_picture, COLOUR_SIZE);
+		shared->picture_us[next % LIVE_PICTURES] = ready;
 		__sync_synchronize();
 		shared->newest = next;
 		*copy = 0;

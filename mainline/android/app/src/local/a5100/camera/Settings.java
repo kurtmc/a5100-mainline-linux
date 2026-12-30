@@ -45,6 +45,8 @@ final class Settings {
     final boolean canFocus, canZoom, canFlash, canAperture;
     private final SharedPreferences saved;
     private final int width, height;
+    final Setting movie;
+    boolean filming; // a movie is being made
     int spotX = 500, spotY = 500; // thousandths of the picture
     int closer = 1, closerX = 500, closerY = 500; // live view shows a part this many times larger, around this place in thousandths
     boolean wheelIsAperture; // mode M: the wheel turns the aperture, not the time
@@ -118,6 +120,7 @@ final class Settings {
         info = add("info", "Display", new int[] {DETAILS, HISTOGRAM, PLAIN}, new String[] {"All", "Histogram", "Picture only"}, DETAILS);
         grid = add("grid", "Grid lines", new int[] {0, 1, 2}, new String[] {"Off", "Thirds", "Squares"}, 0);
         shape = add("shape", "Aspect ratio", new int[] {0, 3376}, new String[] {"3:2", "16:9"}, 0); // the lines of the photo, 0: all. Live view shows 16:9
+        movie = add("movie", "Movie quality", new int[] {10, 5}, new String[] {"High 10M", "Standard 5M"}, 10); // Mbit/s at most
         size = add("size", "Image size", new int[] {0, 1}, new String[] {"L 24M", "S 6M"}, 0);
         quality = add("quality", "Quality", new int[] {95, 85}, new String[] {"Fine", "Standard"}, 95);
         spotX = saved.getInt("spotX", 500);
@@ -183,7 +186,7 @@ final class Settings {
         b.set(KELVIN, byHand ? kelvin.value() : 0);
         b.set(CaptureRequest.CONTROL_AWB_MODE, byHand || !counts(white) ? CaptureRequest.CONTROL_AWB_MODE_AUTO : white.value());
         if (!canFocus) return;
-        int f = focus.value();
+        int f = filming && focus.value() == FOCUS_ONCE ? FOCUS_FOLLOW : focus.value();
         b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_ONCE ? CaptureRequest.CONTROL_AF_MODE_AUTO : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_OFF);
         if (f == FOCUS_BY_HAND) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, distance.value() / 1000f);
         b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[] {focusRegion()});
