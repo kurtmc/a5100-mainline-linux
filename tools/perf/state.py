@@ -45,9 +45,11 @@ def after(words, word):
     return words[words.index(word) + 1]
 
 
-def about(name, to):
-    """From which files, to compare with one's own"""
+def about(to, of):
+    """From which files, to compare with one's own. A machine that was loaded has the files of the state it came from"""
     git = lambda *a: subprocess.run(["git", "-C", ROOT, *a], capture_output=True, text=True).stdout.strip()
+    if of:
+        return open(f"{to}.about", "w").write(f"saved {time.strftime('%F %T')}, workspace {os.path.basename(ROOT)}, from a machine that was loaded from {of}:\n{open(f'{of}.about').read()}")
     card = f"{AT}/card"
     sums = subprocess.run(["md5sum", *sorted(f for f in os.listdir(card) if f != "data.img")], cwd=card, capture_output=True, text=True).stdout
     open(f"{to}.about", "w").write(f"saved {time.strftime('%F %T')}, workspace {os.path.basename(ROOT)}, commit {git('rev-parse', '--short', 'HEAD')}, changed files: {git('status', '--short', '-uno') or 'none'}\n{git('log', '--oneline', '-8')}\nThe card (md5):\n{sums}")
@@ -72,12 +74,20 @@ def save(name, to, end):
         sys.exit(f"{name} does not run")
     ask = qmp(name)
     ran = ask("query-status")["running"]  # else it stands still because other machines have their turn
+    gpu, own = f"{AT}/{name}-gpu", f"{AT}/{name}.img"
+    of, registers, chip = None, f"{gpu}/REGISTERS", f"{ROOT}/build/gpu/fake_gpu_host"
+    if "-incoming" in words:  # this machine came from a saved state itself
+        at = words.index("-incoming")
+        of = words[at + 1][len("file:"):-len(".memory")]
+        registers, chip = f"{of}.registers", f"{of}.chip"
+        del words[at:at + 2]
+    kept = not any("snapshot=on" in w for w in words)
+    words = [f"if=none,id=d,file={own},format=raw" if w.startswith("if=none,id=d,") else w for w in words]
     json.dump(words, open(f"{to}.words", "w"))
-    gpu = f"{AT}/{name}-gpu"
-    for path, end_ in ((after(words, "-kernel"), "kernel"), (after(words, "-initrd"), "initrd"), (after(words, "-dtb"), "dtb"), (f"{gpu}/REGISTERS", "registers"), (f"{ROOT}/build/gpu/fake_gpu_host", "chip")):
+    for path, end_ in ((after(words, "-kernel"), "kernel"), (after(words, "-initrd"), "initrd"), (after(words, "-dtb"), "dtb"), (registers, "registers"), (chip, "chip")):
         if os.path.realpath(path) != os.path.realpath(f"{to}.{end_}"):
             shutil.copy(path, f"{to}.{end_}")
-    about(name, to)
+    about(to, of)
     # Whoever lets machines take turns would start this one again in the middle. They use its other monitor, which listens to one at a time: as long as this holds it, they get no answer and leave the machine as it is
     line = socket.socket(socket.AF_UNIX)
     line.settimeout(20)
@@ -85,13 +95,30 @@ def save(name, to, end):
     line.recv(100)
     ask("stop")
     try:
+        if kept:
+            copy(own, f"{to}.disk")
+        else:  # its card is the file of the state that it was loaded from, and what it wrote is in a file without a name: only QEMU can put them together. Not with drive-backup: that takes its target for a temporary file, too, and deletes it at the end
+            size = next(b["inserted"]["image"]["virtual-size"] for b in ask("query-block") if b["device"] == "d")
+            with open(f"{to}.disk", "wb") as f:
+                f.truncate(size)
+            ask("blockdev-add", driver="raw", file={"driver": "file", "filename": f"{to}.disk"}, **{"node-name": "saved"})
+            ask("blockdev-backup", device="d", target="saved", sync="full", **{"job-id": "disk", "auto-dismiss": False})
+            while (job := next(j for j in ask("query-jobs") if j["id"] == "disk"))["status"] != "concluded":
+                time.sleep(0.2)
+            ask("job-dismiss", id="disk")
+            ask("blockdev-del", **{"node-name": "saved"})
+            copy(f"{to}.disk", f"{to}.small")  # without the empty 5 GB, which QEMU has written, too
+            os.replace(f"{to}.small", f"{to}.disk")
+            if job.get("error"):
+                sys.exit(f"the disk was not written: {job['error']}")
         ask("migrate", uri=f"file:{to}.memory")
         migrated(ask)
-        if not end:
-            copy(f"{AT}/{name}.img", f"{to}.disk")
         if ask("query-status")["running"]:  # whoever lets machines take turns has let this one go on: its disk is already newer than its memory
             os.remove(f"{to}.memory")
             sys.exit("the machine was started again meanwhile. Nothing is saved, try again")
+        for what in "disk", "memory":  # before anything is ended
+            if not os.path.exists(f"{to}.{what}") or os.stat(f"{to}.{what}").st_blocks < 100 << 11:
+                sys.exit(f"{to}.{what} is missing or has less than 100 MB: the state is not saved, the machine goes on")
     except BaseException:
         if ran:
             ask("cont")
@@ -99,8 +126,8 @@ def save(name, to, end):
     if end:
         ask("quit")
         time.sleep(2)
-        copy(f"{AT}/{name}.img", f"{to}.disk")  # not renamed: FILE may be on another disk
-        os.remove(f"{AT}/{name}.img")
+        if kept:
+            os.remove(own)
     elif ran:
         ask("cont")
     line.close()
