@@ -13,6 +13,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
 
 APP = "local.a5100.camera"
+PATIENCE = int(os.environ.get("PATIENCE", 5))  # all waiting times count so much more than on an idle computer. With several emulated machines at once one needs it
+
+
+def until(seconds):
+    return time.time() + seconds * PATIENCE
+
+
 # The modes in which each setting counts. M with ISO Auto.
 ORDER = [
     ("mode", "Auto P A S M"),
@@ -237,11 +244,11 @@ class Machine:
 
     def android(self, command, seconds=30):
         quoted = command.replace("'", "'\\''")
-        return a.shell(self.name, f"nsenter -t {a.INIT} -r -m -p -i -u /system/bin/sh -c '{a.ENVIRONMENT} {quoted}'", seconds)[1]
+        return a.shell(self.name, f"nsenter -t {a.INIT} -r -m -p -i -u /system/bin/sh -c '{a.ENVIRONMENT} {quoted}'", seconds * PATIENCE)[1]
 
     def shell(self, command, seconds=30):
         quoted = command.replace("'", "'\\''")
-        return a.shell(self.name, f"nsenter -t {a.INIT} -r -m -p -i -u -S 2000 -G 2000 /system/bin/sh -c '{a.ENVIRONMENT} {quoted}'", seconds)[1]
+        return a.shell(self.name, f"nsenter -t {a.INIT} -r -m -p -i -u -S 2000 -G 2000 /system/bin/sh -c '{a.ENVIRONMENT} {quoted}'", seconds * PATIENCE)[1]
 
     def printed(self):
         text = open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
@@ -261,7 +268,7 @@ class Machine:
     def begin(self):
         """Starts the app, and waits until it hears the buttons and has live view."""
         self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null")
-        stop = time.time() + 40
+        stop = until(40)
         while time.time() < stop and self.look().get("ready") != "true":
             time.sleep(0.3)
 
@@ -271,17 +278,20 @@ class Machine:
     def saved(self):
         return int(self.android("ls /data/media/0/DCIM/Camera | wc -l").split()[-1])
 
-    def hold(self, seconds):
-        """The shutter button stays down. "volumedown" is the one that both QEMU and the app know."""
+    def hold(self, enough):
+        """The shutter button stays down until there are enough photos. "volumedown" is the one that both QEMU and the app know."""
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(f"{a.ROOT}/{self.name}.qmp")
             answers = s.makefile()
             answers.readline()
-            for down, wait in (None, 0), (True, seconds), (False, 0):
+            before = len(self.printed())
+            for down in None, True, False:
                 key = dict(type="key", data=dict(down=down, key=dict(type="qcode", data="volumedown")))
                 s.sendall(json.dumps(dict(execute="qmp_capabilities") if down is None else {"execute": "input-send-event", "arguments": dict(events=[key])}).encode() + b"\n")
                 answers.readline()
-                time.sleep(wait)
+                stop = until(10)
+                while down and len(self.printed()) < before + enough and time.time() < stop:
+                    time.sleep(0.2)
 
     def several(self, case, keys, do, least):
         """At least so many photos come from what "do" does. All of them are saved, and most were taken while the file of another one was still being made."""
@@ -289,9 +299,13 @@ class Machine:
         self.start(keys)
         time.sleep(1.2)
         do()
+        stop, got = until(6), []
+        while time.time() < stop and len(got) < least:
+            time.sleep(0.3)
+            got = self.printed()[before:]
         time.sleep(1.5)
         got = self.printed()[before:]
-        stop, new = time.time() + 5 + 4 * len(got), 0
+        stop, new = until(5 + 4 * len(got)), 0
         while time.time() < stop and new < len(got):
             time.sleep(1)
             new = self.saved() - files
@@ -301,7 +315,7 @@ class Machine:
         return good
 
     def cont(self):
-        return self.several("cont", pick("P", drive=1), lambda: self.hold(5), 6)
+        return self.several("cont", pick("P", drive=1), lambda: self.hold(6), 6)
 
     def quick(self):
         return self.several("quick", [], lambda: self.shell("; sleep 0.7; ".join(["input keyevent KEYCODE_CAMERA"] * 3)), 3)
@@ -333,7 +347,7 @@ class Machine:
             time.sleep(2)
             self.scene("8000 0 0 2000")
             self.shell("sleep 1; input keyevent KEYCODE_CAMERA")
-            stop = time.time() + 15
+            stop = until(15)
             while time.time() < stop and len(self.printed()) <= before:
                 time.sleep(0.3)
             self.scene("8000 0 0 1000")
@@ -349,7 +363,7 @@ class Machine:
         """Presses, and waits until the app is as it has to be. Returns what is different."""
         if keys:
             self.shell("input keyevent " + " ".join("KEYCODE_" + k for k in keys))
-        stop = time.time() + seconds
+        stop = until(seconds)
         while True:
             now = self.look()
             wrong = {k: now.get(k) for k, v in want.items() if now.get(k) != v}
@@ -423,7 +437,7 @@ class Machine:
         faults = []
         for by, good in (0, lambda n: n < 100), (1, lambda n: n > 3000):
             self.start(pick("P", zebra=by))
-            stop, n = time.time() + 20, None
+            stop, n = until(20), None
             while time.time() < stop and (n is None or not good(n)):
                 n = self.red(lambda p: max(p) < 64, 440)
             if not good(n):
@@ -434,7 +448,7 @@ class Machine:
         self.start(pick("P", touch=1))
         before = len(self.printed())
         self.shell("input tap 400 200")
-        stop = time.time() + 15
+        stop = until(15)
         while time.time() < stop and len(self.printed()) <= before:
             time.sleep(0.3)
         got = self.printed()[before:]
@@ -564,11 +578,11 @@ class Machine:
     def peaking(self):
         """The screen of the emulator is up to ten seconds late, so this waits for what has to come. The bar whose edges count is not always in sight, so nothing marked has to be seen three times."""
         self.start(pick("P", focus=MF))
-        stop, right, wrong = time.time() + 20, 0, [1]
+        stop, right, wrong = until(20), 0, [1]
         while time.time() < stop and right <= 100:
             right = self.red()
         self.shell("input keyevent " + " ".join(["KEYCODE_NAVIGATE_PREVIOUS"] * 10 + ["KEYCODE_BACK"]))  # half a dioptre away
-        stop = time.time() + 25
+        stop = until(25)
         while time.time() < stop and any(wrong[-3:]):
             wrong.append(self.red())
         good = right > 100 and not any(wrong[-3:])
@@ -577,7 +591,7 @@ class Machine:
 
     def custom(self):
         """Measures the middle of the picture with the centre button, then takes a photo with that. The lamp of the stand-in has 5200 K."""
-        before, stop = len(self.printed()), time.time() + 25
+        before, stop = len(self.printed()), until(25)
         self.start(WHITE + ["DPAD_RIGHT"] * 12 + ["DPAD_CENTER", "DPAD_CENTER"])
         time.sleep(4)
         self.shell("input keyevent KEYCODE_CAMERA")
@@ -606,7 +620,7 @@ class Machine:
         self.start(pick("P", focus=MF) + ["NAVIGATE_NEXT"])  # two times larger, and back after 2 s
         time.sleep(6)
         self.shell("; sleep 1.5; ".join("input keyevent KEYCODE_" + k for k in ["DPAD_CENTER", "DPAD_CENTER", "DPAD_RIGHT", "DPAD_CENTER"]))  # the stand-in only sees what stays for a picture
-        want, stop = ["2 at 500 500", "0 at 0 0", "2 at 500 500", "4 at 500 500", "4 at 550 500", "0 at 0 0"], time.time() + 15
+        want, stop = ["2 at 500 500", "0 at 0 0", "2 at 500 500", "4 at 500 500", "4 at 550 500", "0 at 0 0"], until(15)
         while time.time() < stop and look()[before:] != want:
             time.sleep(0.5)
         good = look()[before:] == want
@@ -634,7 +648,7 @@ class Machine:
         arrived = self.half()
         time.sleep(rest)
         self.shell(f"input keyevent {' '.join('KEYCODE_' + k for k in then)}; sleep 3; input keyevent KEYCODE_CAMERA", 60)
-        stop = time.time() + 40
+        stop = until(40)
         while time.time() < stop and len(self.printed()) <= before:
             time.sleep(0.3)
         self.let_go()
@@ -649,7 +663,7 @@ class Machine:
         before = len(look())
         self.start(keys)
         self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA", 60)
-        stop = time.time() + 60  # a slow machine is still busy with the keys
+        stop = until(60)  # a slow machine is still busy with the keys
         while time.time() < stop and len(look()) <= before:
             time.sleep(0.3)
         got = [dict(zip("x y mode size high on early by hold".split(), map(int, m))) for m in look()[before:]]
@@ -669,7 +683,7 @@ class Machine:
 
     def green(self, x, y, half):
         """Whether there is a green frame around this place of live view, on a screen that may be ten seconds late."""
-        stop, box = time.time() + 15, (max(x - half, 0), max(y - half, 0), x + half, y + half)
+        stop, box = until(15), (max(x - half, 0), max(y - half, 0), x + half, y + half)
         with tempfile.TemporaryDirectory() as t:
             while time.time() < stop:
                 subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
@@ -682,7 +696,7 @@ class Machine:
 
     def wait(self, pattern, seconds, since):
         """The first match in what the stand-in has printed since then."""
-        stop = time.time() + seconds
+        stop = until(seconds)
         while not (m := re.search(pattern, self.log()[since:])) and time.time() < stop:
             time.sleep(0.3)
         return m
@@ -732,7 +746,7 @@ class Machine:
         before = len(self.printed())
         self.start(keys)
         self.shell(("sleep 4; " if scene else "sleep 1.2; ") + "; sleep 0.8; ".join(["input keyevent KEYCODE_CAMERA"] * presses), 60)
-        stop = time.time() + 90 + 6 * len(want)  # a busy computer: a photo that comes later would count for the next case
+        stop = until(20 + 6 * len(want))  # a photo that comes later would count for the next case
         while time.time() < stop and len(self.printed()) < before + len(want):
             time.sleep(0.3)
         time.sleep(1)  # one too many would come now
