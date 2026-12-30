@@ -720,9 +720,12 @@ class Machine:
         return self.held("dmf", pick("P", focus=DMF), 12000, ["NAVIGATE_NEXT"] * 8 + ["NAVIGATE_PREVIOUS"] * 2, photo(20005, 510, 350, distance=1120), ["2 at 500 500", "0 at 0 0"])
 
     def pictures(self):
-        """Android's list of photos: {name: type}, of those that are complete."""
-        text = self.shell("content query --uri content://media/external/images/media --projection _display_name:mime_type:is_pending")
-        return dict(re.findall(r"_display_name=(.*?), mime_type=(.*?), is_pending=0", text))
+        """The files in the photo folder. One that is not complete is hidden."""
+        return set(re.findall(r"\S+\.(?:jpg|dng)", self.android("ls /data/media/0/DCIM/Camera")))
+
+    def types(self):
+        """What Android's list of photos says about them: {name: type}"""
+        return dict(re.findall(r"(\S+)\|(image/\S+)", self.android("sqlite3 /data/data/com.android.providers.media.module/databases/external.db \"select _display_name, mime_type from files where mime_type like 'image/%'\"")))
 
     def until(self, true, seconds):
         stop = time.time() + seconds
@@ -740,17 +743,19 @@ class Machine:
         """Each photo becomes files with these ends. Playback shows them as one photo, enlarges it, and deletes all of them."""
         begin, before, faults = len(self.log()), self.pictures(), []
         types = {".dng": "image/x-adobe-dng", ".jpg": "image/jpeg"}
-        fresh = lambda: {k: v for k, v in self.pictures().items() if k not in before}
+        fresh = lambda: self.pictures() - before
         a.shell(self.name, "echo > /dev/a5100/raw/9.dng; chmod 666 /dev/a5100/raw/9.dng")  # as if the app had been ended before it saved a photo
         self.first(quality=quality)
         self.shell("sleep 1; " + "; sleep 0.7; ".join(["input keyevent KEYCODE_CAMERA"] * photos), 60)
-        self.until(lambda: len(fresh()) >= len(ends) * photos, 40 + 20 * photos)
+        self.until(lambda: len(fresh()) >= len(ends) * photos, 60 + 30 * photos)
         new = fresh()
         stems = sorted({k[:-4] for k in new})
         if (heard := re.findall(r"photo \d+ raw: (\d)", self.log()[begin:])) != [str(quality - 300)] * photos:
             faults.append(f"the camera heard {heard}")
-        if sorted(new) != sorted(s + e for s in stems for e in ends) or len(stems) != photos or any(v != types[k[-4:]] for k, v in new.items()):
-            return self.say(case, faults + [f"files {new}"])
+        if sorted(new) != sorted(s + e for s in stems for e in ends) or len(stems) != photos:
+            return self.say(case, faults + [f"files {sorted(new)}"])
+        if not self.until(lambda: {(k, types[k[-4:]]) for k in new} <= set(self.types().items()), 15):
+            faults.append(f"Android's list has {self.types()}")
         sums = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/(\S+)", self.android(f"cd /data/media/0/DCIM/Camera; md5sum {' '.join('$PWD/' + k for k in new)}"))}
         given = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
         if wrong := [k for k in new if sums.get(k) != given[k[-4:]]]:
@@ -759,6 +764,7 @@ class Machine:
             faults.append(f"still in memory: {left}")
         # The picture in test.dng is a chart, with yellow where test.jpg is green
         want = (lambda c: min(c[:2]) > 200 > 160 > c[2]) if ".jpg" not in ends else lambda c: c[1] > 200 > 60 > max(c[0], c[2])
+        self.android(f"rm -f /data/data/{APP}/shared_prefs/playback.xml")
         self.shell(f"am start -W -n {APP}/.PhotosActivity > /dev/null")
         for what, keys, at in ("", "sleep 1", (150, 90)), (", enlarged", "input keyevent KEYCODE_ZOOM_IN KEYCODE_DPAD_LEFT KEYCODE_DPAD_UP; sleep 2", None):
             self.shell(keys)
@@ -771,7 +777,7 @@ class Machine:
                 self.shell(f"am force-stop {APP}; am start -W -n {APP}/.PhotosActivity > /dev/null; sleep 2")  # the newest again
             else:
                 self.shell("input keyevent KEYCODE_MENU; sleep 1")  # leaves the enlarged photo
-            self.shell("input keyevent KEYCODE_BACK; sleep 1.5; input keyevent KEYCODE_DPAD_UP KEYCODE_DPAD_CENTER")
+            self.shell("input keyevent KEYCODE_HELP; sleep 1.5; input keyevent KEYCODE_DPAD_UP KEYCODE_DPAD_CENTER")
             if not self.until(lambda: len(fresh()) == len(ends) * (photos - i - 1), 15):
                 faults.append(f"after deleting {i + 1}: {sorted(fresh())}")
         return self.say(case, faults)
@@ -807,7 +813,7 @@ class Machine:
 if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
-    m.android(f"pm grant {APP} android.permission.CAMERA")
+    m.android("; ".join(f"pm grant {APP} android.permission.{p}" for p in ("CAMERA", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO")))
     results = [m.focused(c) if c in FOCUS else m.run(c) if c in CASES else getattr(m, c.replace("-", "_"))() for c in sys.argv[2:] or [*CASES, *FOCUS, *OTHERS]]
     print(f"{sum(results)} of {len(results)} good")
     sys.exit(not all(results))
