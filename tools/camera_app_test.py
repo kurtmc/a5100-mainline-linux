@@ -231,7 +231,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "shutter", "sleep", "review"]  # functions of Machine
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "buttons", "shutter", "sleep", "review"]  # functions of Machine
 
 
 def near(got, want):
@@ -337,6 +337,17 @@ class Machine:
         """Playback comes before the files are ready."""
         return self.several("away", [], lambda: self.quickly(2, "MEDIA_PLAY_PAUSE"), 2)
 
+    def service(self):
+        """Android's camera service ends while live view runs, and needs longer to come back than the app waits at first. Live view and photos come back by themselves."""
+        self.first()
+        before = len(self.printed())
+        self.android("i=0; while [ $i -lt 25 ]; do kill -9 $(pidof cameraserver) 2>/dev/null; i=$((i+1)); sleep 0.2; done")
+        wrong = self.after([], dict(ready="true"), 20)
+        self.shell("input keyevent KEYCODE_CAMERA")
+        self.come(before + 1)
+        photos = len(self.printed()) - before
+        return self.say("service", ([f"no live view: {wrong}"] if wrong else []) + ([f"{photos} photos instead of 1"] if photos != 1 else []))
+
     def presets(self):
         """What a scene or HDR has chosen is shown, and no button changes it. The photographer's own choice comes back."""
         faults = []
@@ -357,7 +368,7 @@ class Machine:
             before = len(self.printed())
             if wrong := self.after(["DPAD_CENTER"], dict(held="true")):
                 faults.append(f"not held: {wrong}")
-            time.sleep(2)
+            time.sleep(2 * PATIENCE)  # it finds the focus
             self.scene("8000 0 0 2000")
             self.shell("sleep 1; input keyevent KEYCODE_CAMERA")
             stop = until(15)

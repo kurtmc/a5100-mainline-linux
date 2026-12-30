@@ -307,6 +307,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             opening = false;
             Log.e(TAG, "cannot open the camera", e);
             column.say("no camera");
+            main.postDelayed(this::start, 1500); // the camera service may still be starting
         }
     }
 
