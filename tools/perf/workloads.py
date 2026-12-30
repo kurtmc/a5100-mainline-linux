@@ -26,13 +26,20 @@ class Workload:
     def ready(self, m):
         pass
 
+    def settle(self, m, busy=30, seconds=90):
+        """Waits until the processors were busy for less than so many percent of 2 s. A fixed time is not enough: while nothing is counted, the emulated machine is much slower than its clock"""
+        out = m.root(f"""i=0; while [ $i -lt {seconds // 2} ]; do set -- $(grep '^cpu ' /proc/stat); a=$(($2+$3+$4+$7+$8)); b=$(($5+$6)); sleep 2; set -- $(grep '^cpu ' /proc/stat); a=$(($2+$3+$4+$7+$8-a)); b=$(($5+$6-b)); [ $((100*a)) -lt $(({busy}*(a+b+1))) ] && break; i=$((i+1)); done; echo settled after $i""", seconds + 30)
+        if number(out) >= seconds // 2:
+            print(f"   the machine was still more than {busy}% busy after {seconds} s", flush=True)
+
     def app(self, m, **settings):
         """The a5100 app with these settings, and live view in it. Without Power Save, which would end live view after a minute."""
         lines = "".join(f'<int name="{k}" value="{v}" />' for k, v in (dict(powerSave=0) | settings).items())
         d = f"/data/data/{APP}"
         m.user(f"am force-stop {APP}")
         m.inside(f"mkdir -p {d}/shared_prefs; echo '<?xml version=\"1.0\" encoding=\"utf-8\"?><map>{lines}</map>' > {d}/shared_prefs/settings.xml; chown -R $(stat -c %u:%g {d}) {d}/shared_prefs; chmod 771 {d}/shared_prefs; chmod 660 {d}/shared_prefs/settings.xml")
-        m.user(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; for i in $(seq 60); do dumpsys activity {APP}/.CameraActivity | grep -q 'a5100 ready: true' && break; sleep 0.5; done; sleep 2", 90)
+        m.user(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; for i in $(seq 60); do dumpsys activity {APP}/.CameraActivity | grep -q 'a5100 ready: true' && break; sleep 0.5; done", 90)
+        self.settle(m, 60)
 
     def state(self, m):
         return dict(re.findall(r"a5100 (\w+): ([^\r\n]*)", m.user(f"dumpsys activity {APP}/.CameraActivity")))
@@ -42,7 +49,8 @@ class Idle(Workload):
     """The home screen, and nothing happens. Cost per second"""
 
     def ready(self, m):
-        m.user("input keyevent KEYCODE_WAKEUP KEYCODE_HOME; sleep 6")
+        m.user("input keyevent KEYCODE_WAKEUP KEYCODE_HOME")
+        self.settle(m)
 
     def go(self, m, seconds=15):
         out = m.root(f"{UPTIME}; sleep {seconds}; {UPTIME}", seconds + 20).split()
@@ -57,10 +65,12 @@ class Start(Workload):
         self.activity, self.package = activity, activity.split("/")[0]
 
     def once(self, m):
-        m.user(f"am start -W -n {self.activity}; sleep 2", 60)  # now its files are in memory
+        m.user(f"am start -W -n {self.activity}", 60)  # now its files are in memory
+        self.settle(m, 60)
 
     def ready(self, m):
-        m.user(f"input keyevent KEYCODE_WAKEUP KEYCODE_HOME; sleep 2; am force-stop {self.package}; sleep 2")
+        m.user(f"input keyevent KEYCODE_WAKEUP KEYCODE_HOME; sleep 1; am force-stop {self.package}")
+        self.settle(m)
 
     def go(self, m):
         out = m.user(f"pidof {self.package}; am start -W -n {self.activity}", 60)
@@ -71,20 +81,37 @@ class Start(Workload):
 
 class Flick(Workload):
     """The list of Settings, flicked up and down three times. Cost per picture that Settings drew"""
+    # Below the search bar, which ends at 96. If the machine is too slow to make a movement between finger down and finger up, Android takes a flick for a tap. So the first flicks, which are not counted, get the camera's clock, too, and look() tells whether the list is still there
+    UP, DOWN, FLICKS = "320 270 320 110", "320 130 320 290", 3
+
+    def look(self, m):
+        return re.search(r"settings\.(Settings|homepage\.SettingsHomepageActivity)\}", m.user("dumpsys window | grep mCurrentFocus")) is not None
 
     def once(self, m):
-        m.user(f"input keyevent KEYCODE_WAKEUP; am force-stop {SETTINGS}; am start -W -n {SETTINGS}/.Settings; sleep 3; for i in 1 2; do cmd input swipe 320 270 320 90 60; sleep 1; cmd input swipe 320 90 320 270 60; sleep 1; done", 90)
+        m.user(f"input keyevent KEYCODE_WAKEUP; am force-stop {SETTINGS}; am start -W -n {SETTINGS}/.Settings > /dev/null", 90)
+        self.settle(m)
+        m.count()
+        self.flick(m, 1)
+        m.pause()
+
+    def flick(self, m, times):
+        m.user(f"for i in $(seq {times}); do cmd input swipe {self.UP} 60; sleep 1; cmd input swipe {self.DOWN} 60; sleep 1; done", 60)
 
     def ready(self, m):
-        m.user(f"am start -W -n {SETTINGS}/.Settings; sleep 2; dumpsys gfxinfo {SETTINGS} reset > /dev/null", 60)
+        m.user(f"am start -W -n {SETTINGS}/.Settings > /dev/null", 60)
+        if not self.look(m):
+            self.once(m)
+        self.settle(m)
+        m.user(f"dumpsys gfxinfo {SETTINGS} reset > /dev/null")
 
     def go(self, m):
-        m.user("for i in 1 2 3; do cmd input swipe 320 270 320 90 60; sleep 0.6; cmd input swipe 320 90 320 270 60; sleep 0.6; done", 60)
+        self.flick(m, self.FLICKS)
         m.pause()
         out = m.user(f"dumpsys gfxinfo {SETTINGS}")
         drawn = number((re.findall(r"Total frames rendered: \d+", out) or ["0"])[0], 0)
         late = re.findall(r"(\d+)th percentile: (\d+)ms", out)[:4]
-        return result(drawn, "pictures", None, [f"{p}% within {ms} ms" for p, ms in late if p in ("50", "90")], ["Settings drew only %d pictures" % drawn if drawn < 40 else ""])
+        return result(drawn, "pictures", None, [f"{p}% within {ms} ms" for p, ms in late if p in ("50", "90")],
+                      ["Settings drew only %d pictures" % drawn if drawn < 5 * 2 * self.FLICKS else "", "the list of Settings is not in front any more: it was a tap" if not self.look(m) else ""])
 
 
 class Live(Workload):
@@ -94,7 +121,8 @@ class Live(Workload):
         self.app(m)
 
     def ready(self, m):
-        m.user(f"am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2")
+        m.user(f"am start -W -n {APP}/.CameraActivity > /dev/null")
+        self.settle(m, 60)
 
     def go(self, m, seconds=6):
         newest = f"{UPTIME}; od -An -tu4 -j60 -N4 /dev/a5100/live"
@@ -117,12 +145,14 @@ class Menu(Workload):
         self.go(m)
 
     def ready(self, m):
-        m.user(f"am start -W -n {APP}/.CameraActivity > /dev/null; sleep 1; logcat -c")
+        m.user(f"am start -W -n {APP}/.CameraActivity > /dev/null")
+        self.settle(m, 60)
+        m.inside("logcat -c")  # as root: the user shell here is not in the group that may read what others log
 
     def go(self, m):
         m.press(" ".join(["menu wait=700 down wait=300 right wait=400 down wait=300 right wait=400 menu wait=600"] * self.ROUNDS), 60)
         m.pause()
-        lines = re.findall(r"a5100-keys: (\w+): (\d+) ms, worked (\d+) us", m.user("logcat -d -s a5100-keys"))
+        lines = re.findall(r"a5100-keys: (\w+): (\d+) ms, worked (\d+) us", m.inside("logcat -d -s a5100-keys"))
         late, worked = sorted(int(l[1]) for l in lines), sorted(int(l[2]) for l in lines)
         opened = sorted(int(l[1]) for l in lines if l[0] == "MENU")
         want, state = self.PRESSES * self.ROUNDS, self.state(m)
@@ -131,27 +161,30 @@ class Menu(Workload):
 
 
 class Photo(Workload):
-    """The shutter button all the way down, until the photo is in the folder. Cost per photo"""
-    FILES = "ls /data/media/0/DCIM/Card/*MSDCF /data/media/0/DCIM/Camera 2> /dev/null | grep -ciE '(jpg|dng)$'"
+    """The shutter button all the way down, until the photo is in the folder. Cost per photo, with the live view that goes on meanwhile"""
+    # Only what the shell can do itself: ls and grep ten times a second would cost more than the photo
+    FILES = "set -- /data/media/0/DCIM/Card/*MSDCF/*.[JjDd][PpNn][Gg] /data/media/0/DCIM/Camera/*.[JjDd][PpNn][Gg]"
 
     def once(self, m):
         self.app(m)
         self.go(m)
 
     def ready(self, m):
-        m.user(f"am start -W -n {APP}/.CameraActivity > /dev/null; sleep 3")
+        m.user(f"am start -W -n {APP}/.CameraActivity > /dev/null")
+        self.settle(m, 60)
+        self.before = number(m.inside(f"{self.FILES}; echo $#"))
 
     def go(self, m):
-        # The files' names do not change while they are written: the last one of them must have stopped growing, too
-        out = m.inside(f"""n=$({self.FILES}); t=$({UPTIME}); echo go > /dev/null; echo before $n $t""").split()
-        before = int(out[1]) if len(out) == 3 else -1
+        if not hasattr(self, "before"):
+            self.ready(m)
+        begin = number(m.root(UPTIME))
         m.press("full:300", 10)
-        out = m.inside(f"for i in $(seq 150); do n=$({self.FILES}); [ $n -gt {before} ] && break; sleep 0.1; done; echo after $n $({UPTIME})", 40).split()
-        after = int(out[1]) if len(out) == 3 else -1
-        time = (float(out[2]) if len(out) == 3 else 0)
+        out = m.inside(f"i=0; while [ $i -lt 75 ]; do {self.FILES}; [ $# -gt {self.before:.0f} ] && break; sleep 0.2; i=$((i+1)); done; echo after $# $({UPTIME})", 40).split()
+        after, end = (int(out[-2]), float(out[-1])) if len(out) >= 3 else (-1, 0)
         m.pause()
         size = m.inside("ls -l $(ls -t /data/media/0/DCIM/Card/*MSDCF/* | head -1)")
-        return result(max(after - before, 0), "photos", None, [" ".join(size.split()[4:5]) + " bytes"], ["no photo" if after <= before or before < 0 else "", "the file is empty" if not re.search(r"\s[1-9]\d{4,}\s", size) else ""])
+        return result(max(after - self.before, 0), "photos", None, [" ".join(size.split()[4:5]) + " bytes", f"in the folder {1000 * (end - begin):.0f} ms after the order to press"],
+                      ["no photo" if after <= self.before or self.before < 0 else "", "the file is empty" if not re.search(r"\s[1-9]\d{4,}\s", size) else ""])
 
 
 ALL = {"idle": Idle(), "settings": Start(f"{SETTINGS}/.Settings"), "app": Start(f"{APP}/.CameraActivity"), "flick": Flick(), "live": Live(), "menu": Menu(), "photo": Photo()}
