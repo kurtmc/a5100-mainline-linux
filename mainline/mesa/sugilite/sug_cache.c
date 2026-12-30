@@ -100,7 +100,7 @@ sug_cache_init(struct sug_screen *screen)
       return;
    _mesa_blake3_final(&hash, id);
    _mesa_blake3_format(text, id);
-   screen->cache = disk_cache_create("sugilite", text, 0);
+   screen->cache = disk_cache_create("sugilite", text, sug_debug & SUG_DEBUG_WIDE);	/* that makes other programs */
    screen->base.get_disk_shader_cache = get_cache;
    if (!screen->cache)
       return;
