@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Find out which classes and functions Android uses, so that android_dex.py can put them first: android_profile.py MACHINE [-n]
 
-MACHINE is a running emulated machine (android_card.sh try) with files that were made with FILTER=verify android_dex.py, so that nothing in it is compiled: Android counts only what its interpreter runs.
-It also needs these lines in android.prop: dalvik.vm.profilebootclasspath=true and dalvik.vm.profilesystemserver=true. Do there first what should be fast: start the apps, open their pages.
+MACHINE is a running emulated machine (android_card.sh try). Its files should be made with FILTER=verify android_dex.py, so that nothing in it is compiled: Android counts the functions that its interpreter runs, and of compiled apps only the classes.
+For the libraries and the system server it also needs these lines in android.prop: dalvik.vm.extra-opts=-Xps-profile-boot-class-path -Xps-profile-aot-code and dalvik.vm.profilesystemserver=true. (dalvik.vm.profilebootclasspath=true would make zygote compile everything again at each start.) Do there first what should be fast: start the apps, open their pages.
 The result goes to mainline/android/profile, together with what is there already (-n: without it). MACHINE -: only what Android's makers found out: boot.prof for the libraries of all apps, services.prof for the system server, and one for each app."""
 import base64, hashlib, os, re, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -87,6 +87,8 @@ def main():
                 for p in ("/apex/com.android.art/etc/boot-image.prof", "/system/etc/boot-image.prof"):
                     old |= lines(work, p, libraries)
                 old |= {"L" + l.strip().replace(".", "/") + ";" for l in open(dex.TREE + "/system/etc/preloaded-classes") if l[0] not in "#\n["}
+            if name == SERVER:
+                old |= lines(work, "/system/framework/services.jar.prof", server)
             if not want | old:
                 continue
             with open(work + "/text", "w") as f:
