@@ -9,7 +9,7 @@ import neon_translate as nt
 NDK = os.environ.get("NDK", os.path.expanduser("~/Android/Sdk/ndk/28.2.13676358")) + "/toolchains/llvm/prebuilt/linux-x86_64/bin"
 SOURCES = f"{nt.PROJECT}/vendor/android/src/lineage"
 FLAGS = ["--target=armv7a-linux-androideabi33", "-mcpu=cortex-a5", "-mfpu=vfpv4-d16", "-mfloat-abi=softfp", "-mthumb", "-O2", "-fpic", "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-stack-protector",
-         "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-jump-tables", "-fno-threadsafe-statics", "-DSK_BUILD_FOR_ANDROID", "-DNDEBUG", "-mllvm", "-post-RA-scheduler=0", f"-I{SOURCES}/skia", f"-I{SOURCES}/skia/android", f"-I{SOURCES}/skia/include/config", "-Wall", "-Wno-unused-parameter"]
+         "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-jump-tables", "-fno-threadsafe-statics", "-DSK_BUILD_FOR_ANDROID", "-DNDEBUG", "-mllvm", "-post-RA-scheduler=0", f"-I{SOURCES}/skia", f"-I{SOURCES}/skia/android", f"-I{SOURCES}/skia/include/config", "-Wall", "-Wno-unused-parameter", "-Wno-inconsistent-missing-override"]
 # Sources that use hwui's own headers. hwui_headers/ stands in for headers whose real ones want half of Android or don't compile with the C++ library of the NDK.
 HWUI = ["-std=c++20", "-DLOG_TAG=\"hwui\"", "-fvisibility=hidden", f"-I{nt.PROJECT}/mainline/android/hwui_headers", *(f"-I{SOURCES}/{x}" for x in (
     "base/libs/hwui", *(f"skia/{y}" for y in ("include/core", "include/private", "include/gpu", "include/effects", "include/utils", "include/android", "include/pathops", "src/core")),

@@ -345,17 +345,27 @@ int main(int argc, char** argv) {
     static char room[sizeof(TreeInfo)];
     int64_t generation = 1;
     for (int k = 0; k < count; k++) {
-        View* root;
-        if (fuzz) {
+        static View* root;
+        if (fuzz && k % 4) {  // the same tree again, some of it changed
+            for (int n = rnd(3); n--;) {
+                View* v = all[rnd(all.size())];
+                RenderProperties& p = v->node->mutateStagingProperties();
+                if (rnd(2)) p.offsetTopBottom(rnd(9)), v->dirty();
+                else if (rnd(2)) p.setTranslationX(part(9)), v->dirty();
+                else if (rnd(2)) p.setAlpha(rnd(5) / 4.f), v->dirty();
+                else v->record([&](Recorder& c) { content(c, 0, v->w, v->h); });
+            }
+        } else if (fuzz) {
+            all.clear();
             seed = k * 7919 + 1;
             receiver = false;
             root = new View(0, 0, 640, 360);
+            root->node->makeRoot();
             root->record([&](Recorder& c) { c.mRecorder.drawColor(0xffeeeeee, SkBlendMode::kSrcOver); for (int i = 3; i--;) c.drawRenderNode(anything(4, 600, 330)->node.get()); });
         } else {
             settings->next(k);
-            root = settings->root;
+            if (!root) root = settings->root, root->node->makeRoot();
         }
-        root->node->makeRoot();
         syscall(__NR_getppid, library + (getenv("STUBS_AT") ? strtoul(getenv("STUBS_AT"), 0, 16) : 0));  // where the code for NEON instructions is; tells a plugin of the emulator that the painting thread begins with a picture
         TreeInfo& tree = *(TreeInfo*)memset(room, 0, sizeof room);
         DamageAccumulator damage;

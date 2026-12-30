@@ -25,7 +25,10 @@
 #pragma GCC visibility push(hidden)
 #define private public
 #define protected public
+#include "DamageAccumulator.h"
 #include "RenderNode.h"
+#include "TreeInfo.h"
+#include "VectorDrawable.h"
 #include "pipeline/skia/ReorderBarrierDrawables.h"
 #include "pipeline/skia/RenderNodeDrawable.h"
 #include "pipeline/skia/SkiaDisplayList.h"
@@ -343,6 +346,89 @@ void draw_list(const DisplayListData* d, SkCanvas* c) {
     const int count = c->save();
     for (const Op *o = (const Op*)d->fBytes.get(), *end = (const Op*)(d->fBytes.get() + d->fUsed); o < end; o = after(o)) really(o, c, m);
     c->restoreToCount(count);
+}
+
+// Before each picture hwui looks at every view: did something change, and where on the window does it lie? It keeps a list of the places on the way to a view for that. Here the list is only written when
+// a view has changed. For that view, and for one with anything special, the original does the work.
+void prepare(RenderNode*, TreeObserver&, TreeInfo&, bool functors_need_layer) NAME(calls, _ZN7android10uirenderer10RenderNode15prepareTreeImplERNS0_12TreeObserverERNS0_8TreeInfoEb);
+
+struct Step {  // on the way to a view: it is moved by its parent, or by itself
+    Step* outer;
+    const RenderNode* node;
+    const SkMatrix* matrix;
+    alignas(Matrix4) char room[sizeof(Matrix4)];
+    bool written;
+
+    Step(Step* o, const RenderNode* n, const SkMatrix* m) : outer(o), node(n), matrix(m), written(false) {}
+    static void write(Step* s, DamageAccumulator* d) {
+        if (!s || s->written) return;
+        write(s->outer, d);
+        if (s->node) d->pushTransform(s->node); else d->pushTransform(new (s->room) Matrix4(*s->matrix));
+        s->written = true;
+    }
+    void leave(DamageAccumulator* d) { if (written) d->popTransform(); }
+};
+
+static bool unchanged(const RenderNode* n) {
+    if (n->mDirtyPropertyFields || n->mNeedsDisplayListSync || n->mPositionListenerDirty || n->mPositionListener.get() || n->mSkiaLayer) return false;
+    const AnimatorManager& a = n->mAnimatorManager;
+    if (!a.mAnimators.empty() || !a.mNewAnimators.empty() || a.mCancelAllAnimators) return false;
+    const RenderProperties& p = n->mProperties;
+    const auto& f = p.mPrimitiveFields;
+    const LayerProperties& l = p.mLayerProperties;
+    if (l.mType != LayerType::None || l.mImageFilter || !l.mStretchEffect.isEmpty() || p.mComputedFields.mNeedLayerForFunctors || (f.mAlpha < 1 && f.mHasOverlappingRendering)) return false;
+    if (f.mClipMayBeComplex || f.mOutline.mShouldClip || f.mRevealClip.willClip() || p.mAnimationMatrix || p.mStaticMatrix) return false;
+    if (const SkMatrix* m = p.mComputedFields.mTransformMatrix) if (!m->isScaleTranslate()) return false;
+    const SkiaDisplayList* d = n->mDisplayList.asSkiaDl();
+    if (!d) return true;
+    if (!d->mMutableImages.empty() || !d->mAnimatedImages.empty() || !d->mChildFunctors.empty()) return false;
+    for (const auto& v : d->mVectorDrawables) if (v.first->isDirty()) return false;
+    return true;
+}
+
+static void look(RenderNode* n, TreeObserver& o, TreeInfo& i, bool functors_need_layer, Step* outer) {
+    if (functors_need_layer || !unchanged(n)) {
+        Step::write(outer, i.damageAccumulator);
+        n->prepareTreeImpl(o, i, functors_need_layer);
+        return;
+    }
+    if (n->mDamageGenerationId == i.damageGenerationId) {  // the second time in this tree
+        Step::write(outer, i.damageAccumulator);
+        i.damageAccumulator->dirty(DIRTY_MIN, DIRTY_MIN, DIRTY_MAX, DIRTY_MAX);
+    }
+    SkiaDisplayList* d = n->mDisplayList.asSkiaDl();
+    bool holes = d && d->mHasHolePunches;
+    if (d && !d->mChildNodes.empty()) {
+        const bool dark = n->mProperties.mPrimitiveFields.mAllowForceDark;
+        if (!dark) i.disableForceDark++;
+        Step here(outer, n, nullptr);
+        bool projected = false, deeper = false;
+        for (RenderNodeDrawable& c : d->mChildNodes) {
+            RenderNode* child = c.mRenderNode.get();
+            Step step(&here, nullptr, &c.mRecordedTransform);
+            i.hasBackwardProjectedNodes = false;
+            look(child, o, i, false, &step);
+            holes |= child->mHasHolePunches;
+            projected |= child->mProperties.mPrimitiveFields.mProjectBackwards;
+            deeper |= i.hasBackwardProjectedNodes;
+            step.leave(i.damageAccumulator);
+        }
+        if (d->mProjectionReceiver) {
+            d->mProjectionReceiver->mProjectedDisplayList = deeper ? d : nullptr;
+            i.hasBackwardProjectedNodes = projected;
+        } else {
+            i.hasBackwardProjectedNodes = deeper || projected;
+        }
+        here.leave(i.damageAccumulator);
+        if (!dark) i.disableForceDark--;
+    } else {
+        i.hasBackwardProjectedNodes = false;
+    }
+    n->mHasHolePunches = holes;
+}
+
+void prepare(RenderNode* n, TreeObserver& o, TreeInfo& i, bool functors_need_layer) {
+    if (wanted()) look(n, o, i, functors_need_layer, nullptr); else n->prepareTreeImpl(o, i, functors_need_layer);
 }
 
 // RenderNodeDrawable::forceDraw(), for the first view of a window and for those that are not plain
