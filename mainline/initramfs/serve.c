@@ -283,7 +283,7 @@ static void tell(struct live *l)
 
 int main(int argc, char **argv)
 {
-	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, wished = 0, faces = 0, between = argc > 2 ? strtoul(argv[2], 0, 10) : BETWEEN;
+	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, wished = 0, wanted = 0, faces = 0, between = argc > 2 ? strtoul(argv[2], 0, 10) : BETWEEN;
 	static struct photo_lists lists;
 	static struct exif details;
 	static struct live l;
@@ -344,7 +344,7 @@ int main(int argc, char **argv)
 				parts = 0;
 				hdr_end();
 				shared->photo_taken = number;
-				queue_add(&queue, 0, 0);
+				queue_add(&queue, 0);
 			}
 		}
 		queue_step(&queue, shared);
@@ -362,8 +362,10 @@ int main(int argc, char **argv)
 		keep_alive(&l, &lists, 0);
 		if (live_step(&l))
 			tell(&l);
-		if (shared->photo_wanted == number)
+		if (shared->photo_wanted == number) {
 			wished = l.corrected;
+			wanted = now_us();
+		}
 		if ((shared->photo_wanted == number && !parts) || (!parts && glass->searching && l.corrected - wished < SEARCH_LONGEST) || saving || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between) {	/* the place becomes free while live view shows its pictures */
 			unsigned int rest = cycle_free(&l.c);
 
@@ -378,6 +380,7 @@ int main(int argc, char **argv)
 		if (!parts)
 			parts = hdr_begin(photo.range, l.meter.bars);
 		hdr.left = --parts;
+		printf("photo %u waited %u ms\n", number, (now_us() - wanted) / 1000);
 		aperture_wait(&l, &photo);
 		glass->resting = 1;
 		live_stop(&l);
@@ -394,7 +397,7 @@ int main(int argc, char **argv)
 			process = status ? 0 : fork();
 			if (!status && !process)
 				exit(deliver(number, &details, &photo, place));
-			queue_add(&queue, process, PICTURE_SIZE / 1024 >> (photo.half == 1 ? 2 : photo.half == 2));
+			queue_add(&queue, process);
 			hdr_end();	/* the new process has its own hold on the other two */
 		}
 		use_cores(8);

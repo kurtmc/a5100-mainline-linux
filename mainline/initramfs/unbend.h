@@ -76,6 +76,26 @@ static void unbend_lines(unsigned int *to, const volatile unsigned int *p, int y
 	}
 }
 
+/* Which lines of the picture unbend_lines() reads for the photo's lines "from" to before "to". All of them are counted from the photo's first one, so in 16:9 the answer can lie outside. */
+static void unbend_reach(int *from, int *to, int lines)
+{
+	const int above = (HEIGHT - lines) / 2;
+	int least = *from + above, most = *to - 1 + above;
+
+	for (int x = 0; unbend && x < 3; x++) {	/* the shift is largest in the middle or at the edges */
+		int at = x == 2 ? WIDTH + 2 * PART_WORDS : x * WIDTH / 2, a = unbend_from(at, *from + above) >> 16, b = unbend_from(at, *to - 1 + above) >> 16;
+
+		least = a < least ? a : least;
+		most = b > most ? b : most;
+	}
+	if (unbend) {
+		least = least < 1 ? 0 : least > HEIGHT - 4 ? HEIGHT - 4 : least - 1;
+		most = most < 3 ? 3 : most > HEIGHT - 4 ? HEIGHT - 1 : most + 3;
+	}
+	*from = least - above;
+	*to = most + 1 - above;
+}
+
 /* One line for those that only want averages: each part comes from the line nearest to its middle. Costs hardly more than a copy. */
 static void unbend_rough(unsigned int *to, const volatile unsigned int *p, int y, int lines)
 {

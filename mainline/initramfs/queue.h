@@ -4,13 +4,16 @@
  *
  * The hardware puts every picture in the same place, in memory that Linux does not use. When the next photo wants to go there, the processes that make the last one's file copy the lines that they still need
  * and go on with the copy. As long as nobody wants the place they read the picture where it is, so a single photo costs no copy.
- * A copy has up to 48 MB, or 12 MB for a photo with half of the width and height. If the memory is short, the next photo waits until the file before it is finished. So a full queue makes the camera slower, and no photo is lost.
+ * A copy has up to 51 MB, for every size of the file, because it is the picture as the hardware made it. If the memory is short, the next photo waits until the file before it is finished. So a full queue makes the camera slower, and no photo is lost.
  * The files are made one after the other, in the order of the photos, because each needs all the cores it can get.
  */
 #include "../android/camera/shared.h"
 
 #define QUEUE_PARTS	4		/* processes that make a file together (picture_jpeg) */
+#define QUEUE_COPY	(PICTURE_SIZE / 1024 / 16 * 17)	/* KB. The parts overlap a little */
 #define QUEUE_SPARE	(160 << 10)	/* KB that have to stay for Android after a copy. With less it throws programs out of its memory and reads them from the card again */
+
+enum { QUEUE_ROW = WIDTH / 2, QUEUE_PAGES = 128 };	/* words in a line. So many lines are whole pages of memory */
 
 /* What they and the main process tell each other about one photo */
 struct place {
@@ -24,7 +27,7 @@ struct queue {
 	volatile struct place *place;		/* [LIVE_PHOTOS], shared with all processes */
 	unsigned int taken, done;		/* the last photo that came in, and the last one that is finished */
 	int process[LIVE_PHOTOS];		/* who makes the file. 0: the photo did not work */
-	unsigned int size, asked;		/* KB that a copy of the last photo needs, and when somebody looked for so much memory */
+	unsigned int asked;			/* when somebody looked for the memory for a copy */
 };
 
 static const char *queue_memory = "/proc/meminfo";
@@ -59,11 +62,10 @@ static volatile struct place *queue_next(struct queue *q)
 	return p;
 }
 
-/* The next photo is taken. process: makes its file and ends with 0 if all is well. 0 or less if there is nothing to make a file of. size: KB of a copy. */
-static void queue_add(struct queue *q, int process, unsigned int size)
+/* The next photo is taken. process: makes its file and ends with 0 if all is well. 0 or less if there is nothing to make a file of. */
+static void queue_add(struct queue *q, int process)
 {
 	q->process[++q->taken % LIVE_PHOTOS] = process > 0 ? process : 0;
-	q->size = size;
 	q->asked = 0;
 }
 
@@ -102,7 +104,7 @@ static int queue_free(struct queue *q)
 	if (q->asked && now - q->asked < 100000)	/* the answer takes the kernel a while */
 		return 0;
 	q->asked = now;
-	p->leave = memory_left() > q->size + QUEUE_SPARE;
+	p->leave = memory_left() > QUEUE_COPY + QUEUE_SPARE;
 	return 0;
 }
 
@@ -111,28 +113,40 @@ struct part {
 	volatile struct place *place;		/* 0: nobody else wants the picture's memory */
 	int number;				/* which of them */
 	void (*read)(unsigned int *to, const volatile unsigned int *picture, unsigned int line, unsigned int lines);
-	const volatile unsigned int *picture;
-	unsigned int lines;			/* of the picture */
-	unsigned int from, to, bytes;		/* bytes: of eight lines */
-	unsigned int *band;			/* room for them */
-	unsigned char *copy;			/* what was left when it had to go, from the line "since" on */
-	unsigned int since;
+	const volatile unsigned int *picture;	/* the photo's first line, also if only a copy of later ones is there */
+	unsigned int lines, high;		/* of the picture and of the file */
+	unsigned int from, to;
+	unsigned int *band;			/* room for eight lines */
+	char *copy;
+	int since;				/* the copy's first line that is still there */
 	int stays;				/* there was no memory */
 };
 
+/* The lines of the picture from which the file's lines from "line" on are made. finish.h looks at two more on each side, and medium.h reads 14 for eight. */
+static void part_reach(const struct part *p, unsigned int line, int *from, int *to)
+{
+	*from = divide(line * p->lines, p->high) - 3;
+	*to = divide(p->to * p->lines, p->high) + 6;
+	*from = *from < 0 ? 0 : *from;
+	*to = *to > (int)p->lines ? (int)p->lines : *to;
+	unbend_reach(from, to, p->lines);
+}
+
+/* The photographer waits for this. So it copies the picture as it is, and all work on it comes later. */
 static void part_leave(struct part *p, unsigned int line)
 {
-	unsigned int size = ((p->to - line + 7) >> 3) * p->bytes;
+	int from, to;
 
-	p->copy = size ? mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : 0;
-	p->stays = !size || p->copy == MAP_FAILED;
+	part_reach(p, line, &from, &to);
+	p->copy = mmap(0, (to - from) * QUEUE_ROW * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	p->stays = p->copy == MAP_FAILED;
 	if (p->stays) {
 		p->copy = 0;
 		return;
 	}
-	p->since = line;
-	for (unsigned int i = 0; i < size; i += p->bytes, line += 8)
-		p->read((unsigned int *)(p->copy + i), p->picture, line, p->lines);
+	copy_lines((unsigned int *)p->copy, p->picture + from * QUEUE_ROW, (to - from) * QUEUE_ROW * 4);
+	p->picture = (unsigned int *)p->copy - from * QUEUE_ROW;
+	p->since = from;
 	__sync_synchronize();
 	p->place->left[p->number] = 1;
 }
@@ -149,18 +163,17 @@ static void part_begin(struct part *p)
 
 static const unsigned int *part_lines(struct part *p, unsigned int line)
 {
-	unsigned int at;
+	int from, to;
 
 	if (p->place && p->place->leave && !p->copy && !p->stays)
 		part_leave(p, line);
-	if (!p->copy) {
-		p->read(p->band, p->picture, line, p->lines);
-		return p->band;
+	if (p->copy) {	/* what was read is not needed any more */
+		part_reach(p, line, &from, &to);
+		for (; from - p->since >= QUEUE_PAGES; p->since += QUEUE_PAGES, p->copy += QUEUE_PAGES * QUEUE_ROW * 4)
+			syscall(__NR_madvise, p->copy, QUEUE_PAGES * QUEUE_ROW * 4, MADV_DONTNEED);
 	}
-	at = ((line - p->since) >> 3) * p->bytes;
-	if (at >> 12)	/* what was read is not needed any more */
-		syscall(__NR_madvise, p->copy, at & ~4095u, MADV_DONTNEED);
-	return (const unsigned int *)(p->copy + at);
+	p->read(p->band, p->picture, line, p->lines);
+	return p->band;
 }
 
 static void part_end(struct part *p)

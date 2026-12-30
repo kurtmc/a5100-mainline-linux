@@ -50,6 +50,7 @@ struct run {
 	unsigned int photos, half, memory;	/* memory: MB that the system says are left */
 	unsigned int fails, how;		/* this photo does not work */
 	unsigned int slow;			/* the asking side sleeps this long, in ms, between two photos */
+	int bend, wide;				/* the lens correction, and 16:9. Only together with grain, the pictures without have nothing that could move */
 	int grain, hdr;				/* less noise, and every photo with a number that hdr divides is one of three */
 };
 static struct { unsigned int size, sum; } alone[40];
@@ -145,17 +146,17 @@ static void reference(const struct run *r)
 			if (parts)
 				hdr_keep(picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u));
 		}
-		alone[n].size = picture_jpeg(file, JPEG_ROOM, 95, 0, HEIGHT, r->half, 0);
+		alone[n].size = picture_jpeg(file, JPEG_ROOM, 95, 0, r->wide ? LINES_16_9 : HEIGHT, r->half, 0);
 		alone[n].sum = sum_of(file, alone[n].size);
 		CHECK(alone[n].size && (n == 1 || alone[n].sum != alone[n - 1].sum), "no reference for photo %u\n", n);
 	}
 }
 
 /* What serve.c does with a photo */
-static int deliver(unsigned int number, unsigned int half, volatile struct place *place)
+static int deliver(unsigned int number, const struct run *r, volatile struct place *place)
 {
 	unsigned char *file = room(JPEG_ROOM);
-	unsigned int size = picture_jpeg(file, JPEG_ROOM, 95, 0, HEIGHT, half, place);
+	unsigned int size = picture_jpeg(file, JPEG_ROOM, 95, 0, r->wide ? LINES_16_9 : HEIGHT, r->half, place);
 	char name[40];
 	int fd = open("build/queue_test.new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 
@@ -170,13 +171,14 @@ static void test(struct run r)
 	static struct live_shared shared;
 	static struct queue q;
 	int parts = 0, saving = 0, status;
-	unsigned int number = 0, seen = 0, most = 0, copies = 0, asked = 0, begin = now_us(), files = 0, longest = 0, last = 0;
+	unsigned int number = 0, seen = 0, most = 0, copies = 0, asked = 0, begin = now_us(), files = 0, longest = 0, last = 0, left = 0, slowest = 0;
 	int before = bad;
 	FILE *f = fopen(MEMINFO, "w");
 
 	fprintf(f, "MemTotal:         672000 kB\nMemFree:           40000 kB\nMemAvailable:   %8u kB\n", r.memory << 10);
 	fclose(f);
 	queue_memory = MEMINFO;
+	unbend = r.bend ? BEND_ALL : 0;
 	if (r.grain || r.hdr)
 		reference(&r);
 	begin = now_us();
@@ -207,7 +209,14 @@ static void test(struct run r)
 		most = q.taken - q.done > most ? q.taken - q.done : most;
 		if (saving && waitpid(saving, &status, WNOHANG))
 			saving = 0;
-		if ((shared.photo_wanted == number && !parts) || saving || !queue_free(&q)) {
+		int busy = !queue_free(&q);
+		if (busy && !left && q.place[q.taken % LIVE_PHOTOS].leave)
+			left = now_us();
+		if (!busy && left) {
+			slowest = now_us() - left > slowest ? now_us() - left : slowest;
+			left = 0;
+		}
+		if ((shared.photo_wanted == number && !parts) || saving || busy) {
 			usleep(300);
 			continue;
 		}
@@ -237,22 +246,24 @@ static void test(struct run r)
 		if (!(number == r.fails && r.how == SENSOR_FAILS) && !(process = fork())) {
 			if (number == r.fails)
 				raise(SIGKILL);
-			exit(deliver(number, r.half, place));
+			exit(deliver(number, &r, place));
 		}
-		queue_add(&q, process, PICTURE_SIZE / 1024 >> (r.half == 1 ? 2 : r.half == 2));
+		queue_add(&q, process);
 		hdr_end();
 		last = now_us();
 	}
 	CHECK(seen == r.photos, "only %u of %u photos came\n", seen, r.photos);
 	CHECK(files == r.photos - !!r.fails, "%u files\n", files);
 	CHECK(waitpid(-1, 0, WNOHANG) < 0 && errno == ECHILD, "a process is left\n");
+	if (r.bend)
+		CHECK(slowest < 100000, "the next photo waited %u ms for the copy: work that could come later was done before it\n", slowest / 1000);
 	if (r.memory < 200)
 		CHECK(!copies && most == 1, "copies without memory for them\n");
 	else if (!r.slow)
 		CHECK(copies >= r.photos / 2 && most > 1 + (r.hdr != 1), "only %u copies: the files were not slower than the photos, so this tested nothing\n", copies);
 	else
 		CHECK(!copies, "%u copies, although every photo had time\n", copies);
-	printf("%s %s: %u photos in %u ms, up to %u at once, %u copies, the longest wait for the place %u ms\n", bad == before ? "good" : "BAD ", r.name, seen, (now_us() - begin) / 1000, most, copies, longest / 1000);
+	printf("%s %s: %u photos in %u ms, up to %u at once, %u copies, the longest wait for the place %u ms, for a copy %u ms\n", bad == before ? "good" : "BAD ", r.name, seen, (now_us() - begin) / 1000, most, copies, longest / 1000, slowest / 1000);
 	munmap((void *)q.place, 4096);
 }
 
@@ -294,7 +305,8 @@ int main(void)
 {
 	static const struct run runs[] = {
 		{ "24 megapixels", 12, 0, 1000 }, { "6 megapixels", 30, 1, 1000 }, { "12 megapixels", 12, 2, 1000 }, { "no memory for copies", 6, 0, 150 }, { "single photos", 4, 0, 1000, .slow = 1500 },
-		{ "less noise", 8, 0, 1000, .grain = 2 }, { "less noise, 6 megapixels", 10, 1, 1000, .grain = 3 }, { "less noise, 12 megapixels", 8, 2, 1000, .grain = 1 }, { "every third photo HDR", 9, 0, 1000, .grain = 1, .hdr = 3 }, { "only HDR", 5, 1, 1000, .hdr = 1 },
+		{ "less noise", 8, 0, 1000, .grain = 2 }, { "less noise, 6 megapixels", 10, 1, 1000, .grain = 3 }, { "less noise, 12 megapixels", 8, 2, 1000, .grain = 1 }, { "all work", 6, 0, 1000, .bend = 1, .grain = 3 }, { "all work, 16:9", 6, 0, 1000, .bend = 1, .wide = 1, .grain = 3 },
+		{ "all work, 6 megapixels", 6, 1, 1000, .bend = 1, .grain = 3 }, { "all work, 12 megapixels, 16:9", 6, 2, 1000, .bend = 1, .wide = 1, .grain = 3 }, { "every third photo HDR", 9, 0, 1000, .grain = 1, .hdr = 3 }, { "only HDR", 5, 1, 1000, .hdr = 1 },
 		{ "the sensor fails", 9, 1, 1000, 4, SENSOR_FAILS }, { "the first one fails", 5, 1, 1000, 1, SENSOR_FAILS }, { "a process dies", 9, 1, 1000, 4, MAKER_DIES }, { "the last one fails", 7, 0, 1000, 7, MAKER_DIES },
 	};
 	int fd = open(MEM, O_RDWR | O_CREAT, 0600);

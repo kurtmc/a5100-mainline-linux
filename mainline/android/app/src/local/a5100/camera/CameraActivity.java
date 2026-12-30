@@ -115,6 +115,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private View dark; // over everything while the app sleeps
     private final Runnable sleep = this::sleep, save = () -> settings.save();
     private ImageView reviewed;
+    private View closed; // black while the camera takes a photo, so that the photographer sees when it does
     private final Runnable endReview = this::endReview;
     private boolean soon; // the shutter button was pressed before the camera was ready: the photo comes as soon as it is
     private boolean waking; // by a button that is still pressed, or a finger. It does nothing else
@@ -162,6 +163,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         field = new WhiteField(this, settings, this::changed);
         scales = new Scales(this);
         status = new Status(this, settings, main, background);
+        closed = new View(this);
+        closed.setBackgroundColor(Color.BLACK);
+        closed.setVisibility(View.INVISIBLE);
         reviewed = new ImageView(this);
         reviewed.setBackgroundColor(Color.BLACK);
         reviewed.setVisibility(View.INVISIBLE);
@@ -180,6 +184,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         put(all, strip, FREE_WIDTH, Views.Strip.HEIGHT, 0, 0);
         put(all, field, FREE_WIDTH, LIVE_HEIGHT - Views.Dial.HEIGHT, 0, 0);
         put(all, dial, FREE_WIDTH, Views.Dial.HEIGHT, 0, LIVE_HEIGHT - Views.Dial.HEIGHT);
+        put(all, closed, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, reviewed, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, menu, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, column, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, FREE_WIDTH, 0);
@@ -342,6 +347,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         camera = null;
         leaving = false;
         sent = taken = unsaved = 0;
+        shutter();
         if (column != null) column.busy(0);
         if (isDestroyed()) thread.quitSafely();
     }
@@ -423,6 +429,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             Integer photo = result.get(Settings.TAKEN);
             if (photo != null && photo > taken) {
                 taken = photo;
+                shutter();
                 nextSharp();
             }
             Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
@@ -497,6 +504,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         out.println("a5100 unsaved: " + unsaved);
         out.println("a5100 dark: " + isDark());
         out.println("a5100 half: " + halfPressed);
+        out.println("a5100 closed: " + (closed.getVisibility() == View.VISIBLE));
         out.println("a5100 reviewing: " + (reviewed.getVisibility() == View.VISIBLE));
         for (Setting s : settings.all) out.println("a5100 " + s.key + ": " + s.name());
     }
@@ -589,6 +597,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         Drive.Photo photo = waiting.poll();
         sent++;
         column.busy(++unsaved);
+        shutter();
         column.say(settings.drive.value() == Drive.BRACKET_ONE ? (single == 0 ? Drive.photos(settings).size() : single) + "/" + Drive.photos(settings).size() : "");
         try {
             CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
@@ -614,10 +623,16 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    /** Live view is black from the order for a photo until the sensor has taken it. */
+    private void shutter() {
+        if (closed != null) closed.setVisibility(unsaved > 0 && taken < sent ? View.VISIBLE : View.INVISIBLE);
+    }
+
     /** A photo was saved, or there will be none. */
     private void finished() {
         if (unsaved == 0) return; // it is from before the camera was closed
         column.busy(--unsaved);
+        shutter();
         if (leaving && unsaved == 0) {
             shut();
             start();
