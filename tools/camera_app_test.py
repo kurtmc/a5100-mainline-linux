@@ -294,35 +294,48 @@ class Machine:
                     time.sleep(0.2)
 
     def several(self, case, keys, do, least):
-        """At least so many photos come from what "do" does. All of them are saved, and most were taken while the file of another one was still being made."""
+        """At least so many photos come from what "do" does. All of them are saved, and most were taken while the file of another one was still being made: a file takes 12 s here."""
+        self.scene("8000 0 0 1000 12")
         before, files = len(self.printed()), self.saved()
         self.start(keys)
         time.sleep(1.2)
         do()
-        stop, got = until(6), []
-        while time.time() < stop and len(got) < least:
-            time.sleep(0.3)
-            got = self.printed()[before:]
+        self.come(before + least)
         time.sleep(1.5)
         got = self.printed()[before:]
         stop, new = until(5 + 4 * len(got)), 0
         while time.time() < stop and new < len(got):
             time.sleep(1)
             new = self.saved() - files
+        self.scene("8000 0 0 1000 2")
         waited = sum(g["wait"] > 0 for g in got)
         good = least <= len(got) == new == len(self.printed()) - before and waited >= least - 1
         print("good" if good else "BAD ", case, f"{len(got)} photos, {waited} of them while others waited for their files, {new} saved", flush=True)
         return good
 
+    def come(self, photos):
+        stop = until(6)
+        while time.time() < stop and len(self.printed()) < photos:
+            time.sleep(0.2)
+
+    def quickly(self, photos, *then):
+        """A press as soon as the camera has taken the photo before it. The app remembers only one press that comes earlier."""
+        before = len(self.printed())
+        for i in range(photos):
+            self.shell("input keyevent KEYCODE_CAMERA")
+            self.come(before + i + 1)
+        for key in then:
+            self.shell(f"input keyevent KEYCODE_{key}")
+
     def cont(self):
         return self.several("cont", pick("P", drive=1), lambda: self.hold(6), 6)
 
     def quick(self):
-        return self.several("quick", [], lambda: self.shell("; sleep 0.7; ".join(["input keyevent KEYCODE_CAMERA"] * 3)), 3)
+        return self.several("quick", [], lambda: self.quickly(3), 3)
 
     def away(self):
         """Playback comes before the files are ready."""
-        return self.several("away", [], lambda: self.shell("input keyevent KEYCODE_CAMERA; sleep 0.7; input keyevent KEYCODE_CAMERA; sleep 0.7; input keyevent KEYCODE_MEDIA_PLAY_PAUSE"), 2)
+        return self.several("away", [], lambda: self.quickly(2, "MEDIA_PLAY_PAUSE"), 2)
 
     def presets(self):
         """What a scene or HDR has chosen is shown, and no button changes it. The photographer's own choice comes back."""
