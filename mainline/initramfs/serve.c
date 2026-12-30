@@ -45,7 +45,7 @@ static void copy_lighter(unsigned int *picture, int steps)
 	static int made;
 
 	if (steps != made)
-		tone_make(&tone, made = steps);
+		tone_make(&tone, made = steps, 4 * STOP);
 	tone_words(picture, COLOUR_SIZE / 4, &tone);
 }
 

@@ -23,6 +23,7 @@ enum { FINISH_CORES = 4, ACROSS = WIDTH / 16, DOWN = HEIGHT / 8 };	/* cells */
 
 static struct finish {
 	int light;		/* steps */
+	int gain;		/* what the sensor and "light" give together, in steps */
 	int grain;		/* how much against noise, 0 to 3 */
 	int lift;		/* steps more light for dark parts, or LIFT_AUTO */
 	int around;		/* somebody else needs finish_around */
@@ -37,7 +38,7 @@ static void finish_set(struct finish wanted)
 {
 	finish = wanted;
 	if (finish.light || finish.grain || finish.lift || finish.around)
-		tone_make(&finish_tone, finish.light);
+		tone_make(&finish_tone, finish.light, finish.gain);
 }
 
 /* NOISE_NORMAL and a sensitivity of 1000 is where it begins: below that the developed picture has no more noise than Sony's. */
@@ -54,7 +55,7 @@ static struct finish finish_for(unsigned int noise, unsigned int range, int gain
 	static const short lifts[] = { 0, 200, 350, 500, 650, 800, LIFT_AUTO };
 	int lift = range < sizeof(lifts) / sizeof(*lifts) ? lifts[range] : 0;
 
-	return (struct finish){ gain_beyond(gain), finish_grain(noise, ISO(gain + (lift == LIFT_AUTO ? LIFT_AUTO_MOST : lift) / 2)), lift };	/* where there is more light, there is more noise */
+	return (struct finish){ gain_beyond(gain), gain, finish_grain(noise, ISO(gain + (lift == LIFT_AUTO ? LIFT_AUTO_MOST : lift) / 2)), lift };	/* where there is more light, there is more noise */
 }
 
 /* Rows of cells: every second line is enough */
@@ -182,7 +183,7 @@ static int finish_auto(unsigned int down)
 /* The lift ends where the surroundings are brighter than grey (150). */
 static void finish_lift(void)
 {
-	tone_make(&finish_lifted, finish.light + finish.lift);
+	tone_make(&finish_lifted, finish.light + finish.lift, finish.gain);
 	for (unsigned int i = 0; i < 256; i++) {
 		int bright = finish_tone.bright[i * 16];
 
