@@ -52,13 +52,13 @@ final class Drive {
         return all;
     }
 
-    /** All of it in one short name */
+    /** All of it in one short name: the row above live view has 90 points for it */
     static String name(Settings s) {
         switch (s.drive.value()) {
             case TIMER: return "Timer " + s.timer.name();
             case TIMER_MANY: return "10 s \u00d7" + count(s);
-            case BRACKET: return "BRK C " + s.step.name() + " \u00d7" + count(s);
-            case BRACKET_ONE: return "BRK S " + s.step.name() + " \u00d7" + count(s);
+            case BRACKET: return "BRK C " + s.step.name().replace(" EV", "\u00d7") + count(s);
+            case BRACKET_ONE: return "BRK S " + s.step.name().replace(" EV", "\u00d7") + count(s);
             case WHITE_BRACKET: return "BRK WB " + s.whiteStep.name();
             case MANY: return "Cont.";
             default: return "Single";
