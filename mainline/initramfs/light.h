@@ -16,11 +16,12 @@
 #define STEADY		10000		/* us. Lamps on 50 Hz mains flicker 100 times a second. Times that are a multiple of this show no bands */
 #define GAIN_1		256
 #define GAIN_STOPS	4		/* the sensor's highest gain is 16, ISO 1600 */
+#define GAIN_MOST	(8 * STOP)	/* ISO 25600. What the sensor cannot do is done with the developed picture (finish.h) */
 #define SENSOR_GAIN(g)	(4096 - divide(4096 * GAIN_1, g))
 #define BRIGHTNESS	140		/* what the automatic exposure aims at: the root of the mean square of all brightness values, 0 to 255. Sony's was at 147 to 190 */
 
 struct exposure { int time, gain, aperture; };
-struct limits { int time_least, time_steady, time_most, gain_most, wide, narrow; };	/* time_steady: what the camera likes best. wide and narrow: the lens */
+struct limits { int time_least, time_steady, time_most, gain_most, wide, narrow, gain_least; };	/* time_steady: what the camera likes best. wide and narrow: the lens */
 struct light { unsigned int time, gain; };	/* the same for the sensor: us, and GAIN_1 for ISO 100 */
 
 static const unsigned short stops_table[65] = {
@@ -73,7 +74,7 @@ static void light_use(int *value, int *left, int to, int sign)
 /* The exposure that gives a picture the light it needs. What the photographer set stays (FREE: not set). In the dark the gain rises before the time, in bright light time and aperture share. */
 static struct exposure expose(int need, struct exposure set, const struct limits *l)
 {
-	struct exposure e = { set.time == FREE ? l->time_steady : set.time, set.gain == FREE ? 0 : set.gain, set.aperture == FREE ? l->wide : set.aperture };
+	struct exposure e = { set.time == FREE ? l->time_steady : set.time, set.gain == FREE ? l->gain_least : set.gain, set.aperture == FREE ? l->wide : set.aperture };
 	int left = need - light_of(e), half;
 
 	if (left > 0 && set.gain == FREE)
@@ -93,6 +94,9 @@ static struct exposure expose(int need, struct exposure set, const struct limits
 	return e;
 }
 
+/* How much of a gain is left for the developed picture */
+static int gain_beyond(int gain) { return gain > GAIN_STOPS * STOP ? gain - GAIN_STOPS * STOP : 0; }
+
 /* The sensor's time and gain for live view with this much light behind the lens (time + gain) */
 static struct light live_split(int light)
 {
@@ -103,14 +107,15 @@ static struct light live_split(int light)
 	return (struct light){ amount(e.time), amount(e.gain + 8 * STOP) };
 }
 
-/* How much brighter than BRIGHTNESS a picture is, in stops, from the mean square of its values. Bright parts have no room to become brighter, so the curve gets flat there. */
+/* How much brighter than BRIGHTNESS a picture is, in stops, from the mean square of its values. Bright parts have no room to become brighter, so the curve gets flat there. In the dark the camera's
+ * tone curve is steeper: these values are from photos of one scene with 1/2 to 1/23 of the light. */
 static int brighter_than_wanted(unsigned int square)
 {
-	static const short curve[][2] = { { 0, 0 }, { 278, STOP }, { 475, 2 * STOP }, { 588, 3 * STOP }, { 660, 4 * STOP } };
+	static const short curve[][2] = { { -2800, -6 * STOP }, { -2200, -5 * STOP }, { -1690, -4 * STOP }, { -1199, -3 * STOP }, { -783, -2 * STOP }, { -STOP, -STOP }, { 0, 0 }, { 278, STOP }, { 475, 2 * STOP }, { 588, 3 * STOP }, { 660, 4 * STOP } };
 	int s = stops(square + 1) - stops(BRIGHTNESS * BRIGHTNESS);
 
-	if (s <= 0)
-		return s;
+	if (s <= curve[0][0])
+		return s - curve[0][0] + curve[0][1];
 	for (unsigned int i = 1; i < sizeof(curve) / sizeof(curve[0]); i++)
 		if (s < curve[i][0])
 			return curve[i - 1][1] + divide((s - curve[i - 1][0]) * STOP, curve[i][0] - curve[i - 1][0]);

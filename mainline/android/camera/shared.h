@@ -17,6 +17,8 @@ enum { METER_ALL, METER_CENTRE, METER_SPOT };
 enum { HOLD_EXPOSURE = 1, HOLD_WHITE = 2 };
 enum { FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND };
 enum { FOCUS_RESTS, FOCUS_SEARCHES, FOCUS_SHARP, FOCUS_NOT_FOUND };
+enum { NOISE_OFF, NOISE_LOW, NOISE_NORMAL };
+enum { RANGE_OFF, RANGE_AUTO = 6, RANGE_HDR = 10 };	/* D-Range Optimizer, and between them its levels 1 to 5. Three photos put together: HDR, or HDR + 1 to 6 stops between the first and the last */
 enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS };
 enum { ABLE_APERTURE = 1, ABLE_FOCUS = 2, ABLE_ZOOM = 4, ABLE_FLASH = 8, ABLE_SHUTTER = 16 };	/* what this camera program can do. SHUTTER: times below 1/70 s */
 
@@ -27,6 +29,9 @@ struct live_wish {
 	unsigned int kelvin;			/* white balance, 0: the camera decides */
 	unsigned int hold;			/* HOLD_: stays as it is now */
 	unsigned int metering, spot_x, spot_y;	/* METER_SPOT: where, in thousandths of the picture */
+	unsigned int iso_least, iso_most;	/* what the camera may choose. 0: ISO 100 and 3200 */
+	unsigned int noise;			/* what is done against it from ISO 1000 on */
+	unsigned int range;			/* RANGE_ */
 	unsigned int focus, distance;		/* FOCUS_BY_HAND: distance in thousandths of a dioptre, 0 is far away */
 	unsigned int focus_x, focus_y, focus_size;	/* what to look at, in thousandths. Size 0: the camera decides */
 	unsigned int focus_start, focus_stop;	/* one more each time */

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare mainline/android/camera/colour.h with the plain formulas on an emulated ARM processor: all 16.7 million colours, and the points that focus peaking marks in random pictures."""
+"""Compare mainline/android/camera/colour.h with the plain formulas on an emulated ARM processor: all 16.7 million colours, and the points that focus peaking and the zebra mark in random pictures."""
 import os, resource, subprocess, sys, tempfile
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEST = r"""
@@ -28,7 +28,15 @@ int main() {
             }
         }
     }
-    printf("%u points, %u marked, %u wrong\n", points, marked, wrong); return bad || wrong;
+    printf("%u points, %u marked, %u wrong\n", points, marked, wrong);
+    unsigned striped = 0, worse = 0;
+    for (int limit = 1; limit < 256; limit++) for (int y = 0; y < 32; y++) {
+        for (auto& b : p[0]) b = seed = seed * 1103515245 + 12345, seed >> 16;
+        for (auto& o : line) o = 7;
+        zebra_line(line, (const uint32_t*)p[0], 64, limit, y);
+        for (int x = 0; x < 64; x++) { bool is = p[0][x * 2 + 1] >= limit && !((x & ~1) + y & 8); striped += is; worse += line[x] != (is ? 0xff202020u : 7u); }
+    }
+    printf("zebra: %u points with stripes, %u wrong\n", striped, worse); return bad || wrong || worse;
 }
 """
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

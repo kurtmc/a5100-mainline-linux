@@ -42,6 +42,8 @@ final class Views {
         private String message = "";
         private boolean busy;
         private Bitmap last;
+        private int looked = -1;
+        private boolean held;
 
         Column(Context c, Settings settings, Pick pick, Runnable take, Runnable look) {
             super(c);
@@ -50,6 +52,22 @@ final class Views {
             this.take = take;
             this.look = look;
             rows = new Setting[] {settings.time, settings.aperture, settings.brighter, settings.iso};
+        }
+
+        /** Draws again, if a setting changed what it shows. */
+        void look() {
+            int now = settings.mode.at() * 100 + settings.shift;
+            for (Setting r : rows) now = now * 2 + (settings.counts(r) ? 1 : 0);
+            now = now * 2 + (settings.iso.value() == 0 ? 1 : 0);
+            if (now != looked) invalidate();
+            looked = now;
+        }
+
+        /** The exposure stays as it is (AEL). */
+        void hold(boolean h) {
+            if (h == held) return;
+            held = h;
+            invalidate();
         }
 
         /** What a photo would get now, in the order of the rows. */
@@ -87,6 +105,7 @@ final class Views {
             String mode = settings.mode.name() + (settings.shift == 0 ? "" : "*");
             big.setColor(ORANGE);
             c.drawText(mode, x, 32, big);
+            if (held) c.drawText("AEL", x, 47, small);
             for (int i = 0; i < rows.length; i++) {
                 text.setColor(settings.counts(rows[i]) && !(rows[i] == settings.iso && settings.iso.value() == 0) ? Color.WHITE : 0xffa0a0a0);
                 c.drawText(shown[i], x, TOP + ROW * i + 22, text);
@@ -117,14 +136,16 @@ final class Views {
         }
     }
 
-    /** What is set apart from the exposure, above live view. A touch changes it. */
+    /** What is set apart from the exposure, above live view. A touch changes it, and so do the buttons while it is the "Function Menu". */
     static final class Strip extends View {
         static final int HEIGHT = 34;
         private final Paint text = paint(15, Paint.Align.CENTER);
         private final Setting[] all;
         private final Settings settings;
         private final Pick pick;
-        private List<Setting> now = new ArrayList<>();
+        private final List<Setting> now = new ArrayList<>();
+        private List<String> names = new ArrayList<>();
+        private Setting at; // the one that the buttons change. Null: they do something else
 
         Strip(Context c, Settings settings, Pick pick) {
             super(c);
@@ -133,16 +154,47 @@ final class Views {
             all = new Setting[] {settings.drive, settings.focus, settings.area, settings.distance, settings.flash, settings.metering, settings.white, settings.kelvin};
         }
 
+        /** Draws again, if a setting changed what it shows. */
+        void look() {
+            List<String> before = names;
+            names = new ArrayList<>();
+            now.clear();
+            for (Setting s : all) {
+                if (!settings.counts(s) || s == settings.white && at == null && settings.counts(settings.kelvin)) continue;
+                now.add(s);
+                names.add(s == settings.area ? s.name().replace("Flexible ", "") : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name());
+            }
+            if (!names.equals(before)) invalidate();
+        }
+
+        /** The buttons change it from now on, or not any more. */
+        void open(boolean yes) {
+            if (yes == (at != null)) return;
+            at = yes ? settings.drive : null;
+            look();
+            invalidate();
+        }
+
+        /** The setting that the buttons change, null if they do something else. */
+        Setting of() {
+            return at;
+        }
+
+        void walk(int by) {
+            at = now.get(Math.floorMod(Math.max(0, now.indexOf(at)) + by, now.size()));
+            invalidate();
+        }
+
         @Override
         protected void onDraw(Canvas c) {
-            now = new ArrayList<>();
-            for (Setting s : all) if (settings.counts(s) && !(s == settings.white && settings.counts(settings.kelvin))) now.add(s);
-            c.drawColor(SHADE);
+            c.drawColor(at == null ? SHADE : 0xff000000);
             float w = getWidth() / (float) now.size();
             for (int i = 0; i < now.size(); i++) {
-                Setting s = now.get(i);
-                String name = s == settings.area ? s.name().replace("Flexible ", "") : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s.name();
-                c.drawText(name, w * (i + .5f), 22, text);
+                boolean here = now.get(i) == at;
+                text.setColor(ORANGE);
+                if (here) c.drawRect(w * i + 2, 3, w * (i + 1) - 2, HEIGHT - 3, text);
+                text.setColor(here ? Color.BLACK : Color.WHITE);
+                c.drawText(names.get(i), w * (i + .5f), 22, text);
             }
         }
 
@@ -170,14 +222,19 @@ final class Views {
 
         void open(Setting s) {
             of = s;
-            setVisibility(s == null ? GONE : VISIBLE);
-            step = LEAST_STEP;
-            for (int i = 0; s != null && i < s.size(); i++) step = Math.max(step, text.measureText(s.name(i)) + 24);
+            setVisibility(s == null ? INVISIBLE : VISIBLE); // GONE would let Android arrange all views again
+            if (s == null) return;
+            for (int i = 0; s.wide == 0 && i < s.size(); i++) step = Math.max(i == 0 ? LEAST_STEP : step, text.measureText(s.name(i)) + 24);
+            s.wide = step = s.wide == 0 ? step : s.wide;
             invalidate();
         }
 
         Setting of() {
             return of;
+        }
+
+        int length() {
+            return of == null ? 0 : of.size();
         }
 
         void turn(int by) {
@@ -233,10 +290,33 @@ final class Views {
         private final Settings settings;
         private int colour, windows, seconds;
         private int[] bars, faces = {0}, locked = {0, 0, 0, 0};
+        private long looked;
+        private Rect drawn = new Rect(); // around all frames
 
         Marks(Context c, Settings settings) {
             super(c);
             this.settings = settings;
+        }
+
+        /** Draws again, if a setting changed what it shows: it lies over all of live view, so nothing costs more. */
+        void look() {
+            long now = (settings.grid.at() * 31L + settings.shape.at()) * 31 + settings.info.at();
+            now = ((now * 11 + settings.closer) * 1001 + settings.closerX) * 1001 + settings.closerY;
+            if (now != looked) invalidate();
+            looked = now;
+            framesChanged();
+        }
+
+        /** Draws the parts again where a frame was or is. */
+        private void framesChanged() {
+            Rect now = new Rect(), r;
+            for (int i = 1; i <= faces.length / 3; i++) now.union(around(faces[3 * i - 2], faces[3 * i - 1], faces[3 * i]));
+            if (settings.locks()) now.union(lockFrame(100));
+            if (colour != 0) now.union(settings.place.place(settings.area.value()));
+            r = new Rect(drawn);
+            r.union(now);
+            drawn = now;
+            if (!r.isEmpty()) invalidate(r.left * getWidth() / 1000 - 4, r.top * getHeight() / 1000 - 4, r.right * getWidth() / 1000 + 4, r.bottom * getHeight() / 1000 + 4);
         }
 
         /** The colour of the focus frame, 0 for none, and what is sharp in it. */
@@ -244,19 +324,24 @@ final class Views {
             if (this.colour == colour && this.windows == windows) return;
             this.colour = colour;
             this.windows = windows;
-            invalidate();
+            framesChanged();
         }
 
         /** See faces() in service.cc. */
         void faces(int[] f) {
             faces = f;
-            invalidate();
+            framesChanged();
         }
 
         /** See Settings.LOCKED. */
         void locked(int[] l) {
             locked = l;
-            invalidate();
+            framesChanged();
+        }
+
+        /** Where the camera will lock on, or has done so. */
+        private Rect lockFrame(int size) {
+            return around(locked[0] != 0 ? locked[1] : 500, locked[0] != 0 ? locked[2] : 500, size);
         }
 
         void seconds(int s) {
@@ -303,6 +388,11 @@ final class Views {
                 return;
             }
             if (settings.grid.value() > 0) {
+                if (settings.grid.value() == 3) { // the photo's corners
+                    float half = settings.shape.value() == 0 ? w / 3f : h / 2f;
+                    c.drawLine(0, h / 2f - half, w, h / 2f + half, line);
+                    c.drawLine(0, h / 2f + half, w, h / 2f - half, line);
+                }
                 for (int i = 1; i < parts; i++) c.drawLine(w * i / (float) parts, 0, w * i / (float) parts, h, line);
                 float high = settings.shape.value() == 0 ? w * 2 / 3f : h; // of the photo: more than live view shows, if it is 3:2
                 for (int i = 1, n = parts == 3 ? 3 : 4; i < n; i++) {
@@ -312,9 +402,8 @@ final class Views {
             }
             int one = colour == SHARP && windows == FocusArea.ON_ONE ? SHARP : IDLE;
             for (int i = 1; i <= faces.length / 3; i++) corners(c, around(faces[3 * i - 2], faces[3 * i - 1], faces[3 * i]), i != faces[0] || locked[0] != 0 ? OTHER : one);
-            if (settings.locks()) { // two frames, one inside the other, where the camera will lock on or has done so
-                boolean on = locked[0] != 0;
-                for (int size = 100; size >= 80; size -= 20) corners(c, around(on ? locked[1] : 500, on ? locked[2] : 500, size), on ? one : OTHER);
+            if (settings.locks()) { // two frames, one inside the other
+                for (int size = 100; size >= 80; size -= 20) corners(c, lockFrame(size), locked[0] != 0 ? one : OTHER);
             }
             if (colour == SHARP) for (Rect r : settings.place.parts(settings.area.value(), windows)) corners(c, r, colour);
             else if (colour != 0) corners(c, settings.place.place(settings.area.value()), colour);
@@ -334,119 +423,6 @@ final class Views {
                 float x = left + 1 + i * (BARS_W - 2) / (float) b.length;
                 c.drawRect(x, bottom - (float) Math.sqrt(b[i] / (double) most) * (BARS_H - 4), x + (BARS_W - 2) / (float) b.length, bottom, line);
             }
-        }
-    }
-
-    /** All settings in a list, for the Menu button. The arrows walk through it and change values, and so do fingers. */
-    static final class Menu extends View {
-        private static final int ROW = 40;
-        private final Paint left = paint(18, Paint.Align.LEFT), right = paint(18, Paint.Align.RIGHT), fill = new Paint();
-        private final Settings settings;
-        private final Runnable changed;
-        private final String[] ways;
-        private final Runnable[] go;
-        private List<Setting> now = new ArrayList<>();
-        private int at, top;
-        private float from, start;
-        private boolean moved;
-
-        /** ways: more lines, at the end, that lead somewhere else. */
-        Menu(Context c, Settings settings, Runnable changed, String[] ways, Runnable... go) {
-            super(c);
-            this.settings = settings;
-            this.changed = changed;
-            this.ways = ways;
-            this.go = go;
-            fill.setColor(0xff303030);
-        }
-
-        void open(boolean yes) {
-            setVisibility(yes ? VISIBLE : GONE);
-            list();
-        }
-
-        boolean isOpen() {
-            return getVisibility() == VISIBLE;
-        }
-
-        private void list() {
-            now = new ArrayList<>();
-            for (Setting s : settings.all) if (settings.counts(s)) now.add(s);
-            at = Math.max(0, Math.min(at, now.size() + ways.length - 1));
-            invalidate();
-        }
-
-        void walk(int by) {
-            int n = now.size() + ways.length;
-            at = (at + by + n) % n;
-            scroll(Math.max(at * ROW + ROW - getHeight(), Math.min(at * ROW, top)));
-        }
-
-        private void scroll(int to) {
-            top = Math.max(0, Math.min((now.size() + ways.length) * ROW - getHeight(), to));
-            invalidate();
-        }
-
-        void turn(int by) {
-            if (at >= now.size()) return;
-            Setting s = now.get(at);
-            s.go(s.at() + by);
-            changed.run();
-            list();
-        }
-
-        void press() {
-            if (at >= now.size()) go[at - now.size()].run();
-            else {
-                Setting s = now.get(at);
-                s.go((s.at() + 1) % s.size());
-                changed.run();
-                list();
-            }
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            c.drawColor(0xe0000000);
-            int w = getWidth();
-            for (int i = top / ROW; i < now.size() + ways.length && i * ROW - top < getHeight(); i++) {
-                int y = i * ROW - top;
-                if (i == at) c.drawRect(0, y, w, y + ROW, fill);
-                left.setColor(Color.WHITE);
-                c.drawText(i < now.size() ? now.get(i).title : ways[i - now.size()], 16, y + 26, left);
-                if (i >= now.size()) continue;
-                Setting s = now.get(i);
-                right.setColor(ORANGE);
-                c.drawText(s.name(), w - 48, y + 26, right);
-                right.setColor(i == at ? Color.WHITE : 0xff606060);
-                c.drawText("\u25b6", w - 16, y + 26, right);
-                c.drawText("\u25c0", w - 190, y + 26, right);
-            }
-        }
-
-        @Override
-        public boolean onTouchEvent(MotionEvent e) {
-            switch (e.getAction()) {
-                case MotionEvent.ACTION_DOWN:
-                    from = e.getY();
-                    start = top;
-                    moved = false;
-                    break;
-                case MotionEvent.ACTION_MOVE:
-                    moved |= Math.abs(e.getY() - from) > 12;
-                    if (moved) scroll((int) (start + from - e.getY()));
-                    break;
-                case MotionEvent.ACTION_UP:
-                    int i = (int) (e.getY() + top) / ROW;
-                    if (moved || i >= now.size() + ways.length) break;
-                    at = i;
-                    if (i >= now.size()) press();
-                    else if (e.getX() > getWidth() - 110) turn(1);
-                    else if (e.getX() > getWidth() - 240) turn(-1);
-                    else invalidate();
-                    break;
-            }
-            return true;
         }
     }
 }
