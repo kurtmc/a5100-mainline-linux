@@ -349,7 +349,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
-        stop();
+        if (camera != null) stop(); // else nothing goes on, and a press of the shutter button waits for the camera: renew()
     }
 
     // The camera

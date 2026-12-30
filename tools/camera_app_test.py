@@ -385,15 +385,18 @@ class Machine:
         return self.several("away", [], lambda: self.quickly(2, "audioplay"), 2)
 
     def service(self):
-        """Android's camera service ends while live view runs, and needs longer to come back than the app waits at first. Live view and photos come back by themselves."""
+        """Android's camera service ends while live view runs, and needs longer to come back than the app waits at first. Live view and photos come back by themselves, and a press in between is a photo as soon as it can be."""
         self.first()
         before = len(self.printed())
         self.android("i=0; while [ $i -lt 25 ]; do kill -9 $(pidof cameraserver) 2>/dev/null; i=$((i+1)); sleep 0.2; done")
+        self.key("volumedown", True, False)
         wrong = self.after([], dict(ready="true"), 20)
-        self.shell("input keyevent KEYCODE_CAMERA")
         self.come(before + 1)
+        early = len(self.printed()) - before
+        self.shell("input keyevent KEYCODE_CAMERA")
+        self.come(before + early + 1)
         photos = len(self.printed()) - before
-        return self.say("service", ([f"no live view: {wrong}"] if wrong else []) + ([f"{photos} photos instead of 1"] if photos != 1 else []))
+        return self.say("service", ([f"no live view: {wrong}"] if wrong else []) + ([f"{early} photos after a press while the service was away"] if early != 1 else []) + ([f"{photos - early} photos instead of 1"] if photos != early + 1 else []))
 
     def presets(self):
         """What a scene or HDR has chosen is shown, and no button changes it. The photographer's own choice comes back."""
