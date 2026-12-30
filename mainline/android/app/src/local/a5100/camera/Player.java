@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.media.AudioManager;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.util.Log;
@@ -22,6 +23,7 @@ final class Player extends FrameLayout implements SurfaceHolder.Callback {
     private final MediaPlayer movie = new MediaPlayer();
     private final Shot shot;
     private final Runnable ended;
+    private final AudioManager sound;
     private final SurfaceView picture;
     private final View bar;
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -35,6 +37,7 @@ final class Player extends FrameLayout implements SurfaceHolder.Callback {
         super(c);
         this.shot = shot;
         this.ended = ended;
+        sound = c.getSystemService(AudioManager.class);
         text.setTextSize(15);
         text.setColor(Color.WHITE);
         setBackgroundColor(Color.BLACK);
@@ -138,6 +141,12 @@ final class Player extends FrameLayout implements SurfaceHolder.Callback {
         go(to);
     }
 
+    /** One step of Volume Settings, up or down. */
+    void louder(int by) {
+        sound.adjustStreamVolume(AudioManager.STREAM_MUSIC, by, 0);
+        bar.invalidate();
+    }
+
     /** The next or the previous picture, while the movie rests. */
     void step(int by) {
         if (ready && !closed && !movie.isPlaying()) rest(by);
@@ -168,11 +177,12 @@ final class Player extends FrameLayout implements SurfaceHolder.Callback {
     private void bar(Canvas c) {
         c.drawColor(0xa0000000);
         if (!ready || closed) return;
-        int all = Math.max(1, movie.getDuration()), now = at >= 0 ? (int) at : movie.getCurrentPosition(), w = c.getWidth() - 200;
+        int all = Math.max(1, movie.getDuration()), now = at >= 0 ? (int) at : movie.getCurrentPosition(), w = c.getWidth() - 270;
         boolean plays = movie.isPlaying();
         c.drawText((plays ? "\u25b6  " : "\u2759\u2759  ") + time(now) + (plays ? "" : "." + now % 1000 / 100) + " / " + time(all), 10, 18, text);
         c.drawRect(180, 12, 180 + w, 14, text);
         c.drawRect(180, 9, 180 + (float) w * now / all, 17, text);
+        c.drawText("Vol " + sound.getStreamVolume(AudioManager.STREAM_MUSIC), 195 + w, 18, text);
     }
 
     static String time(int ms) {

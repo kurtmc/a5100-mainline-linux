@@ -150,13 +150,13 @@ class Session:
             say("NOTE the card was not switched off properly at some time. All works, but let a computer check it (its owner has to want that). Nothing here repairs it")
 
     def files(self, folder=P + "/build/android/card", *names):
-        names = names or ("card.sh", "boot.sh", "watch.sh", "android.prop", "host.erofs", "vendor.erofs", "system.erofs", "gpu.erofs", "wifi.erofs")
+        names = names or ("card.sh", "boot.sh", "watch.sh", "android.prop", "host.erofs", "vendor.erofs", "system.erofs", "gpu.erofs", "wifi.erofs", "sound.erofs")
         self.lens()
         self.card()
         self.program("take")
         for name in names:
             path = f"{folder}/{name}"
-            if name in ("boot.sh", "android.prop", "gpu.erofs", "wifi.erofs") and not os.path.exists(path):
+            if name in ("boot.sh", "android.prop", "gpu.erofs", "wifi.erofs", "sound.erofs") and not os.path.exists(path):
                 continue
             stamp = f"{os.path.getsize(path)} {os.path.getmtime(path):.0f}"
             if self.run(f"cat {ANDROID}/{name}.sent 2>/dev/null") == stamp:

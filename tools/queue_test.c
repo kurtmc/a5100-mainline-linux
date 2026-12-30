@@ -3,7 +3,7 @@
  * gcc -O2 -Wall -Wno-unused -Wno-int-to-pointer-cast -o build/queue_test tools/queue_test.c && build/queue_test
  * The pretend sensor puts every photo in the one place that the hardware uses, as soon as the queue allows it, so photos are asked for much faster than files are made. Each photo has one brightness, its number, all over.
  * A file with two of them was made while the next photo went over the picture. Checked are also the order, that no photo is lost or there twice, and that one that fails harms no other one.
- * With less noise (finish.h) or HDR (hdr.h, three photos for a file) the pictures have noise, and every file must be the one that the same photo gives when nothing else happens.
+ * With a style (style.h), less noise (finish.h) or HDR (hdr.h, three photos for a file) the pictures have noise, and every file must be the one that the same photo gives when nothing else happens.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -19,7 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MEM	"build/queue_test.memory"	/* the camera's memory from address 0 on. Only the place of the picture takes room on the disk */
+#define MEM	"memory"	/* the camera's memory from address 0 on. Only the place of the picture takes room on the disk */
 #define PRETEND	1
 #define SIMULATE
 static int sim_play(const unsigned int *op, unsigned int count) { return 0; }
@@ -37,9 +37,23 @@ static unsigned int now_us(void)
 #include "../mainline/initramfs/jpeg.h"
 static unsigned int slow_us;	/* the camera needs 20 times longer than a PC for a file */
 #define jpeg_lines(...) (usleep(slow_us), jpeg_lines(__VA_ARGS__))
-#include "../mainline/initramfs/still.h"
+/* A part's copy ends at memory that nobody may read: a part that needs lines beside its own must have asked for them. */
+static void *guarded(void *at, size_t size, int how, int flags, int fd, off_t from)
+{
+	enum { GUARD = 1 << 20 };
+	char *p;
 
-#define MEMINFO "build/queue_test.meminfo"
+	if (!(flags & MAP_PRIVATE) || fd >= 0)
+		return mmap(at, size, how, flags, fd, from);
+	size = (size + 4095) & ~4095ul;
+	p = mmap(0, size + 2 * GUARD, PROT_NONE, flags, fd, from);
+	return p == MAP_FAILED || mprotect(p + GUARD, size, how) ? MAP_FAILED : p + GUARD;
+}
+#define mmap guarded
+#include "../mainline/initramfs/still.h"
+#undef mmap
+
+#define MEMINFO "meminfo"
 static int bad;
 #define CHECK(ok, ...) do { if (!(ok)) { bad++; printf("  BAD: " __VA_ARGS__); } } while (0)
 
@@ -52,6 +66,7 @@ struct run {
 	unsigned int slow;			/* the asking side sleeps this long, in ms, between two photos */
 	int bend, wide;				/* the lens correction, and 16:9. Only together with grain, the pictures without have nothing that could move */
 	int grain, hdr;				/* less noise, and every photo with a number that hdr divides is one of three */
+	int style;				/* a Creative Style (style.h) with more sharpness, which needs lines of the parts beside it. Only together with grain */
 };
 static struct { unsigned int size, sum; } alone[40];
 
@@ -158,12 +173,12 @@ static int deliver(unsigned int number, const struct run *r, volatile struct pla
 	unsigned char *file = room(JPEG_ROOM);
 	unsigned int size = picture_jpeg(file, JPEG_ROOM, 95, 0, r->wide ? LINES_16_9 : HEIGHT, r->half, place);
 	char name[40];
-	int fd = open("build/queue_test.new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	int fd = open("new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 
-	snprintf(name, sizeof(name), "build/queue_test.%u", number % LIVE_PHOTOS);
+	snprintf(name, sizeof(name), "photo%u", number % LIVE_PHOTOS);
 	if (!place->turn)	/* two files at once would take twice as long, and both write "new" */
 		return 2;
-	return write(fd, file, size) != (int)size || !size || rename("build/queue_test.new", name);
+	return write(fd, file, size) != (int)size || !size || rename("new", name);
 }
 
 static void test(struct run r)
@@ -179,6 +194,8 @@ static void test(struct run r)
 	fclose(f);
 	queue_memory = MEMINFO;
 	unbend = r.bend ? BEND_ALL : 0;
+	static struct style style;
+	photo_style = style_make(&style, &(struct live_wish){ .style = r.style, .sharpness = r.style ? 3 : 0 }) ? &style : 0;
 	if (r.grain || r.hdr)
 		reference(&r);
 	begin = now_us();
@@ -196,7 +213,7 @@ static void test(struct run r)
 			unsigned int n = seen + 1, failed = shared.photo_error[n % LIVE_PHOTOS] == n;
 			char name[40];
 
-			snprintf(name, sizeof(name), "build/queue_test.%u", n % LIVE_PHOTOS);
+			snprintf(name, sizeof(name), "photo%u", n % LIVE_PHOTOS);
 			CHECK(failed == (n == r.fails), "photo %u %s\n", n, failed ? "failed" : "should have failed");
 			if (failed)
 				CHECK(access(name, F_OK), "photo %u failed, but there is a file\n", n);
@@ -307,9 +324,12 @@ int main(void)
 		{ "24 megapixels", 12, 0, 1000 }, { "6 megapixels", 30, 1, 1000 }, { "12 megapixels", 12, 2, 1000 }, { "no memory for copies", 6, 0, 150 }, { "single photos", 4, 0, 1000, .slow = 1500 },
 		{ "less noise", 8, 0, 1000, .grain = 2 }, { "less noise, 6 megapixels", 10, 1, 1000, .grain = 3 }, { "less noise, 12 megapixels", 8, 2, 1000, .grain = 1 }, { "all work", 6, 0, 1000, .bend = 1, .grain = 3 }, { "all work, 16:9", 6, 0, 1000, .bend = 1, .wide = 1, .grain = 3 },
 		{ "all work, 6 megapixels", 6, 1, 1000, .bend = 1, .grain = 3 }, { "all work, 12 megapixels, 16:9", 6, 2, 1000, .bend = 1, .wide = 1, .grain = 3 }, { "every third photo HDR", 9, 0, 1000, .grain = 1, .hdr = 3 }, { "only HDR", 5, 1, 1000, .hdr = 1 },
+		{ "all work and a style", 6, 0, 1000, .bend = 1, .grain = 3, .style = 1 }, { "all work and a style, 16:9", 6, 0, 1000, .bend = 1, .wide = 1, .grain = 3, .style = 1 },
+		{ "less noise and a style, 6 megapixels", 10, 1, 1000, .grain = 3, .style = 1 }, { "all work and a style, 12 megapixels", 6, 2, 1000, .bend = 1, .grain = 3, .style = 1 }, { "HDR and a style", 5, 0, 1000, .grain = 1, .hdr = 2, .style = 5 },
 		{ "the sensor fails", 9, 1, 1000, 4, SENSOR_FAILS }, { "the first one fails", 5, 1, 1000, 1, SENSOR_FAILS }, { "a process dies", 9, 1, 1000, 4, MAKER_DIES }, { "the last one fails", 7, 0, 1000, 7, MAKER_DIES },
 	};
-	int fd = open(MEM, O_RDWR | O_CREAT, 0600);
+	char folder[] = "build/queue_test.XXXXXX";	/* of its own: two tests at once took each other's photos */
+	int fd = mkdtemp(folder) && !chdir(folder) ? open(MEM, O_RDWR | O_CREAT, 0600) : -1;
 
 	setvbuf(stdout, 0, _IOLBF, 0);
 	if (fd < 0 || ftruncate(fd, 0) || ftruncate(fd, 0xc0000000))
@@ -321,6 +341,15 @@ int main(void)
 		test(runs[i]);
 	unlink(MEM);
 	unlink(MEMINFO);
+	for (unsigned int i = 0; i < LIVE_PHOTOS; i++) {
+		char name[16];
+
+		snprintf(name, sizeof(name), "photo%u", i);
+		unlink(name);
+	}
+	unlink("new");
+	if (chdir("../..") || rmdir(folder))
+		printf("the folder %s stays\n", folder);
 	printf("%s\n", bad ? "BAD" : "all good");
 	return !!bad;
 }

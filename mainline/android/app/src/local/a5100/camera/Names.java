@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
+import android.os.StatFs;
 import android.util.Log;
 
 import java.io.File;
@@ -82,6 +83,11 @@ final class Names {
 
     static boolean isCard() {
         return CARD.isDirectory();
+    }
+
+    /** The bytes that are left where the next photo goes. */
+    static long free() {
+        return new StatFs((isCard() ? CARD : Environment.getDataDirectory()).getPath()).getAvailableBytes();
     }
 
     /** Takes a finished file out of the memory onto the card, with the card's lists. */

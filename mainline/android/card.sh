@@ -4,6 +4,8 @@
 [ -n "$OWN" ] || { export OWN=1; exec unshare -m sh "$0" "$@"; }
 d=$1; shift
 [ -f "$d/wifi.erofs" ] && mkdir -p /wifi && mount -t erofs -o ro "$d/wifi.erofs" /wifi && sh /wifi/load.sh
+# sound.erofs has the driver of the speaker and the microphones (tools/android_sound_files.sh). The number is how loud Volume Settings 7 is, 0 to 15: the other settings are each 4 dB less.
+[ -f "$d/sound.erofs" ] && mkdir -p /sound && mount -t erofs -o ro "$d/sound.erofs" /sound && sh /sound/load.sh 3
 mkdir -p /host; mount -t erofs -o ro "$d/host.erofs" /host || exit 1
 mount -t tmpfs tmpfs /host/tmp; mount --bind "$d" /host/card; mount -t ext4 -o noatime,nodiratime "$d/data.img" /host/data || exit 1
 # DCIM of the card is where every camera and computer looks for photos. Android gets it as /data/a5100/card, and a5100-card.rc shows it as DCIM/Card. The card has to be mounted for Android's group 1023 (media_rw), exFAT cannot give a file another owner later.

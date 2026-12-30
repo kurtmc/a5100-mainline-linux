@@ -76,6 +76,10 @@ class Machine:
 
     def on_write(self, uc, offset, size, value, base):
         addr = base + offset
+        if addr & ~0x1ff == 0xf3400000 and addr & 0xf == 8:  # the upper half says which bits of the lower one count (5e0a2e, and the camera reads 0x14 after 0x3c0014)
+            self.regs[addr] = self.regs.get(addr, self.fill) & ~(value >> 16) & 0xffff | value & value >> 16
+            self.io.append(('w', addr, size, value, self.where()))
+            return
         if addr & ~0xf in SET_CLEAR and addr & 0xc:  # +4 sets bits of the register at +0, +8 clears them
             reg = addr & ~0xf
             old = self.regs.get(reg, self.fill)

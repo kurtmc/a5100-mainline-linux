@@ -1,5 +1,6 @@
-"""Compares the writes of mainline/initramfs/shutter.h with the two photos in a recording of Sony's software (tools/live_still.py), and runs its faults and the reader of flash.h.
-shutter_check.py [RECORDING] [--spoil]    --spoil asks for another time and aperture: then the comparison has to fail"""
+"""Compares the writes of mainline/initramfs/shutter.h with the photos in two recordings of Sony's software (tools/live_still.py), and runs its faults and the reader of flash.h.
+The first recording has two photos, the second one photo with the flash. There the signal for the pre-flash is compared, too: the same writes, but its place is for the 20 ms of live view (flash.h) instead of 10 ms.
+shutter_check.py [RECORDING [WITH_FLASH]] [--spoil]    --spoil asks for another time and aperture, and another level: then the comparison has to fail"""
 import re, struct, collections, os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import still_log
@@ -39,24 +40,36 @@ def steps():
     text = header[header.index('ca_steps[CA_STEPS] = {'):]; text = text[:text.index('};')]
     ours = [(int(k), int(n), ways[w], int(z)) for k, n, w, z in re.findall(r'\{ (\d+), (\d+), (\w+), (\d+) \}', text)]
     wrong = [x for x in ours if theirs.get(x[:2]) != x[2:]]
-    print('%d steps, %s' % (len(ours), 'as in the table of the CA' if len(ours) == 10 and not wrong else 'not as in the table of the CA: %s' % wrong))
-    return len(ours) != 10 or bool(wrong)
+    print('%d steps, %s' % (len(ours), 'as in the table of the CA' if len(ours) == 14 and not wrong else 'not as in the table of the CA: %s' % wrong))
+    return len(ours) != 14 or bool(wrong)
+
+SIGNAL, PLACE = range(0xf3c04200, 0xf3c04210), {0x56ca: 0xaec5, 0x57ab: 0xafa6}
+
+def signal(w, ours):
+    sony = [(int(r['at']), PLACE.get(int(r['value']), int(r['value']))) for r in w if int(r['at']) in SIGNAL]; mine = [x for x in ours if x[0] in SIGNAL]
+    good = len(sony) == 14 and mine[7:] == sony and mine[:7] == sony[7:]
+    print('signal for the pre-flash: %d writes of Sony, ours %s' % (len(sony), 'the same after one "off" more, and at 19.865 instead of 9.865 ms' if good else 'different: ' + ' '.join('%x=%x' % x for x in mine)))
+    return not good
 
 def main():
-    spoil = '--spoil' in sys.argv; arg = [a for a in sys.argv[1:] if a != '--spoil']; recording = arg[0] if arg else HERE + '/build/live/still1'
-    w, names, marks = still_log.load(recording)
-    edges = [(r['us'] / 1000, int(r['at'])) for r in w if (int(r['at']), int(r['value'])) in PINS]
-    starts = [t for t, at in edges if at == 0xf2910a44]
+    spoil = '--spoil' in sys.argv; arg = [a for a in sys.argv[1:] if a != '--spoil']; bad = 0
+    recordings = arg[:1] or [HERE + '/build/live/still1']; recordings += arg[1:2] or [os.path.dirname(os.path.normpath(recordings[0])) + '/still2']
     with tempfile.TemporaryDirectory() as d:
         subprocess.run(['gcc', '-O2', '-g', '-fsanitize=address,undefined', '-Wall', '-Wextra', '-Wno-unused-function', '-o', d + '/test', HERE + '/mainline/initramfs/shutter_test.c', '-lm'], check=True)
-        r = subprocess.run([d + '/test', 'photo'] + (['1000', '2048'] if spoil else ['6207', '1536']), capture_output=True, text=True)
-        ours = [tuple(int(x, 16) for x in l.split()) for l in r.stdout.splitlines() if len(l.split()) == 2 and len(l.split()[0]) == 8]
+        for recording, count, wanted in zip(recordings, (2, 1), (['1000', '2048'] if spoil else ['6207', '1536'], ['9692', '2583', '26', '23' if spoil else '22'])):
+            w, names, marks = still_log.load(recording); flash = len(wanted) == 4
+            edges = [(r['us'] / 1000, int(r['at'])) for r in w if (int(r['at']), int(r['value'])) in PINS]
+            starts = [t for t, at in edges if at == 0xf2910a44]
+            r = subprocess.run([d + '/test', 'photo'] + wanted, capture_output=True, text=True)
+            all_ours = [tuple(int(x, 16) for x in l.split()) for l in r.stdout.splitlines() if len(l.split()) == 2 and len(l.split()[0]) == 8]
+            ours = [x for x in all_ours if x[0] not in SIGNAL]
+            bad += r.returncode + (len(starts) != count)
+            if r.returncode: print('the simulated photo failed:', r.stdout[-200:])
+            for k, start in enumerate(starts):
+                end = max(t for t, at in edges if start < t < start + (250 if flash else 150) and at == 0xf2910748)     # READY and READING are both in this bank, READING is the last to go low
+                bad += compare('photo with the flash' if flash else 'photo %d' % (k + 1), photo(w, start, end + .001), ours)
+            if flash: bad += signal(w, all_ours)
         faults = subprocess.run([d + '/test', 'faults'], capture_output=True, text=True)
-    bad = r.returncode
-    if r.returncode: print('the simulated photo failed:', r.stdout[-200:])
-    for k, start in enumerate(starts):
-        end = max(t for t, at in edges if start < t < start + 150 and at == 0xf2910748)     # READY and READING are both in this bank, READING is the last to go low
-        bad += compare('photo %d' % (k + 1), photo(w, start, end + .001), ours)
     print(faults.stdout.strip()); bad += faults.returncode
     bad += steps()
     print('GOOD' if not bad else 'BAD'); return bool(bad)

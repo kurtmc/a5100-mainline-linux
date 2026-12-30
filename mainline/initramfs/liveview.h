@@ -44,6 +44,8 @@ struct meter {
 	unsigned int bars[LIVE_BARS], counting[LIVE_BARS], weights;
 	struct scene scene;
 	struct tint tint;	/* of all points that can be grey */
+	struct tint perhaps;	/* of those that can be grey if the gains are far off */
+	unsigned int lost;	/* measurements without anything grey, up to WHITE_LOST */
 	struct lights lights;	/* what they can be lit by */
 	struct hue hue;		/* of the gains of the picture that is measured */
 	struct white white;	/* what the camera found */
@@ -62,6 +64,7 @@ struct live {
 	const volatile struct live_shared *lens;	/* what the lens can do. 0: not known, like one fixed aperture */
 	int aperture;			/* of the lens now, in stops */
 	int hold_light;			/* the exposure stays, because the lens looks for the focus */
+	int flashes;			/* strobe.h has set the sensor's light, and nothing is measured */
 	volatile int *copy;		/* 1: the small copy is complete, please take it. The other process sets it to 0 when it has it */
 	struct meter meter;
 };
@@ -112,16 +115,19 @@ static void live_show(struct live *l)
 	l->frames++;
 }
 
-static void live_light(struct live *l, int light)
+static void live_sensor(struct live *l, struct light s)
 {
-	struct light s = live_split(light);
-
 	l->meter.sensor = s;
 	l->meter.light = stops(s.time) + stops(s.gain) - 8 * STOP;
 	l->meter.since = l->corrected;
 	l->c.shutter = LIVE_LINES - s.time * 3 / 40;
 	l->c.gain = SENSOR_GAIN(s.gain);
 	l->c.light = 1;
+}
+
+static void live_light(struct live *l, int light)
+{
+	live_sensor(l, live_split(light));
 }
 
 /* The exposure of the next photo */
@@ -171,6 +177,8 @@ static void live_follow(struct live *l)
 {
 	int light = light_of(live_decide(l, &l->wish, &l->meter.off)) + l->aperture, change = light - l->meter.light;
 
+	if (l->flashes)
+		return;
 	l->meter.settled = change > -STOP / 14 && change < STOP / 14;
 	if (!l->meter.settled)
 		live_light(l, light);
@@ -246,7 +254,8 @@ static void live_white(struct live *l)
 		m->tries = grey ? 0 : m->tries - 1;
 		m->found = grey || m->tries ? white_gains(to) : (struct white){ 0 };
 	} else if (!l->wish.kelvin && !l->wish.white_red && !(l->wish.hold & HOLD_WHITE)) {
-		m->white = white_next(m->white, &m->tint, m->hue, &m->lights);
+		m->lost = m->tint.count >= WHITE_FEW ? 0 : m->lost + (m->lost < WHITE_LOST);
+		m->white = white_next(m->white, &m->tint, m->lost == WHITE_LOST ? &m->perhaps : 0, m->hue, &m->lights);
 	}
 	l->c.white = live_gains(l);
 }
@@ -263,6 +272,7 @@ static void live_begin(struct live *l)
 	if (!l->meter.weight[0] && !l->wish.metering)
 		live_weights(l);
 	if (l->automatic && !l->meter.white.red) {
+		l->meter.lost = WHITE_LOST;	/* what follows is only a guess */
 		l->meter.white = (struct white){ rd(0xf3014200) & 0xffff, rd(0xf3014204) >> 16 };	/* Sony's last choice */
 		if (!white_sane(l->meter.white))
 			l->meter.white = (struct white){ 664, 479 };
@@ -280,7 +290,7 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 	if (m->doing == REST && ready && !l->stopping && (l->copy || l->corrected - m->since >= 5)) {
 		int part = l->copy && l->wish.closer >= 2;	/* it says nothing about the light of all of the picture */
 
-		m->measure = l->corrected - m->since >= 5 && !part;
+		m->measure = l->corrected - m->since >= 5 && !part && !l->flashes;
 		m->hue = white_hue(live_gains(l));
 		if (part)
 			convert_look = look_closer(l->wish.closer < 8 ? l->wish.closer : 8, l->wish.closer_x, l->wish.closer_y);
@@ -300,7 +310,7 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 	} else if (m->doing == COPYING && !(l->copy && *l->copy)) {
 		m->doing = m->measure ? READING : REST;
 		m->line = m->sum = m->weights = 0;
-		m->tint = m->card = (struct tint){ 0 };
+		m->tint = m->perhaps = m->card = (struct tint){ 0 };
 		m->lights = white_lights(m->need ? m->need : 10 * STOP);
 		memset(m->counting, 0, sizeof(m->counting));
 		memset(m->zones.sum, 0, sizeof(m->zones.sum));
@@ -311,15 +321,15 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 
 		for (unsigned int x = 0; x < W / 2; x += STEP / 2) {
 			unsigned int uyvy = small_picture[m->line * W / 2 + x], y = uyvy >> 8 & 255;
-			int u = (uyvy & 255) - 128, v = (uyvy >> 16 & 255) - 128;
+			int u = (uyvy & 255) - 128, v = (uyvy >> 16 & 255) - 128, grey = y >= 32 && y <= 220 ? white_grey(&m->lights, m->hue, y, u, v) : COLOURED;
 
 			*next++ = y;
 			m->sum += y * y * *weight;
 			m->weights += *weight++;
 			m->zones.sum[x / (STEP / 2 * ZONE)] += y * y;
 			m->counting[y / (256 / LIVE_BARS)]++;
-			if (y >= 32 && y <= 220 && white_grey(&m->lights, m->hue, y, u, v))
-				tint_add(&m->tint, y, u, v);
+			if (grey)
+				tint_add(grey == GREY ? &m->tint : &m->perhaps, y, u, v);
 			if (m->tries && y >= 32 && y <= 220 && abs((int)m->line - H / 2) <= CARD && abs((int)x - W / 4) <= CARD / 2)
 				tint_add(&m->card, y, u, v);
 		}

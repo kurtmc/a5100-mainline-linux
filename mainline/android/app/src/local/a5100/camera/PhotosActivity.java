@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +55,7 @@ import java.util.concurrent.Executors;
  *   zoom lever            larger, and smaller as far as the image index, first 12 images and then 30. Left of them is a bar: with it, up and down go from day to day
  *   up                    the facts, the histogram with what is lost in light and dark blinking, or only the picture
  *   centre                plays a movie, leaves an enlarged photo, opens one of the index
+ *   up, down in a movie   louder and quieter
  *   ?                     deletes, after a question
  *   Menu                  the menu, or leaves an enlarged photo
  *   shutter, playback     back to taking photos
@@ -177,12 +179,14 @@ public class PhotosActivity extends Activity {
         private boolean keeping, turning, running; // turning: the centre button rotates. running: the slide show
         private int left, waited; // the slide show: photos to come, and how often it has waited for this one
         private Player player;
+        private final Sounds sounds;
         private volatile Quarters held; // the file of the enlarged photo, because it is looked at in several places
         private volatile Uri heldOf;
 
         Photos(Context c) {
             super(c);
             files = c.getContentResolver();
+            sounds = Sounds.of(c);
             set = new Viewing(c);
             fling = new OverScroller(c);
             choice = new Choice(c);
@@ -313,8 +317,9 @@ public class PhotosActivity extends Activity {
                 for (Shot s : gone) {
                     try {
                         if (files.delete(s.uri, Shot.MINE + " AND " + Shot.KEPT + "=0", null) == 0) stay++;
+                        else if (s.raw != null) files.delete(s.raw, Shot.MINE + " AND " + Shot.KEPT + "=0", null);
                     } catch (SecurityException e) {
-                        if (isFree(s.uri)) foreign.add(s.uri);
+                        if (isFree(s.uri)) foreign.addAll(s.raw == null ? Collections.singletonList(s.uri) : Arrays.asList(s.uri, s.raw));
                         else stay++;
                     } catch (RuntimeException e) {
                         Log.w(CameraActivity.TAG, "cannot delete " + s.name, e);
@@ -357,6 +362,7 @@ public class PhotosActivity extends Activity {
                     try {
                         if (files.update(s.uri, v, Shot.MINE, null) > 0) s.kept = yes;
                         else failed++;
+                        if (s.raw != null) files.update(s.raw, v, Shot.MINE, null);
                     } catch (RuntimeException e) {
                         Log.w(CameraActivity.TAG, "cannot protect " + s.name, e);
                         failed++;
@@ -696,9 +702,14 @@ public class PhotosActivity extends Activity {
 
         /** The whole file, if our camera has written it. Null for others. */
         private static Quarters quarters(Shot s, ParcelFileDescriptor f) throws IOException {
+            FileInputStream in = new FileInputStream(f.getFileDescriptor());
+            if (s.isRaw()) {
+                byte[] inside = Dng.jpeg(in.getChannel());
+                in.getChannel().position(0);
+                return inside == null ? null : Quarters.of(inside);
+            }
             if (!s.type.equals("image/jpeg")) return null;
             byte[] b = new byte[(int) f.getStatSize()];
-            FileInputStream in = new FileInputStream(f.getFileDescriptor());
             for (int at = 0, n; at < b.length; at += n) if ((n = in.read(b, at, b.length - at)) <= 0) throw new IOException("the file ends early");
             in.getChannel().position(0);
             return Quarters.of(b);
@@ -896,7 +907,7 @@ public class PhotosActivity extends Activity {
                 if (s.facts == null && !s.movie) askFacts(s);
                 box(c, 0, 0, getWidth(), FOOT, SHADE);
                 words(c, (open + 1) + "/" + n + "     " + s.name, 10, 18, Paint.Align.LEFT);
-                words(c, s.width + "x" + s.height, getWidth() - 10, 18, Paint.Align.RIGHT);
+                words(c, s.quality() + s.width + "x" + s.height, getWidth() - 10, 18, Paint.Align.RIGHT);
                 if (s.kept) key(c, getWidth() - 116, 4, 18);
                 foot(c, s.movie ? Player.time(s.length) : s.facts[0] + "   " + s.facts[1].split("   ")[0], TIME.format(s.taken));
             }
@@ -934,7 +945,7 @@ public class PhotosActivity extends Activity {
             words(c, s.facts[2], 10, 304, Paint.Align.LEFT);
             words(c, s.facts[1], 10, 326, Paint.Align.LEFT);
             words(c, TIME.format(s.taken), getWidth() - 10, 282, Paint.Align.RIGHT);
-            words(c, s.width + "x" + s.height, getWidth() - 10, 304, Paint.Align.RIGHT);
+            words(c, s.quality() + s.width + "x" + s.height, getWidth() - 10, 304, Paint.Align.RIGHT);
             words(c, s.name, getWidth() - 10, 326, Paint.Align.RIGHT);
             words(c, (open + 1) + "/" + all.size(), 10, 348, Paint.Align.LEFT);
             if (s.kept) key(c, getWidth() - 28, 334, 18);
@@ -982,6 +993,7 @@ public class PhotosActivity extends Activity {
             if (x == 0 && y == 0 && wheel == 0 && zoom == 0 && !centre && !menu && !help) return false;
             if (busy || !first && (x == 0 && y == 0 || !drawn)) return true; // a held arrow goes on when its last step is on the screen
             drawn = false;
+            if (player == null) sounds.play(x + y + wheel < 0 ? Sounds.Tone.UP : x + y + wheel > 0 ? Sounds.Tone.DOWN : menu && !choice.isOpen() ? Sounds.Tone.MENU : menu || help ? Sounds.Tone.BACK : Sounds.Tone.SELECT);
             if (player != null) {
                 if (menu || help) {
                     endPlayer();
@@ -990,6 +1002,7 @@ public class PhotosActivity extends Activity {
                 } else if (centre) player.toggle();
                 else if (x != 0) player.jump(x);
                 else if (wheel != 0) player.step(wheel);
+                else if (y != 0) player.louder(-y);
             } else if (choice.isOpen()) {
                 if (menu || help) choice.close();
                 else if (centre) choice.press();

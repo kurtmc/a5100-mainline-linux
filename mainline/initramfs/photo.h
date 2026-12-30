@@ -49,13 +49,15 @@ static void shutter_release(void)
 		shutter_hold(0);
 }
 
+#include "strobe.h"
+
 /* The marks in shutter.ops */
 static int shutter_call(unsigned int what)
 {
 	static int (*const calls[])(struct shutter *) = { shutter_begin, shutter_light, shutter_read, shutter_end };
 	unsigned int begin = now_us();
 
-	if (what == CALLS) {
+	if (what == CALLS && !strobe_photo.fires) {	/* with the flash the talk has begun already */
 		shutter_hold(1);
 		while (!shutter_rested() && now_us() - begin < 50000)
 			;
@@ -89,18 +91,24 @@ static int photo_take(struct live *l, const struct photo_lists *p, const struct 
 	return failed;
 }
 
+static struct { struct white white; int beyond; } photo_used;	/* what the last photo got, for dng.h: a raw picture has neither in it. beyond: the light that the development adds, in light.h's steps */
+
 /* Set the lists to what the photographer wants, and to the light and the white balance that live view found, then take the photo. */
 static int photo_take_automatic(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
 {
 	int off, status;
-	struct exposure x = hdr_exposure(live_decide(l, w, &off), stops(l->lens ? l->lens->time_least : PHOTO_LEAST));
+	struct exposure x = strobe_photo.fires ? strobe_photo.x : hdr_exposure(live_decide(l, w, &off), stops(l->lens ? l->lens->time_least : PHOTO_LEAST));
 	const struct list *capture = &p->capture;
 	struct light light = { amount(x.time), amount(x.gain - gain_beyond(x.gain) + 8 * STOP) };
-	struct white white = hdr_white(white_warmer(white_wished(w, l->meter.white), w->warmer));
-	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = 16, .white_chosen = w->kelvin || w->white_red };
+	struct white white = hdr_white(white_warmer(white_wished(w, strobe_photo.fires ? strobe_white(l->meter.white, strobe_photo.off, strobe_photo.share) : l->meter.white), w->warmer));
+	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = strobe_exif(w->flash, strobe_photo.fires), .white_chosen = w->kelvin || w->white_red };
 	unsigned int begin = now_us();
 
-	if (light.time < PHOTO_LEAST && p->shutter.count && !shutter_set(&shutter, light.time, l->lens && l->lens->able & ABLE_APERTURE ? x.aperture : 4 * STOP)) {
+	if (strobe_photo.fires) {
+		off = strobe_photo.off;
+		capture = &p->shutter;
+		play_call = shutter_call;
+	} else if (light.time <= shutter_longest && p->shutter.count && !strobe_photo.electronic && !shutter_set(&shutter, light.time, l->lens && l->lens->able & ABLE_APERTURE ? x.aperture : 4 * STOP)) {
 		capture = &p->shutter;
 		play_call = shutter_call;
 	} else if (light.time < PHOTO_LEAST) {
@@ -118,6 +126,8 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 	if (l->lens && l->lens->focal_least == 160 && l->lens->focal_most == 500)
 		facts.lens = "E PZ 16-50mm F3.5-5.6 OSS";
 	exif_make(e, time(0), &facts);
+	photo_used.white = white;
+	photo_used.beyond = gain_beyond(x.gain);
 	photo_white(capture, white);
 	photo_white(&p->develop, white);
 	photo_white(&p->back, live_gains(l));

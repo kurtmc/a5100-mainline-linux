@@ -7,7 +7,7 @@ import android.hardware.camera2.CaptureRequest;
  * Not here: Hand-held Twilight and Anti Motion Blur. They need something that puts four photos together.
  */
 final class Scene {
-    private static final int FREE = Setting.FREE, WIDEST = 100, AF_S = Settings.FOCUS_ONCE, AF_C = Settings.FOCUS_FOLLOW, OFF = Settings.FLASH_OFF, ON = Settings.FLASH_ON;
+    private static final int FREE = Setting.FREE, WIDEST = 100, AF_S = Settings.FOCUS_ONCE, AF_C = Settings.FOCUS_FOLLOW, OFF = Settings.FLASH_OFF, SLOW = Settings.FLASH_SLOW;
     private static final int AWB = CaptureRequest.CONTROL_AWB_MODE_AUTO, CLOUDY = CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT;
     private static final int STANDARD = 0, PORTRAIT = 2, LANDSCAPE = 3, SUNSET = 4;
 
@@ -38,7 +38,7 @@ final class Scene {
             new Scene("Landscape",         0,       0,   800,  FREE,     0,    AF_S,  FREE,       AWB,    OFF,   LANDSCAPE),
             new Scene("Sunset",            0,       0,     0,  FREE,    -1,    AF_S,  FREE,       CLOUDY, OFF,   SUNSET), // keeps the red that the automatic white balance takes away
             new Scene("Night Scene",       0, 2000000,   400,  FREE,    -3,    AF_S,  FREE,       AWB,    OFF,   STANDARD), // from a tripod. It stays dark
-            new Scene("Night Portrait",    0,  250000,     0,  FREE,     0,    AF_S,  FREE,       AWB,    ON,    PORTRAIT),
+            new Scene("Night Portrait",    0,  250000,     0,  FREE,     0,    AF_S,  FREE,       AWB,    SLOW,  PORTRAIT),
     };
     static final Scene NEAR = new Scene("Macro", 8000, 0, 0, 560, 0, FREE, FREE, FREE, FREE, STANDARD);
     static final Scene BACKLIGHT = new Scene("Backlight", 0, 0, 0, FREE, 2, FREE, FREE, FREE, FREE, STANDARD);
@@ -47,7 +47,7 @@ final class Scene {
 
     /** Whether a camera has what it is about. */
     boolean works(boolean canFlash) {
-        return canFlash || flash != ON;
+        return canFlash || flash != SLOW;
     }
 
     /** The settings get what the scene presets. Null: they are free again. */

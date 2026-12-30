@@ -6,12 +6,13 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 |---|---|
 | Start | 99 s from the start script to the home screen, measured on the camera |
 | Touch, home screen, Settings, Files, Gallery | work |
-| Camera app of this repository | live view on the whole screen, autofocus, modes Auto, P, A, S and M, ISO, exposure compensation, focus modes and areas, metering, white balance, self-timer, bracketing, 3:2 and 16:9, 24 or 6 megapixels, JPEG quality, power zoom with the lever at both speeds, focus by touch, and for focusing by hand peaking and a magnifier. 3 to 4 s until a photo is saved, the JPEG file alone takes 2.4 to 3 s with 24 megapixels and 0.9 s with 6 |
+| Camera app of this repository | works, see [The camera app](#the-camera-app). A photo begins 0.2 to 0.6 s after the shutter button is pressed, its 24 megapixel file is ready 3 to 4 s later |
 | Photo viewer of this repository ("Playback") | works |
-| The camera's buttons in the camera app | the shutter button, half and full, was pressed by hand. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
+| The camera's buttons | the shutter button works everywhere, also from the home screen and while the app sleeps. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
 | Wi-Fi | Android's own settings page finds networks on the camera. Joining one with a password works in the emulator, not tried on the camera yet |
 | Google Play services and Google Photos | not on the camera yet. In the emulator Google Photos opens, signing in fails |
-| Flash, sound, sleep | not yet |
+| Flash, sound | not yet |
+| Sleep | the camera app stops live view and blackens the screen, the camera itself stays on |
 
 It is slow. The processor has four 504 MHz cores and no NEON, and a memory access that misses both caches takes 200 to 300 ns (`tools/memory_speed.c`).
 
@@ -26,6 +27,29 @@ The camera's graphics chip draws the apps and puts the windows together (`docs/g
 | Start of Settings | 3.5 s / 5.6 s | 3.2 s / 5.4 s |
 
 During a slow swipe a new picture comes every 26 ms. The chip is not the limit: the painting thread computes for 19 ms per picture, and the screen shows 50 per second. A start of Settings is 3.4 s of work in the app's main thread, nearly all of it Android's Java code. `cmd package compile -m speed-profile -f com.android.settings` shortens the start from the card to 4.6 s.
+
+## The camera app
+
+The app (`mainline/android/app`) follows Sony's menus and names. "Camera" means tried on a real camera. "Laptop" means that the calculations are tested, and that nobody has seen the result on a camera yet.
+
+| Part | What it does | Tried on |
+|---|---|---|
+| Shutter button | Half way finds the focus, all the way takes the photo. Pressed straight through, the photo waits for the focus only | camera, presses made by software |
+| Modes | Auto, P, A, S and M | camera |
+| Scenes | Portrait, Sports Action, Macro, Landscape, Sunset, Night Scene. In Auto the camera recognises near things, backlight, movement and low light, and shows which | laptop |
+| ISO | 100 to 25600, and Auto with a lowest and a highest value. From 2000 on it is ISO 1600 with the rest of the light added to the developed picture, about 1% more noise than more gain in the sensor | camera |
+| Metering | Multi with 144 zones, Center, Spot | camera, zones laptop |
+| Focus | AF-S, AF-A, AF-C, DMF and MF. Wide, Zone, Center and Flexible Spot S, M and L. The green frames show what the camera really used. Pre-AF focuses before the button is pressed, once the picture has changed and is calm | AF-S and MF camera, the rest laptop |
+| Faces, Center Lock-on AF | Faces are found in live view with whole numbers only, and guide focus and exposure | laptop |
+| Drive | Single, Cont., self-timers, brackets of exposure and white balance. A photo does not wait for the file of the one before it: up to six wait, and their files are made in order | two in a row camera, the rest laptop |
+| Picture | 24, 12 and 6 megapixels, 3:2 and 16:9, Fine and Standard, white balance with fine tuning, lens correction | camera, 12 megapixels and lens correction laptop |
+| Creative Style, Picture Effect | Sony's six styles, each with its own contrast, saturation and sharpness, and the effects that need no heavy filter: Toy Camera, Pop Color, Posterization, Retro, Soft High-key, Partial Color, High Contrast Mono. A look is a row of a table in `mainline/initramfs/style.h`, chosen by eye and not measured from Sony's pictures. The same function applies it to live view and to the photo, so both look the same | laptop, live view in the emulator |
+| High ISO NR, D-Range Optimizer, Auto HDR | They work on the developed picture before it becomes a file, and cost nothing while they are off | camera, NR Low and most DRO levels laptop |
+| Help for the eye | peaking, magnifier, zebra, grids, histogram, level of the battery | camera, zebra in the emulator |
+| Buttons | Keys that can be set: left, right, down, centre and "?". After Pwr Save Start Time live view stops, and the press that wakes it does nothing else | camera, presses made by software |
+| Playback | Wheel and arrows for the next photo, zoom lever to enlarge or for the index, up for facts and histogram, "?" to delete, Menu for the rest. A photo is only deleted after a question that is on the screen, never if it is protected. Rotating changes 12 bytes of the file and does not write the picture again | stock Android on a PC |
+
+Missing: flash, sound, movies, RAW, the other Picture Effects (Soft Focus, HDR Painting, Rich-tone Mono, Miniature, Watercolor, Illustration), panorama, Hand-held Twilight, Anti Motion Blur, Smile Shutter.
 
 ## How it fits together
 
