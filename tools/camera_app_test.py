@@ -746,7 +746,7 @@ class Machine:
             before = len(printed())
             self.first(**keys) if isinstance(keys, dict) else self.start(keys)
             self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA")
-            stop = time.time() + 20
+            stop = time.time() + 45  # a photo that comes later would count for the next case
             while time.time() < stop and len(printed()) == before:
                 time.sleep(0.3)
             good &= self.say(case, [] if printed()[before:] == [want] else [f"got {printed()[before:]}, not {want}"])
