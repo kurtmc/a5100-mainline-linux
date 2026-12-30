@@ -6,15 +6,18 @@ PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
 arg() { echo " $(cat /proc/cmdline) $WORDS " | sed -n "s/.* a\.$1=\([^ ]*\) .*/\1/p"; }
 end=$(arg watch); log=$(arg log); stuck=$(arg stuck); told=; up=; pid=
 read -r t _ < /proc/uptime; stuck=$((${t%.*} + ${stuck:-240}))
+# Waiting without a new process for each second: nobody ever writes into this pipe
+mkfifo /run/never 2> /dev/null; exec 9<> /run/never
+pause() { read -r -t "$1" _ <&9; }
 while [ -z "$pid" ]; do
-	sleep 1
+	pause 1
 	for p in /proc/[0-9]*; do read -r n < "$p/comm" && [ "$n" = init ] && [ "$(sed -n 's/^NSpid:[^0-9]*[0-9]*[^0-9]*//p' "$p/status")" = 1 ] && pid=${p#/proc/} && break; done 2> /dev/null
 done
 echo "WATCH Android's init is process $pid"
-in_android() { nsenter -t "$pid" -r -m -p -i -u /system/bin/sh -c "PATH=/system/bin:/vendor/bin $*" 2>/dev/null; }
+in_android() { nsenter -t "$pid" -r -m -p -i -u /system/bin/sh -c "PATH=/system/bin:/vendor/bin $*" 2>/dev/null 9<&-; }
 [ "$log" = 1 ] && (while :; do in_android "logcat -b all -v monotonic -T 1" ; sleep 2; done > /dev/ttyAMA0) &
 look() {
-	while read -r n v _; do case $n in MemTotal:) total=$((v/1024));; MemAvailable:) free=$((v/1024));; SwapTotal:) swap=$v;; SwapFree:) swap=$(((swap-v)/1024));; esac; done < /proc/meminfo
+	while read -r n v _; do case $n in MemTotal:) total=$((v/1024));; MemAvailable:) free=$((v/1024));; SwapTotal:) swap=$v;; SwapFree:) swap=$(((swap-v)/1024)); break;; esac; done < /proc/meminfo
 	read -r load _ _ n _ < /proc/loadavg
 	echo "WATCH ${t}s of $total MB: $free MB free, $swap MB swapped, load $load, ${n#*/} threads"
 }
@@ -30,5 +33,5 @@ while :; do
 	b=0; [ -n "$up" ] && [ -e /sys/class/power_supply/battery/capacity ] && read -r b < /sys/class/power_supply/battery/capacity
 	[ "${b:-0}" -gt 0 ] && [ "$b" != "$told" ] && { in_android "cmd battery unplug; cmd battery set status 3; cmd battery set level $b" > /dev/null; told=$b; }
 	[ -n "$end" ] && [ "$t" -gt "$end" ] && { dmesg | tail -40; tail -20 /run/init.log; echo "WATCH the end"; poweroff -f; }
-	[ -n "$up" ] && sleep 20 || sleep 1
+	[ -n "$up" ] && pause 20 || pause 1
 done
