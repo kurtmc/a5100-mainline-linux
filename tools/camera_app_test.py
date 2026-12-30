@@ -269,7 +269,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -618,8 +618,7 @@ class Machine:
             nap = 60 if PATIENCE > 2 else 10  # a busy machine needs more than 10 s to say how the app is, which sleeps again by then
             self.first(powerSave=nap if before == "SLEEP" else 0)
             if before == "SLEEP":
-                time.sleep(nap + 3)
-                if self.look().get("dark") != "true":
+                if not self.shows("dark: true", nap + 3):
                     faults.append(f"{what}: it does not sleep")
             elif before:
                 self.shell(before)
@@ -627,11 +626,25 @@ class Machine:
             self.press(steps, 40)
             self.come(taken + photos)
             got = self.printed()[taken:]
-            if wrong := self.after([], dict(dark="false", open="PICTURE", half="false")):
+            if wrong := self.after([], dict(ready="true", dark="false", open="PICTURE", half="false")):  # not ready: live view is gone, and all else follows from that
                 faults.append(f"{what}: {wrong}")
             if len(got) != photos or photos and got[0]["distance"] != 1000:
                 faults.append(f"{what}: photos {[(g['us'], g['distance']) for g in got]}, not {photos} in focus")
         return self.say("shutter", faults)
+
+    def falling_asleep(self):
+        """The button goes down just before, while or just after the app falls asleep. It takes its photo each time, and is up again."""
+        self.first(powerSave=10)
+        faults = []
+        for ms in range(9800, 10301, 100):
+            self.after([], dict(unsaved="0"), 20)  # until then the app does not sleep
+            taken = len(self.printed())
+            self.press(f"half:50 wait={ms} half:500 wait=40 full:300 wait=500", 40)
+            self.come(taken + 1)
+            wrong = self.after([], dict(ready="true", half="false"))
+            if wrong or len(self.printed()) != taken + 1:
+                faults.append(f"after {ms} ms: {len(self.printed()) - taken} photos, {wrong}")
+        return self.say("falling-asleep", faults)
 
     def sleep(self):
         """After 10 s without a button live view stops. The button that ends this does nothing else."""
