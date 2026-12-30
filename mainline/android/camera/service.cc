@@ -661,7 +661,7 @@ class Session : public BnCameraDeviceSession {
                                          : dark ? ANDROID_CONTROL_AE_STATE_FLASH_REQUIRED : ANDROID_CONTROL_AE_STATE_CONVERGED});
         m.bytes(ANDROID_CONTROL_AF_STATE, {focus_state(wish, is)});
         m.bytes(ANDROID_CONTROL_AWB_STATE, {wish.hold & HOLD_WHITE ? ANDROID_CONTROL_AWB_STATE_LOCKED : wish.kelvin || wish.white_red ? ANDROID_CONTROL_AWB_STATE_INACTIVE : ANDROID_CONTROL_AWB_STATE_CONVERGED});
-        m.bytes(ANDROID_FLASH_STATE, {!(hardware.about().able & ABLE_FLASH) ? ANDROID_FLASH_STATE_UNAVAILABLE : is.flash_ready ? ANDROID_FLASH_STATE_READY : ANDROID_FLASH_STATE_CHARGING});
+        m.bytes(ANDROID_FLASH_STATE, {!(hardware.about().able & ABLE_FLASH) ? ANDROID_FLASH_STATE_UNAVAILABLE : is.flash_ready == FLASH_IS_READY ? ANDROID_FLASH_STATE_READY : ANDROID_FLASH_STATE_CHARGING});
         m.set<float>(ANDROID_LENS_APERTURE, {is.aperture / 100.f});
         m.set<float>(ANDROID_LENS_FOCUS_DISTANCE, {dioptres(is.distance)});
         m.bytes(ANDROID_LENS_STATE, {is.focus == FOCUS_SEARCHES ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY});

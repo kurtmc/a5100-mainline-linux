@@ -241,7 +241,7 @@ int main(int n, char **a)
 		e = decide(&wish, need, l, &off);
 		l->state.photo_us = amount(e.time); l->state.photo_iso = ISO(e.gain); l->state.photo_aperture = aperture_name(e.aperture);
 		l->state.exposure_us = 10000; l->state.iso = 400; l->state.aperture = 350;
-		l->state.off = thirds(off); l->state.settled = 1; l->state.distance = distance; l->state.flash_ready = !flash_from || now_ms() - flash_from > 3000;
+		l->state.off = thirds(off); l->state.settled = 1; l->state.distance = distance; l->state.flash_ready = !flash_from || now_ms() - flash_from > 3000 ? FLASH_IS_READY : FLASH_IS_EMPTY;
 		l->state.focus_number = focus_seen;
 		off = off < -8 * STOP ? -8 * STOP : off > 6 * STOP ? 6 * STOP : off;
 		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), count * 16 % W, amount(off / 2 + 8 * STOP), white_wished(&wish, found), 1 + abs(distance - here) / 100);

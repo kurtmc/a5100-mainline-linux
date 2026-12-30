@@ -348,8 +348,10 @@ static int flash_bad(struct shutter *s)
 	shutter_set(s, 9702, 1536);
 	shutter_flash(s, 26);
 	step = 0;
-	if (shutter_begin(s) != -1 || step)
+	stall = clock_us;
+	if (shutter_begin(s) != -1 || step || clock_us - stall > 100)	/* at once, not after waiting for the CA */
 		printf("a photo with the flash begins without its first messages\n"), bad++;
+	stall = 0;
 	return bad;
 }
 
@@ -401,6 +403,8 @@ int main(int n, char **arg)
 			printf("flash %d, fault %d: result %d, pins %x, select %x, port %x %x\n", flash, fault, r, high, pin_out[5], port[0], port[4]);
 			bad++;
 		}
+		if (fault == REFUSES && flash && step != 1)
+			printf("the CA refuses, and the flash is asked for all the same\n"), bad++;
 		if (flash && unit[1] & 0x10)
 			printf("fault %d: the signal stays on\n", fault), bad++;
 		if (fault >= IN_A_PHOTO && (longest[S2REQ] || busy_until))
