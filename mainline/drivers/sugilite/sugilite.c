@@ -555,13 +555,9 @@ static bool version_1_0;
 module_param(version_1_0, bool, 0444);
 MODULE_PARM_DESC(version_1_0, "behave like the first version of this driver");
 
-/*
- * Jobs name addresses, not buffers, so a buffer has to stay until all jobs are done that this program has started. If
- * another program uses it too, then that one has its own handle.
- */
-static void bo_close(struct drm_gem_object *obj, struct drm_file *file)
+/* Jobs name addresses, not buffers. So whoever changes or gives back a buffer waits for all jobs that the program has started until now. */
+static void file_wait(struct sugilite_file *f)
 {
-	struct sugilite_file *f = file->driver_priv;
 	struct dma_fence *last;
 
 	mutex_lock(&f->lock);
@@ -570,6 +566,12 @@ static void bo_close(struct drm_gem_object *obj, struct drm_file *file)
 	if (last)
 		dma_fence_wait(last, false);
 	dma_fence_put(last);
+}
+
+/* If another program uses the buffer too, then that one has its own handle. */
+static void bo_close(struct drm_gem_object *obj, struct drm_file *file)
+{
+	file_wait(file->driver_priv);
 }
 
 static void bo_sync(struct drm_gem_dma_object *bo, u32 to, size_t offset, size_t size)
@@ -595,15 +597,21 @@ static void bo_sync(struct drm_gem_dma_object *bo, u32 to, size_t offset, size_t
 		to[4 * width] = from[32]; to[5 * width] = from[34]; to[6 * width] = from[40]; to[7 * width] = from[42]; \
 	}
 
-/* Makes lines of tiles, in the same place. It is not often needed: for a picture of the screen in a file, for instance. */
+/* Makes lines of tiles, in the same place. It is not often needed: for a picture of the screen in a file, for instance. A job of any program may still have to read the tiles. */
 static int bo_untile(struct sugilite_bo *bo)
 {
 	u32 width = bo->tiles & 0xffff, height = bo->tiles >> 16;
 	size_t size = width * 8 * bo->bytes;
 	void *row = kvmalloc(size, GFP_KERNEL), *at = bo->base.vaddr;
+	struct drm_device *drm = bo->base.base.dev;
+	struct drm_file *file;
 
 	if (!row)
 		return -ENOMEM;
+	mutex_lock(&drm->filelist_mutex);
+	list_for_each_entry(file, &drm->filelist, lhead)
+		file_wait(file->driver_priv);
+	mutex_unlock(&drm->filelist_mutex);
 	bo_sync(&bo->base, SUGILITE_SYNC_FOR_CPU, 0, height / 8 * size);
 	for (u32 y = 0; y < height; y += 8, at += size) {
 		memcpy(row, at, size);

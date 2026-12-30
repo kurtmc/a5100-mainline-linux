@@ -316,6 +316,39 @@ static unsigned int untiled(unsigned int bytes, int share)
 	ioctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
 	return wrong;
 }
+/* The processor asks for the lines while a job of another program still has to read the tiles. The job has to get what it began with. */
+static unsigned int asked_early(void)
+{
+	enum { FILLS = 30 };
+	unsigned int size = 368 << 16 | 640, wrong = 0;
+	struct drm_sugilite_gem_new a = { .size = 640 * 368 * 4, .flags = SUGILITE_BO_CACHED };
+	struct drm_sugilite_step s[FILLS + 1];
+	int mine = fd, other = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC), job;
+
+	width = 640; height = 368;
+	if (other < 0 || ioctl(fd, DRM_IOCTL_SUGILITE_GEM_NEW, &a))
+		printf("BAD  no shared picture, error %d\n", errno), exit(1);
+	struct drm_sugilite_gem_tiles tiles = { .handle = a.handle, .tiles = size, .bytes = 4 };
+	struct drm_sugilite_gem_sync sync = { .handle = a.handle, .to = SUGILITE_SYNC_FOR_CPU, .size = a.size };
+	struct drm_sugilite_submit draw = { .kind = SUGILITE_COPY, .copy = { memory.address + LINES, a.address, size, size, SUGILITE_COPY_TO_TILES } };
+	for (unsigned int i = 0; i < 640 * 368; i++)
+		at[LINES / 4 + i] = lined(i);
+	wrong += !!ioctl(fd, DRM_IOCTL_SUGILITE_GEM_TILES, &tiles);
+	run(&draw, "to a shared picture");
+	/* something that takes a while, and then the picture */
+	for (int i = 0; i < FILLS; i++)
+		s[i] = (struct drm_sugilite_step){ .kind = SUGILITE_FILL, .fill = { memory.address + TILES, memory.address + BACK, i, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } };
+	s[FILLS] = (struct drm_sugilite_step){ .kind = SUGILITE_COPY, .copy = { a.address, memory.address + BACK, size, size, 0 } };
+	fd = other; job = submit_steps(s, FILLS + 1, "fills, then the shared picture"); fd = mine;
+	wrong += !!ioctl(fd, DRM_IOCTL_SUGILITE_GEM_SYNC, &sync);
+	ended(job, "fills, then the shared picture");
+	for (unsigned int i = 0; i < 640 * 368; i++)
+		wrong += at[BACK / 4 + i] != lined(i);
+	close(other);
+	struct drm_gem_close c = { .handle = a.handle };
+	ioctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
+	return wrong;
+}
 static void newer(void)
 {
 	struct drm_version v = { 0 };
@@ -329,6 +362,7 @@ static void newer(void)
 	result("tiles of 4 bytes become lines", untiled(4, 0), 0, 0, 0);
 	result("tiles of 2 bytes become lines", untiled(2, 0), 0, 0, 0);
 	result("tiles become lines for who has only the file", untiled(4, 1), 0, 0, 0);
+	result("tiles become lines after the jobs that read them", asked_early(), 0, 0, 0);
 }
 
 /*
