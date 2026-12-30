@@ -56,10 +56,10 @@ put "$o/new/A5100Camera.apk" "$o/system-files/system/app/A5100Camera/A5100Camera
 # Files that are not built: mainline/android/vendor-files has the folders of the vendor image. The stand-in for the camera hardware goes into the system around Android.
 for x in $(cd "$m/vendor-files" && find . -type f); do put "$m/vendor-files/$x" "$o/vendor-files/$x"; done
 for x in $(cd "$m/system-files" && find . -type f); do put "$m/system-files/$x" "$o/system-files/$x"; done
-# Android ignores the compiled code of another version of the app, and the app is slow then.
-own="$o/system-files/system/app/A5100Camera"
-stale=; [ "$(md5sum < "$own/A5100Camera.apk")" = "$(cat "$o/compiled-from" 2> /dev/null)" ] || { stale=/A5100Camera/oat/; rm -f "$own"/oat/arm/A5100Camera.*; echo "NOTE: the camera app in these files is not compiled. Start an emulated machine with them, run android_own_app.py there, build again"; }
-[ ! -d "$o/compiled" ] || for x in $(cd "$o/compiled" && find . -type f); do [ -n "$stale" ] && [[ $x = *$stale* ]] || put "$o/compiled/$x" "$o/system-files/$x"; done  # android_compiled.py
+# The Java code of Android and of our app, compiled for this processor. What did not change since the last time is not compiled again. Hard links: these files are large.
+"$p/tools/android_dex.py"
+cp -rlf "$o/compiled/." "$o/system-files/"
+(cd "$o/system-files" && find . -path "*/arm/*" -type f) | while read -r x; do [ -e "$o/compiled/$x" ] || rm "$o/system-files/$x"; done
 "$n/clang" $f -static -Wl,-s -o "$o/new/stand_in" "$m/camera/stand_in.c"; put "$o/new/stand_in" "$o/host-files/usr/share/camera/stand_in"
 [ "$o/host-files/usr/share/camera/test.jpg" -nt "$p/tools/test_photo.c" ] || { gcc -O2 -o "$o/new/test_photo" "$p/tools/test_photo.c"; ffmpeg -loglevel error -f lavfi -i testsrc2=size=6000x4000 -frames:v 1 -pix_fmt uyvy422 -f rawvideo - | "$o/new/test_photo" "$o/host-files/usr/share/camera/test.jpg"; }
 [ "$o/host-files/usr/share/camera/test.dng" -nt "$p/tools/dng_test.c" -a "$o/host-files/usr/share/camera/test.dng" -nt "$p/mainline/initramfs/dng.h" ] || { gcc -O2 -w -o "$o/new/dng_test" "$p/tools/dng_test.c"; "$o/new/dng_test" "$o/host-files/usr/share/camera/test.dng" > /dev/null; }
