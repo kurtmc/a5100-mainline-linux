@@ -23,4 +23,15 @@ def keep_service_manager(data, report=print):
     return bytes(out)
 
 
-FIXES = {"/system/lib/libhidlbase.so": keep_service_manager, "/system/apex/com.android.vndk.current/lib/libhidlbase.so": keep_service_manager}
+def decode_without_neon(data, report=print):
+    """The H.264 decoder takes its functions in C and not those written by hand for NEON, which are slower once they are translated: 48 ms for a picture of 640x360 in the emulator, in C 34 ms.
+    ih264d_init_arch() writes 1 for the kind of processor, and with 0 ih264d_init_function_ptr() leaves out the second set of functions."""
+    old, new = (bytes.fromhex(f"41f67c01 {n}22 4250 7047") for n in ("01", "00"))  # movw r1, #0x187c; movs r2, #1 or #0; str r2, [r0, r1]; bx lr
+    if data.count(old) != 1:
+        raise ValueError("ih264d_init_arch is not the code that this correction is for")
+    report("the H.264 decoder works without the functions for NEON")
+    return data.replace(old, new)
+
+
+FIXES = {"/system/lib/libhidlbase.so": keep_service_manager, "/system/apex/com.android.vndk.current/lib/libhidlbase.so": keep_service_manager,
+         "/lib/libstagefright_soft_avcdec.so": decode_without_neon}
