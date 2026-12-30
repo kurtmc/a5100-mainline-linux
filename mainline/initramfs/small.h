@@ -5,6 +5,8 @@
 
 static const struct style *photo_style;	/* the look that the next file gets. 0: as the picture is */
 
+static void (*small_finish)(unsigned char *uyvy, unsigned int width, unsigned int lines);	/* finish.h: what the photo gets, too */
+
 /* The picture, with this many lines, with a 25th of its width and height, as a JPEG file. A pixel is the mean of 32 out of 625. Returns the size, or 0. */
 static unsigned int picture_small(const volatile unsigned int *p, unsigned int lines, unsigned char *out, unsigned int size)
 {
@@ -28,6 +30,9 @@ static unsigned int picture_small(const volatile unsigned int *p, unsigned int l
 			to[2] = colour >> 21;
 			to[3] = ((light[1] & 0xffff) + (light[1] >> 16)) >> 5;
 		}
+	/* as in the photo: first what still belongs to developing it, then the look */
+	if (small_finish)
+		small_finish(small, W, high);
 	for (unsigned int y = 0; photo_style && y < high; y++)
 		style_line(photo_style, (unsigned int *)small + y * W / 2, (unsigned int *)small + y * W / 2, 0, 0, W, y, high);
 	return jpeg_write(out, size, small, W, high, 88, 0);

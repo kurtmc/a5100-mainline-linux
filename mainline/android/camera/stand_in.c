@@ -101,6 +101,7 @@ int main(int n, char **a)
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
 			printf("photo %u looks: style %u, contrast %d, saturation %d, sharpness %d, effect %u\n", number, photo.style, photo.contrast, photo.saturation, photo.sharpness, photo.effect);
+			printf("photo %u light: noise %u, range %u\n", number, photo.noise, photo.range);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
 			usleep(wait * 1000000 + amount(e.time));
@@ -112,6 +113,8 @@ int main(int n, char **a)
 			wishes_read(l, &wish, &heard);
 			if (wish.closer != old.closer || wish.closer && (wish.closer_x != old.closer_x || wish.closer_y != old.closer_y))
 				printf("closer %u at %u %u\n", wish.closer, wish.closer_x, wish.closer_y);
+			if (wish.hold != old.hold)
+				printf("controls: hold %u\n", wish.hold);
 		}
 		if (l->wanted == seen)
 			continue;

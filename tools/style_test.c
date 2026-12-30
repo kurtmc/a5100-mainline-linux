@@ -48,6 +48,7 @@ static int next_child(void)
 	return pid;
 }
 #include "../mainline/initramfs/light.h"
+#include "../mainline/android/camera/decide.h"
 #define jpeg_lines	take_lines
 #define fork		next_child
 #include "../mainline/initramfs/still.h"
@@ -85,7 +86,7 @@ static struct live_wish wish(int style, int contrast, int saturation, int sharpn
 }
 
 /* The photo has 6000 points across, live view 640. A photo that is a repetition of live view's lines has the same neighbours everywhere but at the edges of the copies. */
-static void compare(volatile unsigned int *memory, const unsigned int *live, struct live_wish w, int half, int lines)
+static void compare_finished(volatile unsigned int *memory, const unsigned int *live, struct live_wish w, int half, int lines, struct finish how)
 {
 	static struct style s, *now;
 	unsigned int high = half ? lines / 2 : lines, row = half ? HALF_ROW : WIDTH, wrong = 0, size;
@@ -93,12 +94,22 @@ static void compare(volatile unsigned int *memory, const unsigned int *live, str
 	static unsigned char out[1 << 20];
 	const unsigned int *all = (const unsigned int *)memory + (HEIGHT - lines) / 2 * (WIDTH / 2);
 
-	photo_style = now = style_make(&s, &w) ? &s : 0;
 	got_each = (high / CORES + 7) & ~7u;
 	got_line = 0;
+	if (how.light || how.grain || how.lift) {	/* what finish.h makes of the photo is what the look starts from */
+		photo_style = 0;
+		finish_set(how);
+		CHECK(picture_jpeg(out, sizeof(out), 95, 0, lines, half), "no photo\n");
+		memcpy(whole, got, high * row * 2);
+		CHECK(half || memcmp(whole, all, high * row * 2), "nothing was finished\n");
+	}
+	finish_set(how);
+	photo_style = now = style_make(&s, &w) ? &s : 0;
 	size = picture_jpeg(out, sizeof(out), 95, 0, lines, half);
 	CHECK(size, "no photo\n");
-	if (half)
+	if (how.light || how.grain || how.lift)
+		;
+	else if (half)
 		for (unsigned int y = 0; y < high; y += 8)
 			half_lines(whole + y * (row / 2), all + y * WIDTH);
 	else
@@ -112,9 +123,9 @@ static void compare(volatile unsigned int *memory, const unsigned int *live, str
 			style_line(now, line, here, above, y + 1 < high ? here + row / 2 : here, row, y, high);
 		wrong += !!memcmp(now ? line : here, got + y * row * 2, row * 2);
 	}
-	CHECK(!wrong, "style %u %d %d %d effect %u, half %d, %d lines: %u lines of the photo differ\n", w.style, w.contrast, w.saturation, w.sharpness, w.effect, half, lines, wrong);
+	CHECK(!wrong, "style %u %d %d %d effect %u, half %d, %d lines, light %d, grain %d, lift %d: %u lines of the photo differ\n", w.style, w.contrast, w.saturation, w.sharpness, w.effect, half, lines, how.light, how.grain, how.lift, wrong);
 	/* and the middle of the first copies of live view in the photo against style_live() itself, if the place does not matter */
-	if (half || (now && now->corners))
+	if (half || how.light || how.grain || how.lift || (now && now->corners))
 		return;
 	wrong = 0;
 	for (unsigned int y = 1; y + 1 < H; y++) {
@@ -123,6 +134,11 @@ static void compare(volatile unsigned int *memory, const unsigned int *live, str
 		wrong += !!memcmp(shown + 1, line + 1, W * 2 - 8) + !!memcmp(shown + 1, line + W / 2 + 1, W * 2 - 8);
 	}
 	CHECK(lines != HEIGHT || !wrong, "style %u %d %d %d effect %u: %u lines of live view look different in the photo\n", w.style, w.contrast, w.saturation, w.sharpness, w.effect, wrong);
+}
+
+static void compare(volatile unsigned int *memory, const unsigned int *live, struct live_wish w, int half, int lines)
+{
+	compare_finished(memory, live, w, half, lines, (struct finish){ 0 });
 }
 
 static int point(const unsigned int *p, int x, int y) { return ((const unsigned char *)(p + (y < 0 ? 0 : y >= H ? H - 1 : y) * (W / 2)))[(x < 0 ? 0 : x >= W ? W - 1 : x) * 2 + 1]; }
@@ -235,6 +251,12 @@ int main(void)
 	compare(memory, live, wish(1, 1, 1, 2, 0), 1, HEIGHT);
 	compare(memory, live, wish(0, 0, 0, 0, 0), 1, LINES_16_9);
 	compare(memory, live, wish(0, 0, 0, 0, 1), 1, LINES_16_9);
+
+	/* The look comes after more light, less noise and lighter dark parts, and takes none of them away */
+	compare_finished(memory, live, wish(1, 1, 1, 2, 0), 0, HEIGHT, (struct finish){ .light = STOP, .grain = 3, .lift = 500 });
+	compare_finished(memory, live, wish(3, 0, 0, 0, 0), 0, LINES_16_9, (struct finish){ .grain = 1 });
+	compare_finished(memory, live, wish(5, 0, 0, 0, 0), 0, HEIGHT, (struct finish){ .light = STOP / 2 });
+	compare_finished(memory, live, wish(0, 0, 0, 0, 1), 1, HEIGHT, (struct finish){ .grain = 2, .lift = LIFT_AUTO });
 
 	for (int l = 0; l < STYLES + EFFECTS; l++) {	/* for the comparison with the other processor */
 		w = l < STYLES ? wish(l, 2, 1, l - 3, 0) : wish(0, 0, 0, 0, l - STYLES + 1);

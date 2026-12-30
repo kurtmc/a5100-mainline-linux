@@ -180,7 +180,7 @@ int main(int argc, char **argv)
 				unplug(dir);
 				ms(3000);
 			}
-			half_press();
+			press(0);
 			presses++;
 		}
 		if (hits < 2)

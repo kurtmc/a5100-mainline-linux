@@ -273,6 +273,8 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 #endif
 }
 
+#include "hdr.h"
+
 enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
 
 /* 16 lines of the picture as 8 with half of the points, each the mean of four. Points beyond the last one are the same as it, up to a whole number of blocks. */
@@ -294,11 +296,12 @@ static void half_lines(unsigned int *to, const unsigned int *from)
 }
 
 /* 8 lines of the photo. */
-static void photo_lines(unsigned int *to, const volatile unsigned int *p, unsigned int y, int half)
+static void photo_lines(unsigned int *to, const volatile unsigned int *p, unsigned int y, unsigned int lines, int half)
 {
 	static unsigned int band[16 * WIDTH / 2];
 
 	copy_lines(half ? band : to, p + (y << !!half) * (WIDTH / 2), 8 * WIDTH * 2 << !!half);
+	finish_band(half ? band : to, p, y << !!half, 8 << !!half, lines);	/* before the look: this still belongs to developing. The look is made for a picture with its right brightness, and its contrast would make noise harder to tell from edges */
 	if (half)
 		half_lines(to, band);
 }
@@ -310,7 +313,7 @@ static unsigned int *photo_styled(const volatile unsigned int *p, unsigned int y
 	const unsigned int one = row / 2;	/* line, in words */
 
 	if (first) {
-		photo_lines(lines, p, y - !!y, half);
+		photo_lines(lines, p, y - !!y, high << !!half, half);
 		memcpy(above, lines, one * 4);
 		if (y)
 			memcpy(lines, lines + one, one * 4);
@@ -318,9 +321,9 @@ static unsigned int *photo_styled(const volatile unsigned int *p, unsigned int y
 		memcpy(lines, lines + 8 * one, one * 4);
 	}
 	if (y + 8 < high) {
-		photo_lines(lines + one, p, y + 1, half);
+		photo_lines(lines + one, p, y + 1, high << !!half, half);
 	} else {	/* nothing below the last one */
-		photo_lines(lines, p, y, half);
+		photo_lines(lines, p, y, high << !!half, half);
 		memcpy(lines + 8 * one, lines + 7 * one, one * 4);
 	}
 	for (int i = 0; i < 8; i++)
@@ -347,6 +350,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
 	p += (HEIGHT - lines) / 2 * (WIDTH / 2);
+	finish_picture(p, lines);
 	if (e) {
 		with = *e;
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
@@ -369,6 +373,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 				continue;
 			}
 			copy_lines(band, p + (y << !!half) * (WIDTH / 2), BAND << !!half);
+			finish_band(band, p, y << !!half, 8 << !!half, lines);
 			if (half)
 				half_lines(halves, band);
 			jpeg_lines(&j, (unsigned char *)(half ? halves : band), row, 8, last);
