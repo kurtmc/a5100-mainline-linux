@@ -23,7 +23,7 @@ The processor has four 504 MHz cores and no NEON, and a memory access that misse
 | | before | after |
 |---|---|---|
 | Android's start, from the start script to the home screen | 102 s | 66 s, one start, the first one with a new image |
-| Flick through Settings, from one picture to the next | 34 ms | 20 ms. The screen shows 50 pictures a second |
+| Flick through Settings, from one picture to the next | 34 ms | 20 ms, to be measured again. The screen shows 50 pictures a second |
 | Start of Settings, files in memory / from the card | 3.7 s / 4.9 s | 2.4 s / 3.5 s |
 | Start of Files | 3.0 s / 3.7 s | 2.6 s / 2.9 s |
 | Start of Gallery | 1.8 s / 2.7 s | 1.5 s / 1.8 s |
