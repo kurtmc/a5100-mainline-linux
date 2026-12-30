@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Keeps the state of a running emulated machine and goes on from it later, which takes seconds instead of the minutes (on a busy computer half an hour) that Android needs to start.
 
-state.py save NAME FILE     stops the machine NAME (android_card.sh try) for a moment and writes FILE.memory, FILE.disk and FILE.words. The machine then goes on
+state.py save NAME FILE     stops the machine NAME (android_card.sh try) for a moment and writes FILE.memory, FILE.disk and what else belongs to it. The machine then goes on
     --end                   ends the machine instead, and its disk becomes FILE.disk
-state.py load NAME FILE     a machine from it, in the background, for LIFE=SECONDS (2400). --plugin=cost.so: with this plugin. --keep: with a disk of its own, for another "save". Else its changes are lost at the end
-Only for the same kernel, the same card and the same amount of memory: whoever changes one of these needs a real start."""
+state.py load NAME FILE     a machine from it, in the background, for LIFE=SECONDS (2400), in PLACE=NAME (one of 1 to 7). --plugin=cost.so: with this plugin. --keep: with a disk of its own, for another "save". Else its changes are lost at the end
+FILE is complete: kernel, start files, card and the chip's stand-in are those of the machine that was saved, so any workspace can load it (its QEMU is used where it is). FILE.about says what it was made from.
+Not for changes to the kernel, to files on the card (system, vendor, host, boot.sh) or to the start itself: these need a real start."""
 import json, os, re, shutil, signal, socket, subprocess, sys, time
 ROOT = os.getcwd() if os.path.exists("tools/android_card.sh") else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AT = f"{ROOT}/build/android"
@@ -40,7 +41,20 @@ def copy(a, b):
     subprocess.run(["cp", "--sparse=always", "--reflink=auto", a, b], check=True)
 
 
-def save(name, to, end):
+def after(words, word):
+    return words[words.index(word) + 1]
+
+
+def about(name, to):
+    """From which files, to compare with one's own"""
+    git = lambda *a: subprocess.run(["git", "-C", ROOT, *a], capture_output=True, text=True).stdout.strip()
+    card = f"{AT}/card"
+    sums = subprocess.run(["md5sum", *sorted(f for f in os.listdir(card) if f != "data.img")], cwd=card, capture_output=True, text=True).stdout
+    open(f"{to}.about", "w").write(f"saved {time.strftime('%F %T')}, workspace {os.path.basename(ROOT)}, commit {git('rev-parse', '--short', 'HEAD')}, changed files: {git('status', '--short', '-uno') or 'none'}\n{git('log', '--oneline', '-8')}\nThe card (md5):\n{sums}")
+
+
+def running(name):
+    """The command line of the machine"""
     words = None
     for p in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -49,11 +63,21 @@ def save(name, to, end):
             continue
         if w and w[0].endswith("qemu-system-arm") and f"file:{AT}/{name}.log" in w:
             words = w
+    return words
+
+
+def save(name, to, end):
+    words = running(name)
     if not words:
         sys.exit(f"{name} does not run")
     ask = qmp(name)
     ran = ask("query-status")["running"]  # else it stands still because other machines have their turn
     json.dump(words, open(f"{to}.words", "w"))
+    gpu = f"{AT}/{name}-gpu"
+    for path, end_ in ((after(words, "-kernel"), "kernel"), (after(words, "-initrd"), "initrd"), (after(words, "-dtb"), "dtb"), (f"{gpu}/REGISTERS", "registers"), (f"{ROOT}/build/gpu/fake_gpu_host", "chip")):
+        if os.path.realpath(path) != os.path.realpath(f"{to}.{end_}"):
+            shutil.copy(path, f"{to}.{end_}")
+    about(name, to)
     ask("stop")
     try:
         ask("migrate", uri=f"file:{to}.memory")
@@ -77,6 +101,8 @@ def save(name, to, end):
 
 
 def load(name, of, plugin, keep):
+    if running(name):
+        sys.exit(f"a machine {name} runs in this workspace already: stop it first")
     words = json.load(open(f"{of}.words"))
     old = os.path.dirname(re.search(r"file:(.*)\.log", " ".join(words))[1])
     before = re.search(r"file:.*/(\w+)\.log", " ".join(words))[1]
@@ -88,8 +114,8 @@ def load(name, of, plugin, keep):
     if os.path.realpath(gpu) != shared:
         shutil.rmtree(gpu, ignore_errors=True) if not os.path.islink(gpu) else os.remove(gpu)
         os.symlink(shared, gpu)
-    if not os.path.exists(f"{gpu}/machine.dtb"):
-        shutil.copy(f"{of}.dtb", f"{gpu}/machine.dtb")
+    for word, end in ("-kernel", "kernel"), ("-initrd", "initrd"), ("-dtb", "dtb"):
+        words[words.index(word) + 1] = f"{of}.{end}"
     size, registers = re.search(r"size=(\d+)M", " ".join(words))[1], open(f"{of}.registers").read().strip()
     with open(ram, "wb") as f:
         f.truncate(int(size) << 20)
@@ -109,8 +135,9 @@ def load(name, of, plugin, keep):
     open(f"{AT}/{name}.log", "w").close()
     life = int(os.environ.get("LIFE", 2400))
     slots = f"{os.path.dirname(ROOT)}/slots"  # the places that all machines on this computer share
-    chip = f"{ROOT}/build/gpu/fake_gpu_host '{ram}' 0x40000000 {registers} > '{AT}/{name}-chip.log' 2>&1 & h=$!; trap 'kill $h; rm -f \"{ram}\"' EXIT"
-    script = f"""for t in $(seq 900); do for s in 4 5 1 2 3 7; do exec 8> {slots}/$s; flock -n 8 && break 2; done; sleep 2; done; {chip}; echo running; timeout {life} "$@" """
+    places = os.environ.get("PLACE", "4 5 1 2 3 7")
+    chip = f"'{of}.chip' '{ram}' 0x40000000 {registers} > '{AT}/{name}-chip.log' 2>&1 & h=$!; trap 'kill $h; rm -f \"{ram}\"' EXIT"
+    script = f"""got=; for t in $(seq 900); do for s in {places}; do exec 8> {slots}/$s; flock -n 8 && got=$s && break 2; done; sleep 2; done; [ -n "$got" ] || {{ echo "no place became free"; exit 1; }}; {chip}; echo running; timeout {life} "$@" """
     p = subprocess.Popen(["bash", "-c", script, "state"] + words + ["-incoming", f"file:{of}.memory"], env=env, start_new_session=True, stdout=open(f"{AT}/{name}-try.out", "w"), stderr=subprocess.STDOUT)
     for _ in range(3600):
         if p.poll() is not None:
@@ -136,9 +163,6 @@ if __name__ == "__main__":
     if len(words) != 3 or words[0] not in ("save", "load"):
         sys.exit(__doc__)
     if words[0] == "save":
-        g = f"{AT}/{words[1]}-gpu"
-        shutil.copy(f"{g}/machine.dtb", f"{words[2]}.dtb")
-        shutil.copy(f"{g}/REGISTERS", f"{words[2]}.registers")
         save(words[1], os.path.abspath(words[2]), "end" in options)
     else:
         load(words[1], os.path.abspath(words[2]), os.path.abspath(options["plugin"]) if options.get("plugin") else None, "keep" in options)
