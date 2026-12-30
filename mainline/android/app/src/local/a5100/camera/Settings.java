@@ -23,11 +23,17 @@ final class Settings {
     static final CaptureRequest.Key<Integer> ISO = new CaptureRequest.Key<>("local.a5100.iso", Integer.class), KELVIN = new CaptureRequest.Key<>("local.a5100.kelvin", Integer.class),
             METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
             PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
+    static final CaptureRequest.Key<Integer> FOCUS_EARLY = new CaptureRequest.Key<>("local.a5100.focusEarly", Integer.class);
+    static final CaptureRequest.Key<Integer> LOCK_ON = new CaptureRequest.Key<>("local.a5100.lockOn", Integer.class);
+    static final CaptureResult.Key<int[]> LOCKED = new CaptureResult.Key<>("local.a5100.locked", int[].class); // its number, or 0 if it is lost, then its middle and width
+    static final CaptureResult.Key<int[]> FACES = new CaptureResult.Key<>("local.a5100.faces", int[].class); // see faces() in service.cc
+    static final CaptureResult.Key<Integer> FOCUS_WINDOWS = new CaptureResult.Key<>("local.a5100.focusWindows", Integer.class);
+    static final CaptureRequest.Key<Integer> FOCUS_ON = new CaptureRequest.Key<>("local.a5100.focusOn", Integer.class), FOCUS_BY = new CaptureRequest.Key<>("local.a5100.focusBy", Integer.class);
     static final CaptureRequest.Key<Integer> ISO_LEAST = new CaptureRequest.Key<>("local.a5100.isoLeast", Integer.class), ISO_MOST = new CaptureRequest.Key<>("local.a5100.isoMost", Integer.class);
     static final CaptureRequest.Key<Integer> WARMER = new CaptureRequest.Key<>("local.a5100.warmer", Integer.class);
     static final CaptureRequest.Key<Integer> TIME_FIRST = new CaptureRequest.Key<>("local.a5100.timeFirst", Integer.class), TIME_MOST = new CaptureRequest.Key<>("local.a5100.timeMost", Integer.class);
     static final CaptureResult.Key<Integer> MOVING = new CaptureResult.Key<>("local.a5100.moving", Integer.class), BACKLIT = new CaptureResult.Key<>("local.a5100.backlit", Integer.class);
-    static final CaptureResult.Key<Integer> TAKEN = new CaptureResult.Key<>("local.a5100.taken", Integer.class);
+    static final CaptureResult.Key<int[]> TAKEN = new CaptureResult.Key<>("local.a5100.taken", int[].class); // so many photos since the camera was opened, and those that the sensor has at least begun with
     static final CaptureRequest.Key<Integer> NOISE = new CaptureRequest.Key<>("local.a5100.noise", Integer.class), RANGE = new CaptureRequest.Key<>("local.a5100.range", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);
@@ -41,7 +47,8 @@ final class Settings {
     static final int SCENE = 5;
     static final int HALF_AUTO = 0, HALF_ON = 1, HALF_OFF = 2; // the shutter button half pressed holds the exposure. Auto: not in AF-C
     static final int FOCUS_ONCE = 0, FOCUS_FOLLOW = 1, FOCUS_BY_HAND = 2;
-    static final int WIDE = 0, CENTRE = 180, SPOT = 100; // the size of the focus area, in thousandths of the picture's width
+    static final int FOCUS_AUTO = 3; // like FOCUS_ONCE, and follows the subject if it moves while the button is half pressed
+    static final int FOCUS_DMF = 4; // like FOCUS_ONCE, and the wheel corrects it while the button is half pressed
     static final int FLASH_OFF = 0, FLASH_AUTO = 1, FLASH_ON = 2;
     static final int PLAIN = 0, DETAILS = 1, HISTOGRAM = 2;
     static final int HDR = 10; // HDR + n: three photos, n stops between the first and the last, put together by the camera program
@@ -57,6 +64,8 @@ final class Settings {
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
+    final Setting early, faces, lockOn;
+    int subject, subjectX, subjectY; // what the camera follows: another number for each subject, 0 for none, and where it was at first
     final Setting scene;
     Scene recognised; // in the mode Auto, null: nothing special
     final Setting lock, lockHalf;
@@ -71,10 +80,13 @@ final class Settings {
     final boolean canFocus, canZoom, canFlash, canAperture;
     private final SharedPreferences saved;
     private final int width, height;
-    int spotX = 500, spotY = 500; // thousandths of the picture
+    final FocusArea place = new FocusArea();
     int closer = 1, closerX = 500, closerY = 500; // live view shows a part this many times larger, around this place in thousandths
     boolean wheelIsAperture; // mode M: the wheel turns the aperture, not the time
+    int focusBy; // DMF: how far the photographer moved the focus from what the camera found, thousandths of a dioptre
+    boolean correcting; // the photographer does that now
     int shift; // mode P: thirds of a stop that the aperture is away from the camera's choice
+    private int lastSubject;
     private int shiftFrom; // the place of the camera's own aperture when that began
 
     Settings(Context c, CameraCharacteristics about) {
@@ -139,8 +151,11 @@ final class Settings {
         order = add("order", "Bracket order", new int[] {0, 1}, new String[] {"0 \u2192 \u2212 \u2192 +", "\u2212 \u2192 0 \u2192 +"}, 0);
         lock = add("lock", "AEL", new int[] {0, 1}, new String[] {"Exposure", "Exposure and focus"}, 0);
         lockHalf = add("lockHalf", "AEL w/ shutter", new int[] {HALF_AUTO, HALF_ON, HALF_OFF}, new String[] {"Auto", "On", "Off"}, HALF_AUTO);
-        focus = add("focus", "Focus mode", new int[] {FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND}, new String[] {"AF-S", "AF-C", "MF"}, FOCUS_ONCE);
-        area = add("area", "Focus area", new int[] {WIDE, CENTRE, SPOT}, new String[] {"Wide", "Centre", "Spot"}, WIDE);
+        focus = add("focus", "Focus mode", new int[] {FOCUS_ONCE, FOCUS_AUTO, FOCUS_FOLLOW, FOCUS_DMF, FOCUS_BY_HAND}, new String[] {"AF-S", "AF-A", "AF-C", "DMF", "MF"}, FOCUS_ONCE);
+        area = add("area", "Focus area", new int[] {FocusArea.WIDE, FocusArea.ZONE, FocusArea.CENTRE, FocusArea.SPOT_S, FocusArea.SPOT_M, FocusArea.SPOT_L}, new String[] {"Wide", "Zone", "Center", "Flexible Spot S", "Flexible Spot M", "Flexible Spot L"}, FocusArea.WIDE);
+        early = add("early", "Pre-AF", new int[] {0, 1}, new String[] {"Off", "On"}, 1);
+        faces = add("faces", "Face Detection", new int[] {0, 1}, new String[] {"Off", "On"}, 1);
+        lockOn = add("lockOn", "Center Lock-on AF", new int[] {0, 1}, new String[] {"Off", "On"}, 0);
         Float closest = about.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
         int near = closest == null ? 0 : Math.round(closest * 1000);
         v = new int[near / 50 + 1];
@@ -213,27 +228,35 @@ final class Settings {
         focus.on(CAMERA, 3, 1);
         area.on(CAMERA, 3, 2);
         distance.on(CAMERA, 3, 3);
+        lockOn.on(CAMERA, 3, 4);
+        faces.on(CAMERA, 3, 5);
         brighter.on(CAMERA, 3, 6);
         iso.on(CAMERA, 3, 7);
+        isoLeast.on(CAMERA, 3, 8);
+        isoMost.on(CAMERA, 3, 9);
         metering.on(CAMERA, 4, 1);
         white.on(CAMERA, 4, 2);
         kelvin.on(CAMERA, 4, 3);
         lockHalf.on(CUSTOM, 2, 2);
         lock.on(CUSTOM, 2, 3);
-        amber.on(CAMERA, 4, 4);
-        green.on(CAMERA, 4, 5);
+        amber.on(CAMERA, 4, 3); // belong to the white balance
+        green.on(CAMERA, 4, 3);
+        range.on(CAMERA, 4, 4);
+        noise.on(CAMERA, 5, 3);
         assist.on(CUSTOM, 1, 2);
         grid.on(CUSTOM, 1, 4);
         peaking.on(CUSTOM, 2, 5);
         peakingColour.on(CUSTOM, 2, 6);
+        early.on(CUSTOM, 2, 7);
         info.on(CUSTOM, 3, 5);
         // The buttons come last, because they choose from all others
         for (int button = Keys.DOWN; button <= Keys.HELP; button++) {
             keys[button] = Keys.choose(this, button);
             keys[button].on(CUSTOM, 4, button == Keys.CENTRE ? 0 : button);
         }
-        spotX = saved.getInt("spotX", 500);
-        spotY = saved.getInt("spotY", 500);
+        place.x = saved.getInt("spotX", 500);
+        place.y = saved.getInt("spotY", 500);
+        place.zone = saved.getInt("zone", 4);
         preset();
     }
 
@@ -255,6 +278,23 @@ final class Settings {
         return s;
     }
 
+    /** Center Lock-on AF is on */
+    boolean locks() {
+        return counts(lockOn) && lockOn.value() == 1;
+    }
+
+    /** The camera follows what is at this place, in thousandths of live view. */
+    void track(int x, int y) {
+        subject = lastSubject = lastSubject % 100 + 1;
+        subjectX = x;
+        subjectY = y;
+    }
+
+    /** Thousandths of a dioptre */
+    int closest() {
+        return distance.value(distance.size() - 1);
+    }
+
     /** Whether the DISP button stops at this display. */
     boolean shows(int info) {
         return (info == GRAPHIC ? showGraphic : info == DETAILS ? showAll : info == PLAIN ? showNothing : showHistogram).value() != 0;
@@ -265,7 +305,9 @@ final class Settings {
         for (Setting s : all) if (everything || s.group == CAMERA) s.reset();
         recognised = null;
         balance.reset();
-        spotX = spotY = 500;
+        place.x = place.y = 500;
+        place.zone = 4;
+        subject = 0;
         shift = 0;
     }
 
@@ -278,7 +320,7 @@ final class Settings {
     void save() {
         SharedPreferences.Editor e = saved.edit();
         for (Setting s : all) e.putInt(s.key, s.own());
-        e.putInt("spotX", spotX).putInt("spotY", spotY).apply();
+        e.putInt("spotX", place.x).putInt("spotY", place.y).putInt("zone", place.zone).apply();
     }
 
     /** Whether it makes a difference now, with this camera and in this mode. */
@@ -303,7 +345,10 @@ final class Settings {
         if (s == kelvin) return m != AUTO && white.value() == WhiteBalance.KELVIN;
         if (s == focus) return canFocus;
         if (s == area) return canFocus && focus.value() != FOCUS_BY_HAND;
-        if (s == distance || s == peaking || s == assist) return canFocus && focus.value() == FOCUS_BY_HAND;
+        if (s == lockOn) return canFocus && focus.value() != FOCUS_BY_HAND;
+        if (s == early) return canFocus && focus.value() != FOCUS_BY_HAND && focus.value() != FOCUS_FOLLOW; // AF-C does it anyway
+        if (s == distance) return canFocus && focus.value() == FOCUS_BY_HAND;
+        if (s == peaking || s == assist) return canFocus && (focus.value() == FOCUS_BY_HAND || focus.value() == FOCUS_DMF);
         if (s == peakingColour) return counts(peaking) && peaking.value() != 0;
         if (s == flash) return canFlash && !(counts(range) && range.value() >= HDR); // it would not light all three photos
         return true;
@@ -350,28 +395,30 @@ final class Settings {
         b.set(LINES, shape.value());
         b.set(HALF, size.value());
         b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());
-        b.set(PEAKING, counts(peakingColour) ? peaking.value() << 24 | peakingColour.value() : 0);
+        b.set(PEAKING, counts(peakingColour) && (focus.value() == FOCUS_BY_HAND || correcting) ? peaking.value() << 24 | peakingColour.value() : 0);
         b.set(ZEBRA, zebra.value() == 0 ? 0 : zebra.value() == BEYOND ? 252 : 16 + 219 * zebra.value() / 100); // how bright, 0 to 255. 100 is the white of video, 100+ what the photo will not tell from white
         b.set(CLOSER, closer > 1 ? closer << 24 | closerX << 12 | closerY : 0);
         b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-18, Math.min(18, (used(brighter) ? brighter.value() : 0) + brighterBy)));
         b.set(KELVIN, counts(kelvin) ? kelvin.value() : 0);
         balance.into(b, used(white));
+        b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faces.value() == 1 ? CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE : CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF);
         if (!canFocus) return;
         int f = focus.value();
-        b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_ONCE ? CaptureRequest.CONTROL_AF_MODE_AUTO : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_OFF);
+        b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_BY_HAND ? CaptureRequest.CONTROL_AF_MODE_OFF : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_AUTO);
+        b.set(FOCUS_ON, f == FOCUS_FOLLOW || f == FOCUS_AUTO ? 1 : 0);
+        b.set(FOCUS_EARLY, counts(early) && closer == 1 ? early.value() : 0);
+        b.set(FOCUS_BY, focusBy);
+        b.set(LOCK_ON, locks() && subject != 0 ? subject << 24 | subjectX << 12 | subjectY : 0);
         if (f == FOCUS_BY_HAND) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, distance.value() / 1000f);
-        b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[] {focusRegion()});
+        b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[] {place.region(area.value(), width, height)});
     }
 
     private float shifted() {
         return aperture.value(shiftFrom + shift) / 100f;
     }
 
-    private MeteringRectangle focusRegion() {
-        int size = area.value(), x = size == SPOT ? spotX : 500, y = size == SPOT ? spotY : 500, w = width * size / 1000;
-        if (size == WIDE) return new MeteringRectangle(0, 0, width, height, 0);
-        int left = Math.max(0, Math.min(width - w, width * x / 1000 - w / 2)), top = Math.max(0, Math.min(height - w, height / 2 + (y - 500) * (width * CameraActivity.LIVE_HEIGHT / CameraActivity.LIVE_WIDTH) / 1000 - w / 2));
-        return new MeteringRectangle(left, top, w, w, 1000);
+    private static float parse(String s) {
+        return Float.parseFloat(s);
     }
 
     // Names

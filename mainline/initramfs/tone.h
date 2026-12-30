@@ -58,12 +58,15 @@ static unsigned int tone_with(unsigned int bright, int steps)
 	return amount(light < tone_light[i][1] ? low + light - tone_light[i][1] : low + divide((light - tone_light[i][1]) * (high - low), tone_light[i + 1][1] - tone_light[i][1]));
 }
 
-/* Colours follow the slope of the new curve, as they would in the picture units, where red, green and blue go through it one by one. In black there is only noise, so there they get no more than the brightness does. */
-static void tone_make(struct tone *t, int steps)
+/* Colours follow the slope of the new curve, as they would in the picture units, where red, green and blue go through it one by one. Black has little more than noise, and its average is not quite grey: how far
+ * off depends on the gain, and on the white balance, probably because the sensor cuts the lower half of the noise off. More light makes that purple, so colours darker than a quarter of white get less, down
+ * to half. gain: what the photo has in all. With the values for low gains, a photo at ISO 25600 had 5 values too much red in its dark parts. */
+static void tone_make(struct tone *t, int steps, int gain)
 {
+	int above = gain < 2 * STOP ? 0 : gain < 4 * STOP ? gain - 2 * STOP : 2 * STOP;
 	unsigned int to[257];
 
-	t->rest = steps > 0 ? 0x00100008 : 0;
+	t->rest = steps > 0 ? (16 - 6 * above / (2 * STOP)) << 16 | (8 - 2 * above / (2 * STOP)) : 0;
 	for (unsigned int i = 0; i < 257; i++)
 		to[i] = tone_with(i < 255 ? i * 16 : TONE_TOP, steps);
 	for (unsigned int i = 0; i < 4096; i++)
@@ -71,7 +74,8 @@ static void tone_make(struct tone *t, int steps)
 	for (unsigned int i = 0; i < 256; i++) {
 		unsigned int low = i < 4 ? 0 : i - 4, high = i > 251 ? 255 : i + 4, slope = divide((to[high] - to[low]) * 16, high - low), most = divide((to[i] + 64) * 16, i + 2);
 
-		t->colour[i] = slope < most ? slope : most;
+		slope = slope < most ? slope : most;
+		t->colour[i] = steps > 0 && to[i] < 1024 ? slope * (1024 + to[i]) >> 11 : slope;
 	}
 }
 

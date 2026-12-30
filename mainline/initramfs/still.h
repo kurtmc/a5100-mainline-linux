@@ -16,7 +16,6 @@
 #define HEIGHT		4000
 #define PICTURE_SIZE	(WIDTH * HEIGHT * 2)
 #include "small.h"
-#include "queue.h"
 #define JPEG_ROOM	(24 << 20)
 #define LINUX_FROM	0x80000000u
 #define LINUX_TO	0x90000000u	/* memory that this kernel uses */
@@ -295,7 +294,8 @@ static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsi
 #endif
 }
 
-#include "unbend.h"	/* before hdr.h, which reads the picture through it */
+#include "unbend.h"	/* before the next two, which read the picture through it */
+#include "queue.h"
 #include "hdr.h"
 
 enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
@@ -369,7 +369,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		if (child[n])
 			continue;
 		int last[3] = { 0 };
-		struct part mine = { .place = place, .number = n, .read = medium ? lines_read_medium : half ? lines_read_half : lines_read, .picture = p, .lines = lines, .from = n * each, .to = (n + 1) * each < high ? (n + 1) * each : high, .bytes = 8 * row * 2, .band = band };
+		struct part mine = { .place = place, .number = n, .read = medium ? lines_read_medium : half ? lines_read_half : lines_read, .picture = p, .lines = lines, .high = high, .from = n * each, .to = (n + 1) * each < high ? (n + 1) * each : high, .band = band };
 
 		j.out = parts + n * PART;
 		j.room = PART;

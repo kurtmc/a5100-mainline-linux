@@ -15,7 +15,9 @@ static const struct { const char *name; unsigned int at; } fields[] = {
 	F(iso_least), F(iso_most),
 	F(noise),
 	F(range),
-	F(focus), F(distance), F(focus_x), F(focus_y), F(focus_size), F(focus_start), F(focus_stop), F(flash), F(zoom), F(quality), F(lines), F(half), F(closer), F(closer_x), F(closer_y),
+	F(focus), F(distance), F(focus_x), F(focus_y), F(focus_size), F(focus_start), F(focus_stop),
+	F(focus_high), F(focus_on), F(focus_early), F(faces), F(lock), F(lock_x), F(lock_y), F(focus_by),
+	F(flash), F(zoom), F(quality), F(lines), F(half), F(closer), F(closer_x), F(closer_y),
 	F(warmer), F(time_first), F(time_most),
 };
 
@@ -66,6 +68,7 @@ static void tell(void)
 	       t->focus, t->focus_number, t->distance, t->focal, s->newest);
 	printf("%u thousandths of the picture move, the middle is %d thirds of a stop darker\n", t->moving, t->backlit);
 	printf("white balance measurement %u: %u %u\n", t->white_measured, t->white_red, t->white_blue);
+	printf("sharp in %x; %u faces, %u counts: %u %u size %u; follows %u: %u %u\n", t->focus_windows, t->faces, t->face_main, t->face[t->face_main ? t->face_main - 1 : 0].x, t->face[t->face_main ? t->face_main - 1 : 0].y, t->face[t->face_main ? t->face_main - 1 : 0].size, t->lock, t->locked.x, t->locked.y);
 }
 
 int main(int argc, char **argv)

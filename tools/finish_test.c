@@ -39,13 +39,37 @@ static double exact(double bright, double steps)
 	return light < 517 ? exp2((light - 517) / STOP) : tone_light[i][0] * pow((double)tone_light[i + 1][0] / tone_light[i][0], (light - tone_light[i][1]) / (tone_light[i + 1][1] - tone_light[i][1]));
 }
 
+/* Black as the picture units leave it, U and V so many 16ths short of grey on average, has to stay grey with more light. */
+static void black(int gain, unsigned int u, unsigned int v)
+{
+	static struct tone t;
+
+	for (int steps = STOP; steps <= 4 * STOP; steps += STOP) {
+		tone_make(&t, steps, gain);
+		for (int y = 1; y < 6; y++) {
+			double sum[2] = { 0 };
+
+			for (unsigned int k = 0; k < 16; k++) {
+				unsigned int w = (y << 24 | 128 << 16 | y << 8 | 128) - (k < v ? 1 << 16 : 0) - (k < u);
+
+				tone_words(&w, 1, &t);
+				sum[0] += (w & 255) / 16. - 8;
+				sum[1] += (w >> 16 & 255) / 16. - 8;
+			}
+			CHECK(fabs(sum[0]) < 0.6 && fabs(sum[1]) < 0.6, "gain %d, %d steps more: black %d has the colour %f %f\n", gain, steps, y, sum[0], sum[1]);
+		}
+		for (int y = 0; t.bright[y * 16] < 16; y++)	/* noise gets less colour than light */
+			CHECK(t.colour[y] / 256. < 0.65 * (t.bright[y * 16] + 4.5) / (y + 2), "%d steps more: %f times the colour in black, at %d\n", steps, t.colour[y] / 256., y);
+	}
+}
+
 static void tones(void)
 {
 	static struct tone t;
 	double worst = 0;
 
 	for (int steps = -3 * STOP; steps <= 7 * STOP; steps += 48) {
-		tone_make(&t, steps);
+		tone_make(&t, steps, 4 * STOP);
 		for (int i = 1; i <= 4080; i++) {
 			double off = fabs(t.bright[i] - exact(i / 16., steps));
 
@@ -56,14 +80,16 @@ static void tones(void)
 		CHECK(!t.bright[0] && (steps < 0 || t.bright[4080] == 255), "%d steps: black %d, white %d\n", steps, t.bright[0], t.bright[4080]);
 	}
 	CHECK(worst < 1.2, "a tone is off by %f\n", worst);
-	tone_make(&t, 0);
+	tone_make(&t, 0, 4 * STOP);
 	for (unsigned int k = 0, w = 1; k < 100000; k++, w = w * 1664525 + 1013904223) {
 		unsigned int same = w;
 
 		tone_words(&same, 1, &t);
 		CHECK(same == w, "no more light, but %08x became %08x\n", w, same);
 	}
-	tone_make(&t, 4 * STOP);
+	tone_make(&t, 4 * STOP, 4 * STOP);
+	black(100, 8, 16);
+	black(4 * STOP, 6, 10);
 	printf("four stops more, brightness:new (colour): ");
 	for (int y = 0; y < 256; y = y * 5 / 4 + 1)
 		printf("%d:%d (%.1f) ", y, t.bright[y * 16], t.colour[y] / 256.);
@@ -373,7 +399,7 @@ static void hdrs(void)
 			double last = 0;
 
 			hdr_begin(RANGE_HDR + range, bars);
-			tone_make(&finish_tone, 0);
+			tone_make(&finish_tone, 0, 4 * STOP);
 			part->steps = i ? -hdr.steps : hdr.steps;
 			hdr_part_make(part, i);
 			for (int light = 517; light < 6000; light += 20) {
