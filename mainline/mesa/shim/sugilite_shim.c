@@ -122,6 +122,10 @@ gem_sync(int fd, unsigned long request, void *arg)
 
    if (bo) drm_shim_bo_put(bo);
    if (!p) return -ENOENT;
+   if (a->to > (shim_device.version_minor ? SUGILITE_SYNC_FOR_CHIP | SUGILITE_SYNC_AS_IT_IS : SUGILITE_SYNC_FOR_CHIP) || a->offset > p->size || a->size > p->size - a->offset) {
+      fprintf(stderr, "chip: error: a sync that the kernel refuses: %u\n", a->to);
+      return -EINVAL;
+   }
    if (a->to & SUGILITE_SYNC_AS_IT_IS) return 0;
    if (p->tiles && p->tiles != SUGILITE_BLANK && a->to == SUGILITE_SYNC_FOR_CPU) {
       uint32_t w = p->tiles & 0xffff, h = p->tiles >> 16, b = p->bytes;
