@@ -9,6 +9,7 @@
  *                       shoot      half way for 0.8 s, then all the way
  *                       wheel=N    clicks clockwise, below 0 for the other way. wheel=N:MS takes so long for each (60)
  *                       wait=MS
+ *                       watch=FILE prints with the time in ms what follows: each press, and each line that a program adds to FILE, such as the log of serve
  */
 static const struct { const char *name, *device; unsigned int code; } button[] = {
 	{ "centre", "keys-pad", 28 }, { "up", "keys-pad", 103 }, { "left", "keys-pad", 105 }, { "right", "keys-pad", 106 }, { "down", "keys-pad", 108 },
@@ -21,6 +22,23 @@ static int ends[BUTTONS];	/* when a held button goes up, in ms. 0: it is up */
 static int ms(void) { struct timeval t; gettimeofday(&t, 0); return (t.tv_sec & 0xfffff) * 1000 + t.tv_usec / 1000; }
 
 static void rest(int time);
+
+static int watched = -1;
+
+static void watch(void)
+{
+	static char line[300];
+	static unsigned int at;
+
+	while (watched >= 0 && read(watched, line + at, 1) == 1)
+		if (line[at] == '\n' || at == sizeof(line) - 2) {
+			line[at] = 0;
+			at = 0;
+			printf("%d %s\n", ms(), line);
+		} else {
+			at++;
+		}
+}
 
 #define OWN_FILE "/dev/input/press-"
 #define WHEEL "ilce5100-wheel"
@@ -106,7 +124,10 @@ static void event(const char *device, int type, int code, int value)
 				return;
 		}
 	}
-	if (write(own_device(device), e, sizeof(e)) == sizeof(e))
+	fd = own_device(device);
+	if (watched >= 0)
+		printf("%d button %d %s\n", ms(), code, value ? "down" : "up");
+	if (write(fd, e, sizeof(e)) == sizeof(e))
 		return;
 	printf("the input device of our own does not take it\n");
 	exit(1);
@@ -117,6 +138,7 @@ static void rest(int time)
 	for (int end = ms() + time; ;) {
 		int now = ms();
 
+		watch();
 		for (unsigned int i = 0; i < BUTTONS; i++)
 			if (ends[i] && now >= ends[i]) {
 				event(button[i].device, 1, button[i].code, 0);
@@ -145,7 +167,10 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) {
 		char *v = strchr(argv[i], ':');
 
-		if (!strncmp(argv[i], "wait=", 5)) {
+		if (!strncmp(argv[i], "watch=", 6)) {
+			watched = open(argv[i] + 6, O_RDONLY);
+			lseek(watched, 0, SEEK_END);
+		} else if (!strncmp(argv[i], "wait=", 5)) {
 			rest(atoi(argv[i] + 5));
 		} else if (!strncmp(argv[i], "wheel=", 6)) {
 			int n = atoi(argv[i] + 6), each = v ? atoi(v + 1) : 60;

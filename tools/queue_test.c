@@ -256,7 +256,7 @@ static void test(struct run r)
 	CHECK(files == r.photos - !!r.fails, "%u files\n", files);
 	CHECK(waitpid(-1, 0, WNOHANG) < 0 && errno == ECHILD, "a process is left\n");
 	if (r.bend)
-		CHECK(slowest < 100000, "the next photo waited %u ms for the copy: work that could come later was done before it\n", slowest / 1000);
+		CHECK(slowest < (now_us() - begin) / r.photos / 6, "the next photo waited %u ms for the copy: work that could come later was done before it\n", slowest / 1000);	/* compared with the time for a file, because other programs make both longer */
 	if (r.memory < 200)
 		CHECK(!copies && most == 1, "copies without memory for them\n");
 	else if (!r.slow)
