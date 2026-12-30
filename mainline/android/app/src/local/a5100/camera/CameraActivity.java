@@ -3,6 +3,7 @@ package local.a5100.camera;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -47,6 +48,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -159,10 +161,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private void prepare() {
         if (isDestroyed() || settings != null) return;
         try {
-            CameraManager manager = getSystemService(CameraManager.class);
-            String[] ids = can != null ? null : manager.getCameraIdList();
-            if (ids != null && ids.length > 0) can = manager.getCameraCharacteristics(id = ids[0]);
-            if (can != null) {
+            if (learn(this) != null) {
                 open();
                 settings = new Settings(this, can);
             }
@@ -224,6 +223,33 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             settings.volume.set(sounds.volume());
             awake();
             status.start();
+        }
+    }
+
+    /** Asks once what the camera can do. */
+    private static synchronized CameraCharacteristics learn(Context c) throws CameraAccessException {
+        if (can != null || c.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return can;
+        CameraManager manager = c.getSystemService(CameraManager.class);
+        String[] ids = manager.getCameraIdList();
+        if (ids.length > 0) can = manager.getCameraCharacteristics(id = ids[0]);
+        return can;
+    }
+
+    /** While somebody looks at the home screen, another thread makes the parts of this screen once and paints them where nobody sees it. So Android has their classes, letters and settings in the memory when the camera is opened. */
+    static void warm(Context c) {
+        try {
+            if (can != null || learn(c) == null) return;
+            Settings s = new Settings(c, can);
+            Sounds.of(c);
+            Canvas nowhere = new Canvas(Bitmap.createBitmap(LIVE_WIDTH, LIVE_HEIGHT, Bitmap.Config.ARGB_8888));
+            Views.Dial values = new Views.Dial(c, null);
+            values.open(s.iso);
+            for (View v : new View[] {new Views.Column(c, s, null, null, null), new Views.Strip(c, s, null), values, new Views.Marks(c, s), new Scales(c), new Menu(c, s, null, null, new ArrayList<>())}) {
+                v.layout(0, 0, LIVE_WIDTH, LIVE_HEIGHT);
+                v.draw(nowhere);
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "the camera's screen is made later", e);
         }
     }
 

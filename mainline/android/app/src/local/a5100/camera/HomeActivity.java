@@ -85,7 +85,9 @@ public class HomeActivity extends Activity {
         }
 
         void load() {
-            if (!work.isShutdown()) work.execute(this::look);
+            if (work.isShutdown()) return;
+            work.execute(this::look);
+            work.execute(() -> CameraActivity.warm(getContext().getApplicationContext()));
         }
 
         void close() {
