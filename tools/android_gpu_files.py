@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_fixes, android_hooks, neon_translate, neon_patch_image as image
 
 SYSTEM = ("/system/lib/libhwui.so", "/system/bin/surfaceflinger", "/system/lib/libjpeg.so")
-SKIA = {SYSTEM[0]: ["hwui_matrix.cc", "hwui_tree.cc", "hwui_ripple.cc"], SYSTEM[1]: ["hwui_matrix.cc"]}  # both have a copy of Skia
+SKIA = {SYSTEM[0]: ["hwui_matrix.cc", "hwui_tree.cc", "hwui_ripple.cc", "hwui_queue.cc"], SYSTEM[1]: ["hwui_matrix.cc"]}  # both have a copy of Skia
 
 
 def main():

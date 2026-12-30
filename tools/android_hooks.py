@@ -15,7 +15,7 @@ HWUI = ["-std=c++20", "-DLOG_TAG=\"hwui\"", "-fvisibility=hidden", f"-I{nt.PROJE
     "base/libs/hwui", *(f"skia/{y}" for y in ("include/core", "include/private", "include/gpu", "include/effects", "include/utils", "include/android", "include/pathops", "src/core")),
     "native/libs/ui/include", "native/libs/math/include", "native/libs/arect/include", "native/libs/nativebase/include", "native/libs/nativewindow/include")),
     *(f"-I{nt.PROJECT}/vendor/android/src/aosp/{x}/include" for x in ("core/libutils", "core/libcutils", "core/libsystem", "libbase"))]
-EXTRA = {"hwui_tree.cc": HWUI, "hwui_ripple.cc": HWUI}
+EXTRA = {"hwui_tree.cc": HWUI, "hwui_ripple.cc": HWUI, "hwui_queue.cc": HWUI}
 
 
 def names(elf):

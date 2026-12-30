@@ -336,6 +336,8 @@ static void ripple(SkCanvas* canvas, const char* program, int k) {
     AnimatedRippleDrawable::draw(canvas, p);
 }
 
+int queue_test(int count);  // queue.cc
+
 int main(int argc, char** argv) {
     struct sigaction act = {};
     act.sa_sigaction = crashed, act.sa_flags = SA_SIGINFO;
@@ -345,6 +347,7 @@ int main(int argc, char** argv) {
     Dl_info info;
     dladdr(dlsym(l, "ABitmap_acquireRef"), &info);
     library = (char*)info.dli_fbase;
+    if (!strcmp(argv[1], "queue")) return queue_test(atoi(argv[3]));
     DeviceInfo::setMaxTextureSize(4096);
     const bool fuzz = !strcmp(argv[1], "fuzz"), tap = !strcmp(argv[1], "ripple"), chip = !strcmp(argv[2], "chip");
     const int count = atoi(argv[3]);

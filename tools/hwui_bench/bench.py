@@ -4,7 +4,7 @@
 bench.py prepare                      takes a small part of Android out of build/android/card/system.erofs and builds the programs. Again after a change of bench.cc
 bench.py library OUT.so [SOURCE.cc...]  the library of the image with these of our functions. FAST=1: without the translation from NEON, for the comparison
 bench.py same OLD.so NEW.so [COUNT]   do both draw the same COUNT pictures of random views, and say the same about what changed? For libraries made with FAST=1
-bench.py run LIBRARY.so ARGS...       see bench.cc
+bench.py run LIBRARY.so ARGS...       see bench.cc. "queue x 5000" tests hwui_queue.cc
 bench.py count LIBRARY.so [scroll|ripple] [LINES] [FIRST LAST]  instructions and cache misses of the pictures after FIRST up to LAST, and which functions they are in
 
 The milliseconds are worked out: 2 ns for an instruction, 43 ns for a line of memory from the big cache, 185 ns for one from the memory. Each picture begins with empty caches. They
@@ -77,19 +77,21 @@ def prepare():
 
     libraries = [f"{LIB}/libc++.so", f"{LIB}/libutils.so", *(f"{BIONIC}/{x}.so" for x in ("libc", "libdl", "libm"))]
     flags = [x for x in hooks.FLAGS + hooks.HWUI if x not in ("-fno-exceptions", "-fvisibility=hidden", "-Wall")]
-    call(f"{hooks.NDK}/clang++", *flags, "-fno-exceptions", "-w", "-c", f"{HERE}/bench.cc", "-o", f"{WORK}/bench.o")
+    objects = [f"{WORK}/{x}.o" for x in ("bench", "queue")]
+    for x in objects:
+        call(f"{hooks.NDK}/clang++", *flags, "-fno-exceptions", "-w", "-c", f"{HERE}/{os.path.basename(x)[:-2]}.cc", "-o", x)
     # The library hides most of its functions, so each has a jump to its place in there. The C++ library of the NDK gives its names another number.
     known, there = hooks.names(nt.Elf(original())), set()
     for library in libraries:
         there |= {x.split()[-1].split("@")[0] for x in subprocess.run(["llvm-nm", "-D", "--defined-only", library], capture_output=True, text=True).stdout.splitlines()}
-    wanted = [x.split()[1] for x in subprocess.run(["llvm-nm", "-u", f"{WORK}/bench.o"], capture_output=True, text=True).stdout.splitlines()]
+    wanted = [x.split()[1] for x in subprocess.run(["llvm-nm", "-u", *objects], capture_output=True, text=True).stdout.splitlines() if len(x.split()) == 2]
     with open(f"{WORK}/jumps.s", "w") as f:
         f.write(".syntax unified\n.text\n")
         for name in set(wanted) - there:
             at = known.get(re.sub(r"St6__ndk1", "St3__1", name.removeprefix("library")))
             if at:
                 f.write(JUMP.format(name=name, at=at) + "\n")
-    call(f"{hooks.NDK}/clang", "--target=armv7a-linux-androideabi33", "-o", f"{ROOT}/bench/hwui_bench", f"{WORK}/bench.o", f"{WORK}/jumps.s", *libraries, "-Wl,--allow-shlib-undefined")
+    call(f"{hooks.NDK}/clang", "--target=armv7a-linux-androideabi33", "-o", f"{ROOT}/bench/hwui_bench", *objects, f"{WORK}/jumps.s", *libraries, "-Wl,--allow-shlib-undefined")
 
 
 def original():
