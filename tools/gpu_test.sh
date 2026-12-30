@@ -8,7 +8,7 @@ cat > "$o/root/init" <<'I'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin; export PATH=/bin
 mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys
-sh /gpu/start.sh && gputest hang; gputest refuses
+sh /gpu/start.sh && gputest hang; gputest refuses; for i in 1 2 3; do gputest pictures | grep picture; done
 cat /sys/bus/platform/devices/*.gpu/power/runtime_status; sleep 1; cat /sys/bus/platform/devices/*.gpu/power/runtime_status
 grep -i cma /proc/meminfo; (gputest fill & gputest fill & gputest fill; wait) | grep good; grep -i cmafree /proc/meminfo
 gpurun /job/in /out; echo "gpurun ended with $?"; [ "$(tail -c 8192 /out | md5sum | cut -c1-32)" = "$(cat /job/expect)" ] && echo "GOOD jobs from the laptop" || echo "BAD  jobs from the laptop"
@@ -19,5 +19,5 @@ chmod +x "$o/root/init"; (cd "$o/root" && find . | cpio -o -H newc -R 0:0 2>/dev
 q() { LD_LIBRARY_PATH=$t/usr/lib "$t/usr/bin/qemu-system-arm" -L "$t/usr/share/qemu" -cpu cortex-a15,neon=off,vfp-d32=off -smp 4 -m 1024 -display none "$@"; }
 truncate -s 1G "$o/ram"; "$p/build/gpu/fake_gpu_host" "$o/ram" 0x40000000 "$(cat "$o/REGISTERS")" > "$o/chip.log" 2>&1 & host=$!
 q -M virt,highmem=off,memory-backend=ram -object "memory-backend-file,id=ram,size=1G,mem-path=$o/ram,share=on" -accel tcg,thread=multi -no-reboot -serial "file:$o/log" -dtb "$o/machine.dtb" -kernel "$p/build/k-virt/arch/arm/boot/zImage" -initrd "$o/root.cpio" -append "console=ttyAMA0 loglevel=5" & pid=$!
-for i in $(seq 100); do sleep 1; grep -q "TEST END" "$o/log" 2>/dev/null && break; kill -0 $pid 2>/dev/null || break; done
+for i in $(seq ${PATIENCE:-100}); do sleep 1; grep -q "TEST END" "$o/log" 2>/dev/null && break; kill -0 $pid 2>/dev/null || break; done
 sleep 1; kill $pid $host 2>/dev/null || true; rm -f "$o/ram"; cat "$o/chip.log"; tr -d '\r' < "$o/log"

@@ -331,6 +331,64 @@ static void newer(void)
 	result("tiles become lines for who has only the file", untiled(4, 1), 0, 0, 0);
 }
 
+/*
+ * What a picture on the screen costs beside the drawing: the app's jobs, then those of the program that puts the windows together, which wait for the app's. A small fill stands for each drawing.
+ * First as with version 1.0 of the driver, each with an own job and with the copies between lines and tiles, then with several steps and tiles in the window.
+ */
+static unsigned int counter(const char *file, const char *word)
+{
+	static char text[65536];
+	int f = open(file, O_RDONLY), n, have = 0;
+	unsigned int v = 0;
+	char *at;
+
+	while (f >= 0 && (n = read(f, text + have, sizeof(text) - 1 - have)) > 0) have += n;
+	if (f >= 0) close(f);
+	text[have] = 0;
+	at = strstr(text, word);
+	if (at) for (at += strlen(word); *at == ' ' || (*at >= '0' && *at <= '9'); at++) if (*at != ' ') v = v * 10 + *at - '0';
+	return v;
+}
+static int one(struct drm_sugilite_step *s, int wait)
+{
+	struct drm_sugilite_submit job = { .kind = s->kind, .flags = SUGILITE_FENCE_OUT | (wait >= 0 ? SUGILITE_FENCE_IN : 0), .fence_fd = wait, .copy = s->copy };
+
+	if (ioctl(fd, DRM_IOCTL_SUGILITE_SUBMIT, &job)) printf("BAD  a job was refused, error %d\n", errno), exit(1);
+	if (wait >= 0) close(wait);
+	return job.fence_fd;
+}
+static void pictures(void)
+{
+	enum { MANY = 200 };
+	unsigned int a = memory.address, size = 368 << 16 | 640, t, switches;
+	struct drm_sugilite_step small = { .kind = SUGILITE_FILL, .fill = { a, a + 64, 0, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15) } },
+		to_tiles = { .kind = SUGILITE_COPY, .copy = { a + LINES, a + 0x400000, size, size, SUGILITE_COPY_TO_TILES } },
+		to_lines = { .kind = SUGILITE_COPY, .copy = { a + 0x400000, a + LINES, size, size, 0 } },
+		to_screen = { .kind = SUGILITE_COPY, .copy = { a + 0x400000, a + 0x600000, size, size, SUGILITE_COPY_TO(SUGILITE_RGBA4) } };
+	struct drm_sugilite_step app[2] = { small, small }, screen[2] = { small, to_screen };
+
+	for (int new = 0; new < 2; new++) {
+		switches = counter("/proc/stat", "ctxt"); t = us();
+		for (int i = 0; i < MANY; i++) {
+			int f;
+
+			if (new) {
+				struct drm_sugilite_submit_steps job = { .steps = (unsigned long)screen, .count = 2, .flags = SUGILITE_FENCE_OUT | SUGILITE_FENCE_IN };
+
+				job.fence_fd = f = submit_steps(app, 2, "app");
+				if (ioctl(fd, DRM_IOCTL_SUGILITE_SUBMIT_STEPS, &job)) printf("BAD  a job was refused, error %d\n", errno), exit(1);
+				close(f); f = job.fence_fd;
+			} else {
+				close(one(&small, -1)); close(one(&small, -1)); f = one(&to_lines, -1);
+				close(one(&to_tiles, f)); close(one(&small, -1)); f = one(&to_screen, -1);
+			}
+			ended(f, "picture");
+		}
+		t = us() - t; switches = counter("/proc/stat", "ctxt") - switches;
+		printf("a picture %s: %u us, %u context switches for %u pictures\n", new ? "with 2 jobs and 1 copy" : "with 6 jobs and 3 copies", divide(t, MANY), switches, MANY);
+	}
+}
+
 /* A list that never ends, for tools/fake_gpu.c only. The driver has to restart the chip and go on. */
 static void hang(void)
 {
@@ -400,6 +458,10 @@ int main(int argc, char **argv)
 		goto end;
 	if (argc > 1 && argv[1][0] == 'r') {
 		refuses();
+		goto end;
+	}
+	if (argc > 1 && argv[1][0] == 'p') {	/* gputest pictures: only that */
+		pictures();
 		goto end;
 	}
 	copies(64, 32);
