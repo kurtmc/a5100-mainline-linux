@@ -339,14 +339,33 @@ static void flush_resource(struct pipe_context *pctx, struct pipe_resource *p) {
 
 static const uint8_t z_order[8] = { 0, 1, 4, 5, 16, 17, 20, 21 };
 
+/*
+ * Tile by tile. A whole tile is put together in the processor's cache and goes
+ * to or from the memory in pieces of 32 bytes: that memory is not cached, and
+ * each access costs a way to the memory chip, for a byte as for 32.
+ */
 #define TILES(type) \
-   for (int y = 0; y < box->height; y++) { \
-      type *line = (type *)(lines + (size_t)y * lines_stride); \
-      unsigned ty = box->y + y; \
-      type *row = (type *)tiles + (size_t)(ty & ~7u) * stride + 2 * z_order[ty & 7]; \
-      if (to_tiles) for (int x = 0; x < box->width; x++) { unsigned tx = box->x + x; row[(tx & ~7u) * 8 + z_order[tx & 7]] = line[x]; } \
-      else for (int x = 0; x < box->width; x++) { unsigned tx = box->x + x; line[x] = row[(tx & ~7u) * 8 + z_order[tx & 7]]; } \
+   for (unsigned ty = box->y, end = box->y + box->height; ty < end; ty = (ty | 7) + 1) { \
+      unsigned rows = MIN2(8 - (ty & 7), end - ty); \
+      for (unsigned tx = box->x, right = box->x + box->width; tx < right; tx = (tx | 7) + 1) { \
+         unsigned columns = MIN2(8 - (tx & 7), right - tx); \
+         type *line = (type *)(lines + (size_t)(ty - box->y) * lines_stride) + (tx - box->x), *there = (type *)tiles + (size_t)(ty & ~7u) * stride + (tx & ~7u) * 8; \
+         bool whole = rows == 8 && columns == 8; \
+         struct burst burst[2 * sizeof(type)]; \
+         type *t = whole ? (type *)burst : there; \
+         if (whole && !to_tiles) for (unsigned i = 0; i < ARRAY_SIZE(burst); i++) burst[i] = ((struct burst *)there)[i]; \
+         for (unsigned y = 0; y < rows; y++, line = (type *)((uint8_t *)line + lines_stride)) { \
+            type *row = t + 2 * z_order[(ty & 7) + y]; \
+            if (whole && to_tiles) row[0] = line[0], row[1] = line[1], row[4] = line[2], row[5] = line[3], row[16] = line[4], row[17] = line[5], row[20] = line[6], row[21] = line[7]; \
+            else if (whole) line[0] = row[0], line[1] = row[1], line[2] = row[4], line[3] = row[5], line[4] = row[16], line[5] = row[17], line[6] = row[20], line[7] = row[21]; \
+            else if (to_tiles) for (unsigned x = 0; x < columns; x++) row[z_order[(tx & 7) + x]] = line[x]; \
+            else for (unsigned x = 0; x < columns; x++) line[x] = row[z_order[(tx & 7) + x]]; \
+         } \
+         if (whole && to_tiles) for (unsigned i = 0; i < ARRAY_SIZE(burst); i++) ((struct burst *)there)[i] = burst[i]; \
+      } \
    }
+
+struct burst { uint32_t words[8]; };
 
 static void
 tile(uint8_t *tiles, unsigned stride, uint8_t *lines, unsigned lines_stride, const struct pipe_box *box, unsigned bytes, bool to_tiles)
