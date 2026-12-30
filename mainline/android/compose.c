@@ -65,6 +65,7 @@ static uint32_t name_of(int format)
 	case HAL_PIXEL_FORMAT_RGBA_8888: case HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED: return DRM_FORMAT_ABGR8888;
 	case HAL_PIXEL_FORMAT_RGBX_8888: return DRM_FORMAT_XBGR8888;
 	case HAL_PIXEL_FORMAT_BGRA_8888: return DRM_FORMAT_ARGB8888;
+	case HAL_PIXEL_FORMAT_RGB_565: return DRM_FORMAT_RGB565;
 	}
 	return 0;
 }
@@ -114,7 +115,7 @@ static int bind(const struct buffer *b)
 		if (p->used < oldest->used) oldest = p;
 	}
 	if (oldest->image) forget(oldest);
-	oldest->image = image_of(b->fd, b->width, b->height, name_of(b->format), b->stride * 4);
+	oldest->image = image_of(b->fd, b->width, b->height, name_of(b->format), b->stride * (b->format == HAL_PIXEL_FORMAT_RGB_565 ? 2 : 4));
 	if (!oldest->image)
 		return failed("a window's picture");
 	oldest->texture = texture_of(oldest->image);
@@ -136,8 +137,12 @@ static int is_video(const struct buffer *b) { return b->format == HAL_PIXEL_FORM
 
 int compose_can(const struct layer *l)
 {
+	static int last;
+
 	if (usable(l->buffer) && is_video(l->buffer) && l->alpha >= 1)
 		return 1;
+	if (usable(l->buffer) && (!l->buffer->chip || !name_of(l->buffer->format)) && l->buffer->format != last)
+		SAY("SurfaceFlinger has to draw pictures of the format %x", last = l->buffer->format);
 	return usable(l->buffer) && l->buffer->chip && name_of(l->buffer->format) && (l->blend == HWC2_BLEND_MODE_PREMULTIPLIED || l->blend == HWC2_BLEND_MODE_NONE);
 }
 
@@ -145,7 +150,7 @@ static int solid(const struct layer *l)
 {
 	if (l->type == HWC2_COMPOSITION_DEVICE && is_video(l->buffer))
 		return 1;
-	return l->type == HWC2_COMPOSITION_SOLID_COLOR ? l->color >> 24 == 255 : l->type == HWC2_COMPOSITION_DEVICE && l->alpha >= 1 && (l->blend == HWC2_BLEND_MODE_NONE || l->buffer->format == HAL_PIXEL_FORMAT_RGBX_8888);
+	return l->type == HWC2_COMPOSITION_SOLID_COLOR ? l->color >> 24 == 255 : l->type == HWC2_COMPOSITION_DEVICE && l->alpha >= 1 && (l->blend == HWC2_BLEND_MODE_NONE || l->buffer->format == HAL_PIXEL_FORMAT_RGBX_8888 || l->buffer->format == HAL_PIXEL_FORMAT_RGB_565);
 }
 
 /* The lines of the screen that a part of Android's touches. One more on each side, because lines are mixed. */

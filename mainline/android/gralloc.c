@@ -77,7 +77,8 @@ static int for_chip(int format)
 	static pthread_once_t once = PTHREAD_ONCE_INIT;
 
 	pthread_once(&once, find_chip);
-	return chip >= 0 && (format == HAL_PIXEL_FORMAT_RGBA_8888 || format == HAL_PIXEL_FORMAT_RGBX_8888 || format == HAL_PIXEL_FORMAT_BGRA_8888 || format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED);
+	return chip >= 0 && (format == HAL_PIXEL_FORMAT_RGBA_8888 || format == HAL_PIXEL_FORMAT_RGBX_8888 || format == HAL_PIXEL_FORMAT_BGRA_8888 || format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED ||
+		format == HAL_PIXEL_FORMAT_RGB_565);	/* the last one is from Android's old video player */
 }
 
 static int is_yuv(int format) { return format == HAL_PIXEL_FORMAT_YCbCr_420_888 || format == HAL_PIXEL_FORMAT_YV12; }

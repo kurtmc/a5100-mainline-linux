@@ -4,7 +4,7 @@
 playback_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, as for camera_app_test.py. It deletes the photos of the machine.
 Each photo has a colour of its own in the upper left quarter, white in the lower right one and grey in the others. Three are from one day and three from the next."""
 import functools, http.server, os, shutil, subprocess, sys, tempfile, threading, time
-from PIL import Image, ImageChops, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
 
@@ -243,20 +243,21 @@ def sharp(m):
         whole = photo.resize((360 * w // h, 360))
         want = Image.new("RGB", (640, 360))
         want.paste(whole, ((640 - whole.width) // 2, 0))
-        m.see(lambda s: off(s.crop((0, 40, 640, 320)), want.crop((0, 40, 640, 320))) < 6, f"{name} whole and sharp")
+        m.see(lambda s: off(s.crop((0, 40, 640, 320)), want.crop((0, 40, 640, 320))) < 4, f"{name} whole and sharp")
         m.keys("tele", "tele", "up")
         high = h // 4  # a quarter of it is on the screen, and the middle has moved by an eighth of the photo
         wide = min(w, high * 640 // 360)
         x, y = (w - wide) // 2, h * 375 // 1000 - high // 2
         piece = photo.crop((x, y, x + wide, y + high)).resize((360 * wide // high, 360))
         want.paste(piece, ((640 - piece.width) // 2, 0))
-        m.see(lambda s: off(s.crop((160, 0, 600, 300)), want.crop((160, 0, 600, 300))) < 6, f"{name} enlarged and sharp")
+        m.see(lambda s: off(s.crop((160, 0, 600, 300)), want.crop((160, 0, 600, 300))) < 4, f"{name} enlarged and sharp")
         m.keys("centre", "left")
 
 
-def off(one, other):
-    """How far two pictures are from each other, in 255ths."""
-    return sum(ImageStat.Stat(ImageChops.difference(one, other)).mean) / 3
+def off(screen, want):
+    """How far the screen is from a picture, in 255ths. The graphics chip has 16 steps for each colour, makes those in between from a pattern of points, and rounds up a little (mainline/mesa/chip/chip.c)."""
+    soft = ImageFilter.BoxBlur(2)
+    return sum(ImageStat.Stat(ImageChops.difference(screen.filter(soft), want.point(lambda v: min(255, round(v * 17 / 16 - 1))).filter(soft))).mean) / 3
 
 
 def index(m):
@@ -369,12 +370,13 @@ def slides(m):
     m.keys("menu", "down", "down", "centre")
     m.see(lines(3, 0), "the settings")
     m.keys("down", "down", "left", "up", "up", "centre")
-    seen, stop = [], time.time() + 60
+    seen, looks, begin, stop = [], 0, time.time(), time.time() + 60
     while time.time() < stop and "pink" not in seen:
-        s = m.look()
+        s, looks = m.look(), looks + 1
         seen += [c for c in COLOURS if shows(c)(s) and near(s, 400, 8, GREY) and c not in seen]
+    each = (time.time() - begin) / looks
     m.see(every(shows("pink"), strips), "the facts of the last one, after the end")
-    if len(seen) < 4:  # the screen can be looked at every two seconds at best
+    if len(seen) < (4 if each < 2 else 3 if each < 3 else 2):  # it goes on every second, and to look takes longer
         raise Wrong(f"seen: {seen}")
 
 

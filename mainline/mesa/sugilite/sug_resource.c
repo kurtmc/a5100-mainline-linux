@@ -83,7 +83,7 @@ static bool
 can_be_shared(enum pipe_format format)
 {
    const struct sug_format *f = sug_format(format);
-   return f && f->texture && f->target;
+   return f && f->texture && (f->target || f->bytes == 2);   /* the chip cannot draw RGB565, but read it: the pictures of a video in Android. convert() copies all with two bytes alike */
 }
 
 static bool
