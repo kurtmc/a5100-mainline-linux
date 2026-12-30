@@ -2,6 +2,7 @@
  * What the camera program (outside Android, it works the hardware) and the camera service (inside Android) share: a folder on a RAM disk with
  *   live       this structure, then three pictures of live view, from LIVE_START on
  *   photo.jpg  the last photo. The camera program writes another file and renames it.
+ *   photo.dng  its raw picture, only if that was wanted. It is complete before the photo counts as done, and goes away with the next photo.
  */
 #pragma once
 #define LINES_16_9 3376	/* as Sony's software does it */
@@ -15,6 +16,7 @@ enum { HOLD_EXPOSURE = 1, HOLD_WHITE = 2 };
 enum { FOCUS_ONCE, FOCUS_FOLLOW, FOCUS_BY_HAND };
 enum { FOCUS_RESTS, FOCUS_SEARCHES, FOCUS_SHARP, FOCUS_NOT_FOUND };
 enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS };
+enum { RAW_NONE, RAW_ALONE, RAW_AND_JPEG };	/* ALONE: then photo.jpg is only to look at, with half of the width and height */
 enum { ABLE_APERTURE = 1, ABLE_FOCUS = 2, ABLE_ZOOM = 4, ABLE_FLASH = 8, ABLE_SHUTTER = 16 };	/* what this camera program can do. SHUTTER: times below 1/70 s */
 
 /* What the photographer set. */
@@ -30,6 +32,7 @@ struct live_wish {
 	unsigned int flash;
 	int zoom;				/* 1: closer, 2: closer and fast, -1 and -2: wider, 0: rests */
 	unsigned int quality;			/* of the photo's JPEG file */
+	unsigned int raw;			/* RAW_: also a DNG file */
 	unsigned int lines;			/* of the photo, from its middle: LINES_16_9. Anything else: all */
 	unsigned int half;			/* 1: the photo gets half of the width and height */
 	unsigned int closer, closer_x, closer_y;	/* 2 to 8: live view shows a part, so many times larger, around this place in thousandths. The exposure is not measured meanwhile */

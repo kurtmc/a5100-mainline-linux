@@ -6,6 +6,7 @@
  */
 #include "photo.h"
 #include "glass.h"
+#include "dng.h"
 
 #define FOLDER "/dev/a5100"
 
@@ -62,20 +63,47 @@ static void copier(volatile int *copy)
 	}
 }
 
-static int deliver(const struct exif *e, const struct live_wish *w)
+/* The raw picture of the photo as a file. half: the photo as a JPEG file of half the width and height, for programs that only show the file. */
+static int deliver_raw(const struct exif *e, struct white white, const unsigned char *half, unsigned int half_size, unsigned int lines)
 {
-	unsigned char *file = room(JPEG_ROOM);
-	unsigned int begin = now_us(), size, at = 0;
+	static unsigned char jpeg[60000];
+	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
+	struct dng_picture small = { jpeg, 0, WIDTH / 25, (lines / 25 + 7) & ~7u }, preview = { half, half_size, WIDTH / 2, lines / 2 };
+	unsigned int begin = now_us(), size;
+
+	if (!p)
+		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	small.size = picture_small(p + (HEIGHT - lines) / 2 * (WIDTH / 2), lines, jpeg, sizeof(jpeg));
+	size = half_size ? dng_write(FOLDER "/raw", picture_memory(RAW_AT, (RAW_LINES * RAW_STRIDE + 4095) & ~4095u), e, white, lines, &small, &preview) : 0;
+	printf("raw: %u bytes, made in %u ms\n", size, (now_us() - begin) / 1000);
+	if (size && !syscall(__NR_rename, FOLDER "/raw", FOLDER "/photo.dng"))
+		return 0;
+	unlink(FOLDER "/raw");
+	return 1;
+}
+
+static int deliver(const struct exif *e, const struct live_wish *w, struct white white)
+{
+	unsigned char *file = room(JPEG_ROOM), *second;
+	unsigned int begin = now_us(), size, at = 0, lines = w->lines == LINES_16_9 ? w->lines : HEIGHT, half = w->half == 1 || w->raw == RAW_ALONE;
 	int fd;
 
 	use_cores(7);
-	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, w->lines == LINES_16_9 ? w->lines : HEIGHT, w->half == 1);
+	unlink(FOLDER "/photo.dng");
+	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, lines, half);
 	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	for (int n; at < size && (n = write(fd, file + at, size - at)) > 0;)
 		at += n;
 	close(fd);
 	printf("photo: %u of %u bytes, made in %u ms\n", at, size, (now_us() - begin) / 1000);
-	return !size || at < size || syscall(__NR_rename, FOLDER "/new", FOLDER "/photo.jpg");
+	if (!size || at < size || syscall(__NR_rename, FOLDER "/new", FOLDER "/photo.jpg"))
+		return 1;
+	if (!w->raw)
+		return 0;
+	second = half ? file : room(JPEG_ROOM);
+	if (!half)
+		size = picture_jpeg(second, JPEG_ROOM, 85, e, lines, 1);
+	return deliver_raw(e, white, second, size, lines) && w->raw == RAW_ALONE;	/* a JPEG photo without its raw picture is better than none. The app sees that the file is missing */
 }
 
 /* Android has hundreds of threads. Go before all of them on this core, or most of the sensor's pictures are lost. Processes that start from here are ordinary ones. */
@@ -224,7 +252,8 @@ int main(int argc, char **argv)
 			printf("rests: %u pictures taken, %u corrected, %u not converted\n", l.taken, l.corrected, l.meter.failed);
 			continue;
 		}
-		keep_alive(&l, &lists, 0);
+		if (!saving)	/* its photo would take the place of the one that is just being saved */
+			keep_alive(&l, &lists, 0);
 		if (live_step(&l))
 			tell(&l);
 		if (shared->photo_wanted == number || saving || l.corrected < 20) {
@@ -245,7 +274,7 @@ int main(int argc, char **argv)
 		if (status & 3)
 			shared->photo_error = number;
 		else if (use_cores(15), !(saving = fork()))	/* on this core the new process would never get a turn */
-			exit(deliver(&details, &photo));
+			exit(deliver(&details, &photo, photo.kelvin ? white_kelvin(photo.kelvin) : l.meter.white));	/* the same gains as in photo_take_automatic */
 		use_cores(8);
 		live_begin(&l);
 		glass->resting = 0;
