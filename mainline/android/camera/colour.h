@@ -1,25 +1,39 @@
-// One line of live view, U Y V Y, to red, green, blue, opacity. n is even. Two values fit into one register, red and blue here, and are limited to 0..255 together.
-// tools/colour_test.py compares it with the formula for every colour.
+// One line of live view, U Y V Y, to red, green, blue, opacity. n is even.
+// Two values fit into one register, and there they are added and limited to 0..255 together: the two pixels of a pair, which have the same colour. The tables have what that colour adds to them.
+// tools/colour_test.py compares it with the formula for every colour. Green is rounded in the tables, so it can be 1 off.
 #pragma once
 #include <stdint.h>
 
-static inline uint32_t colour_pixel(uint32_t y, uint32_t red_blue, int32_t green) {
-    uint32_t out;
-    int32_t g = int32_t(y) - green;
-    __asm__("sadd16 %0, %1, %2\n usat16 %0, #8, %0" : "=r"(out) : "r"(y | y << 16), "r"(red_blue));
-    __asm__("usat %0, #8, %0" : "+r"(g));
-    return out | uint32_t(g) << 8 | 0xff000000u;
+static struct colour_tables {
+    struct { uint32_t add, green; } u[256], v[256];  // add: to blue for u, to red for v. green: takes away
+    colour_tables() {
+        for (int i = 0; i < 256; i++) {
+            u[i] = {twice((i - 128) * 454 >> 8), twice(((i - 128) * 88 + 128) >> 8)};
+            v[i] = {twice((i - 128) * 359 >> 8), twice(((i - 128) * 183 + 128) >> 8)};
+        }
+    }
+    static uint32_t twice(int n) { return (uint32_t(n) & 0xffff) | uint32_t(n) << 16; }
+} colours;
+
+static inline void colour_pair(uint32_t* out, uint32_t p, const colour_tables& t) {
+    const auto &u = t.u[p & 255], &v = t.v[p >> 16 & 255];
+    uint32_t red, green, blue;
+    __asm__("uxtb16 %1, %3, ror #8\n sadd16 %0, %1, %4\n sadd16 %2, %1, %5\n ssub16 %1, %1, %6\n ssub16 %1, %1, %7\n usat16 %0, #8, %0\n usat16 %1, #8, %1\n usat16 %2, #8, %2"
+            : "=&r"(red), "=&r"(green), "=&r"(blue) : "r"(p), "r"(v.add), "r"(u.add), "r"(u.green), "r"(v.green));
+    red |= green << 8;
+    blue |= 0xff00ff00u;
+    out[0] = (red & 0xffff) | blue << 16;
+    out[1] = red >> 16 | (blue & 0xffff0000u);
 }
 
 static void colour_line(uint32_t* out, const uint32_t* pairs, int n) {
-    for (; n > 0; n -= 2, out += 2) {
-        uint32_t p = *pairs++;
-        int32_t u = int32_t(p & 255) - 128, v = int32_t(p >> 16 & 255) - 128, green = (u * 88 + v * 183) >> 8;
-        uint32_t red_blue = (uint32_t(v * 359 >> 8) & 0xffff) | uint32_t(u * 454 >> 8) << 16;
-        out[0] = colour_pixel(p >> 8 & 255, red_blue, green);
-        out[1] = colour_pixel(p >> 24, red_blue, green);
-        if (!(n & 14)) __builtin_prefetch(pairs + 32);
+    const colour_tables& t = colours;
+    for (; n >= 16; n -= 16, out += 16, pairs += 8) {  // a line of the cache
+        __builtin_prefetch(pairs + 32);
+#pragma clang loop unroll(full)
+        for (int i = 0; i < 8; i++) colour_pair(out + 2 * i, pairs[i], t);
     }
+    for (; n > 0; n -= 2, out += 2) colour_pair(out, *pairs++, t);
 }
 
 // Two neighbours in one register: is twice - a - b further from 0 than the limit? middle holds the limit for both, most twice as much. 0 in a half: no.
