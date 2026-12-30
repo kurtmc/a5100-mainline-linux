@@ -2,7 +2,8 @@
 """Works the camera app in the emulator with its buttons, and compares what the stand-in for the camera (mainline/android/camera/stand_in.c) prints for each photo with what was set.
 
 camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, started with a.camera=test. The app starts from its first settings for each case, so the cases do not depend on each other.
-The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong."""
+The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong.
+The cases "raw" and "rawjpeg" look at the files in the photo folder, then open the photo in Playback and delete it there."""
 import os, re, subprocess, sys, tempfile, time
 from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -131,6 +132,61 @@ class Machine:
         print("good" if good else "BAD ", "closer", "" if good else f"\n   got  {look()[before:]}\n   want {want}", flush=True)
         return good
 
+    @staticmethod
+    def until(ready, seconds):
+        stop = time.time() + seconds
+        while not ready():
+            if time.time() > stop:
+                return False
+            time.sleep(0.5)
+        return True
+
+    def pictures(self):
+        """Android's list of photos: name, type, size of each that is complete."""
+        text = self.shell("content query --uri content://media/external/images/media --projection _display_name:mime_type:_size:is_pending")
+        return {m[0]: (m[1], int(m[2])) for m in re.findall(r"_display_name=(.*?), mime_type=(.*?), _size=(\d+), is_pending=0", text)}
+
+    def field(self, x, y):
+        """The colour at a place of the screen."""
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
+            return Image.open(f"{t}/s.png").convert("RGB").getpixel((x, y))
+
+    def with_raw(self, case, steps, ends):
+        """A photo with a raw picture becomes files with these ends. Playback shows them as one photo, and deletes all of them."""
+        said = lambda: re.findall(r"photo \d+ raw: (\d)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
+        types = {".dng": "image/x-adobe-dng", ".jpg": "image/jpeg"}
+        before, asked, wrong = self.pictures(), len(said()), []
+        self.start(pick("P", quality=steps))
+        self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA")
+        self.until(lambda: len(self.pictures()) >= len(before) + len(ends), 25)
+        time.sleep(1)
+        new = {k: v for k, v in self.pictures().items() if k not in before}
+        if said()[asked:] != [str(len(ends))]:
+            wrong.append(f"the camera heard {said()[asked:]}")
+        if sorted(k[-4:] for k in new) != sorted(ends) or len({k[:-4] for k in new}) != 1 or any(v[0] != types.get(k[-4:]) for k, v in new.items()):
+            wrong.append(f"files {new}")
+        else:
+            sums = self.android(f"md5sum /dev/a5100/photo.dng /data/media/0/DCIM/Camera/{next(iter(new))[:-4]}.dng")
+            if len(set(re.findall(r"\b[0-9a-f]{32}\b", sums))) != 1:
+                wrong.append(f"not the same content: {sums}")
+        self.shell(f"am start -W -n {APP}/.PhotosActivity > /dev/null; sleep 1; input keyevent KEYCODE_DPAD_DOWN KEYCODE_DPAD_CENTER")
+        # the photo in test.dng is a chart: the second row has a yellow field, where test.jpg has something else
+        yellow = lambda c: c[0] > 200 and c[1] > 200 and c[2] < 160
+        if not self.until(lambda: yellow(self.field(150, 90)) == (".jpg" not in ends), 20):
+            wrong.append(f"Playback shows {self.field(150, 90)}")
+        self.shell("input keyevent KEYCODE_MENU; sleep 1; input keyevent KEYCODE_DPAD_CENTER")
+        if not self.until(lambda: self.pictures() == before, 15):
+            wrong.append(f"left after deleting: {[k for k in self.pictures() if k not in before]}")
+        print("BAD " if wrong else "good", case, "" if not wrong else "\n   " + "\n   ".join(wrong), flush=True)
+        return not wrong
+
+    def raw(self):
+        return self.with_raw("raw", -2, [".dng"])
+
+    def rawjpeg(self):
+        return self.with_raw("rawjpeg", -1, [".dng", ".jpg"])
+
     def run(self, case):
         keys, want = CASES[case]
         self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
@@ -146,10 +202,12 @@ class Machine:
         return good
 
 
+OTHERS = ["closer", "peaking", "raw", "rawjpeg"]
+
 if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
     m.android(f"pm grant {APP} android.permission.CAMERA")
-    results = [getattr(m, c)() if c in ("closer", "peaking") else m.run(c) for c in sys.argv[2:] or [*CASES, "closer", "peaking"]]
+    results = [getattr(m, c)() if c in OTHERS else m.run(c) for c in sys.argv[2:] or [*CASES, *OTHERS]]
     print(f"{sum(results)} of {len(results)} good")
     sys.exit(not all(results))

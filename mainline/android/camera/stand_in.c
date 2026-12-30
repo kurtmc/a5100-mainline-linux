@@ -2,6 +2,7 @@
  * Plays the camera program in the emulator, where there is no camera: stand_in PHOTO.jpg WIDTH HEIGHT [PICTURES-A-SECOND [SECONDS-FOR-A-PHOTO [LIGHT [ABLE]]]]
  * Live view is a grey ramp with coloured bars below it and a white bar that moves one step to the right with every picture. The steps are 16 pixels.
  * The scene looks as described if the sensor gets LIGHT us of light at ISO 100 and f/1, and brighter or darker with more or less. Its lamp has 5200 K. Everything is 1 m away, so the picture is only sharp if the lens is set to that.
+ * With PHOTO.jpg goes PHOTO.dng, for photos with a raw picture (tools/dng_test.c).
  * It says when live view should show a part of the picture, but shows all of it. The focus is found, but not in the upper left quarter. Every photo's settings are printed. ABLE: what the camera can do, the ABLE_ bits of shared.h.
  */
 #include <errno.h>
@@ -20,7 +21,7 @@
 enum { W = 640, H = 360, HERE = 1000 };
 static const uint8_t bars[8][3] = { {235, 128, 128}, {210, 16, 146}, {170, 166, 16}, {145, 54, 34}, {106, 202, 222}, {81, 90, 240}, {41, 240, 110}, {16, 128, 128} };	/* Y U V of white, yellow, cyan, green, magenta, red, blue, black */
 
-static int give(const char *photo)
+static int give(const char *photo, const char *name)
 {
 	static char part[1 << 16];
 	int from = open(photo, O_RDONLY), to = open("/dev/a5100/new", O_WRONLY | O_CREAT | O_TRUNC, 0644), n;
@@ -29,7 +30,7 @@ static int give(const char *photo)
 		if (write(to, part, n) != n)
 			break;
 	close(from); close(to);
-	return from < 0 || to < 0 || n || rename("/dev/a5100/new", "/dev/a5100/photo.jpg");
+	return from < 0 || to < 0 || n || rename("/dev/a5100/new", name);
 }
 
 static unsigned now_ms(void)
@@ -100,10 +101,19 @@ int main(int n, char **a)
 			memcpy(&photo, (void *)&l->photo, sizeof(photo));
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
+			printf("photo %u raw: %u\n", number, photo.raw);
 			if (photo.flash == FLASH_ALWAYS)
 				flash_from = now_ms();
 			usleep(wait * 1000000 + amount(e.time));
-			if (give(a[1])) l->photo_error = number; else l->photo_done = number;
+			unlink("/dev/a5100/photo.dng");
+			if (photo.raw) {
+				char raw[200];
+
+				snprintf(raw, sizeof(raw), "%.*s.dng", (int)strlen(a[1]) - 4, a[1]);
+				if (give(raw, "/dev/a5100/photo.dng"))
+					printf("no raw picture\n");
+			}
+			if (give(a[1], "/dev/a5100/photo.jpg")) l->photo_error = number; else l->photo_done = number;
 		}
 		{
 			struct live_wish old = wish;

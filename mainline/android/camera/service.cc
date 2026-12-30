@@ -67,9 +67,12 @@ static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AW
 // Settings and properties, in Android's own form
 
 // What a photographer sets on this camera and Android has no words for. With automatic exposure on, a time, ISO or aperture that is not 0 stays, and the camera decides about the others.
-enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER, OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
+enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER,
+    OWN_RAW,
+    OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
 static const struct { const char* name; int type; char use; } OWN[] = {  // use: q in requests, r in results, c a property of the camera
     {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'}, {"lines", TYPE_INT32, 'q'}, {"half", TYPE_INT32, 'q'}, {"peaking", TYPE_INT32, 'q'}, {"closer", TYPE_INT32, 'q'},
+    {"raw", TYPE_INT32, 'q'},  // RAW_ in shared.h. The file photo.dng stays in the shared folder, the app takes it from there
     {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
     {"able", TYPE_INT32, 'c'}};
 static_assert(sizeof OWN / sizeof *OWN == OWN_END - OWN_TIME);
@@ -245,6 +248,7 @@ static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     p.set<int64_t>(OWN_TIME, {0});
     for (uint32_t t : {OWN_ISO, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER}) p.set<int32_t>(t, {0});
     p.set<float>(OWN_APERTURE, {0});
+    p.set<int32_t>(OWN_RAW, {RAW_NONE});
     p.bytes(ANDROID_CONTROL_AE_LOCK, {0});
     p.bytes(ANDROID_CONTROL_AE_ANTIBANDING_MODE, {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
     p.bytes(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, {ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE});
@@ -409,6 +413,7 @@ static live_wish wish_of(const Settings& s, const live_wish& before, const live_
     int closer = s.get<int32_t>(OWN_CLOSER, 0);  // how much << 24, across << 12, down
     w.closer = closer >> 24, w.closer_x = closer >> 12 & 0xfff, w.closer_y = closer & 0xfff;
     w.quality = s.get<uint8_t>(ANDROID_JPEG_QUALITY, 95);
+    w.raw = s.get<int32_t>(OWN_RAW, RAW_NONE);
     return w;
 }
 

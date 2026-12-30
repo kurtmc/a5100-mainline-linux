@@ -31,8 +31,10 @@ import android.widget.OverScroller;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -109,6 +111,7 @@ public class PhotosActivity extends Activity {
         private final Set<Uri> asked = Collections.synchronizedSet(new HashSet<>()), broken = Collections.synchronizedSet(new HashSet<>());
         private final OverScroller fling;
         private List<Uri> all = new ArrayList<>();
+        private final Map<Uri, Uri> raws = new HashMap<>(); // the raw pictures (DNG files). A photo and its raw picture are one here: for the JPEG file this has the DNG file, for a DNG file alone itself
         private VelocityTracker speed;
         private volatile Uri wanted; // the one on the whole screen
         private int open = -1, chosen = -1, top, bottom, scroll, from, dragged;
@@ -131,8 +134,21 @@ public class PhotosActivity extends Activity {
         void load() {
             List<Uri> list = new ArrayList<>();
             Uri images = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-            try (Cursor c = files.query(images, new String[] {MediaStore.Images.Media._ID}, null, null, MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC")) {
-                while (c != null && c.moveToNext()) list.add(ContentUris.withAppendedId(images, c.getLong(0)));
+            try (Cursor c = files.query(images, new String[] {MediaStore.Images.Media._ID, MediaStore.Images.Media.RELATIVE_PATH, MediaStore.Images.Media.DISPLAY_NAME}, null, null, MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC")) {
+                Map<String, Uri> jpegs = new HashMap<>(), dngs = new HashMap<>();
+                while (c != null && c.moveToNext()) {
+                    Uri uri = ContentUris.withAppendedId(images, c.getLong(0));
+                    String name = c.getString(1) + c.getString(2), lower = name.toLowerCase(java.util.Locale.US);
+                    list.add(uri);
+                    if (lower.endsWith(".jpg")) jpegs.put(name.substring(0, name.length() - 4), uri);
+                    if (lower.endsWith(".dng")) dngs.put(name.substring(0, name.length() - 4), uri);
+                }
+                raws.clear();
+                for (Map.Entry<String, Uri> d : dngs.entrySet()) {
+                    Uri jpeg = jpegs.get(d.getKey());
+                    raws.put(jpeg == null ? d.getValue() : jpeg, d.getValue());
+                    if (jpeg != null) list.remove(d.getValue());
+                }
             }
             all = list;
             broken.clear();
@@ -176,15 +192,16 @@ public class PhotosActivity extends Activity {
 
         private void delete() {
             asking = false;
-            Uri uri = all.get(open);
+            Uri uri = all.get(open), raw = raws.get(uri);
             try {
+                if (raw != null && !raw.equals(uri)) files.delete(raw, null, null);
                 files.delete(uri, null, null);
                 int next = Math.min(open, all.size() - 2);
                 load();
                 show(next);
             } catch (SecurityException e) { // a photo of another app: Android asks
                 try {
-                    ((Activity) getContext()).startIntentSenderForResult(MediaStore.createDeleteRequest(files, Collections.singletonList(uri)).getIntentSender(), 1, null, 0, 0, 0);
+                    ((Activity) getContext()).startIntentSenderForResult(MediaStore.createDeleteRequest(files, raw == null || raw.equals(uri) ? Collections.singletonList(uri) : java.util.Arrays.asList(uri, raw)).getIntentSender(), 1, null, 0, 0, 0);
                 } catch (android.content.IntentSender.SendIntentException f) {
                     Log.w(CameraActivity.TAG, "cannot delete " + uri, f);
                 }
@@ -396,6 +413,7 @@ public class PhotosActivity extends Activity {
             }
             if (b != null) picture(c, b, x, 0, getWidth(), getHeight());
             c.drawText((i + 1) + "/" + all.size(), x + 24, getHeight() - 10, text);
+            if (raws.containsKey(uri)) c.drawText("RAW", x + getWidth() - 24, getHeight() - 10, text);
         }
 
         private void picture(Canvas c, Bitmap b, int x, int y, int width, int height) {

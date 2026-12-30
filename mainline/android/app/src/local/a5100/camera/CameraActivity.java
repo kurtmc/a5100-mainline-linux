@@ -36,7 +36,9 @@ import android.view.View;
 import android.widget.FrameLayout;
 
 import java.io.ByteArrayInputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
@@ -57,6 +59,7 @@ import java.util.Locale;
 public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "a5100";
     static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
+    private static final String RAW_FILE = "/dev/a5100/photo.dng"; // mainline/android/camera/shared.h
     private static final int FAST_IN = 202, FAST_OUT = 203; // the zoom lever pushed all the way, see keys-zoom.kl
     private static final long FOCUS_PATIENCE = 3000, CLOSER_AFTER_WHEEL = 2000; // ms
 
@@ -75,6 +78,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private CaptureRequest.Builder preview;
     private ImageReader photos;
     private Uri lastPhoto;
+    private volatile int raw; // what the photo that is being taken becomes, see Settings.raw
     private boolean surfaceReady, resumed, opening;
 
     // What is going on
@@ -404,6 +408,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             b.addTarget(photos.getSurface());
             settings.into(b, brighter);
+            raw = settings.raw();
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override
                 public void onCaptureFailed(CameraCaptureSession s, CaptureRequest request, CaptureFailure failure) {
@@ -437,35 +442,55 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         column.busy(b);
     }
 
-    /** Writes the photo into Android's photo collection, where Google Photos finds it. Runs beside live view. */
+    /** Writes the photo into Android's photo collection, where Google Photos finds it. Runs beside live view. The raw picture is already a file, complete before the JPEG arrives here. */
     private void save(ImageReader reader) {
-        Uri uri = null;
         try (Image image = reader.acquireNextImage()) {
             if (image == null) return;
             ByteBuffer jpeg = image.getPlanes()[0].getBuffer();
-            ContentValues v = new ContentValues();
-            v.put(MediaStore.Images.Media.DISPLAY_NAME, "A5100_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".jpg");
-            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/Camera");
-            v.put(MediaStore.Images.Media.IS_PENDING, 1);
-            uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
             byte[] bytes = new byte[jpeg.remaining()];
             jpeg.get(bytes);
+            String name = "A5100_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            if (raw != Settings.RAW_ALONE) lastPhoto = keep(name + ".jpg", "image/jpeg", new ByteArrayInputStream(bytes));
+            if (raw != 0) try {
+                Uri uri = keep(name + ".dng", "image/x-adobe-dng", new FileInputStream(RAW_FILE));
+                if (raw == Settings.RAW_ALONE) lastPhoto = uri;
+            } catch (IOException | RuntimeException e) {
+                if (raw == Settings.RAW_ALONE) throw e;
+                Log.e(TAG, "only the JPEG file is saved", e);
+                column.say("RAW not saved");
+            }
+            column.last(small(bytes));
+        } catch (IOException | RuntimeException e) {
+            Log.e(TAG, "not saved", e);
+            column.say("not saved");
+        }
+        main.post(this::finished);
+    }
+
+    /** One file for the collection. Nobody sees it before it is complete, and nothing is left of it if that fails. */
+    private Uri keep(String name, String type, InputStream from) throws IOException {
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+        v.put(MediaStore.Images.Media.MIME_TYPE, type);
+        v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/Camera");
+        v.put(MediaStore.Images.Media.IS_PENDING, 1);
+        Uri uri = null;
+        try (InputStream in = from) {
+            uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            long size = 0;
             try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                out.write(bytes);
+                byte[] part = new byte[1 << 16];
+                for (int n; (n = in.read(part)) > 0; size += n) out.write(part, 0, n);
             }
             ContentValues done = new ContentValues();
             done.put(MediaStore.Images.Media.IS_PENDING, 0);
             getContentResolver().update(uri, done, null, null);
-            Log.i(TAG, "saved " + bytes.length + " bytes as " + uri);
-            lastPhoto = uri;
-            column.last(small(bytes));
+            Log.i(TAG, "saved " + size + " bytes as " + uri);
+            return uri;
         } catch (IOException | RuntimeException e) {
-            Log.e(TAG, "not saved", e);
             if (uri != null) getContentResolver().delete(uri, null, null);
-            column.say("not saved");
+            throw e;
         }
-        main.post(this::finished);
     }
 
     /** The photo's own small picture. Without one, all of the photo has to be read, which takes seconds. */

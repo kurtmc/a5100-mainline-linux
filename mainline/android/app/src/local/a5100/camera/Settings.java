@@ -18,6 +18,7 @@ final class Settings {
     static final CaptureRequest.Key<Integer> ISO = new CaptureRequest.Key<>("local.a5100.iso", Integer.class), KELVIN = new CaptureRequest.Key<>("local.a5100.kelvin", Integer.class),
             METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
             PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
+    static final CaptureRequest.Key<Integer> RAW = new CaptureRequest.Key<>("local.a5100.raw", Integer.class);
     static final CaptureRequest.Key<Float> APERTURE = new CaptureRequest.Key<>("local.a5100.aperture", Float.class);
     static final CaptureResult.Key<Long> PHOTO_TIME = new CaptureResult.Key<>("local.a5100.photoTime", Long.class);
     static final CaptureResult.Key<Integer> PHOTO_ISO = new CaptureResult.Key<>("local.a5100.photoIso", Integer.class), OFF = new CaptureResult.Key<>("local.a5100.off", Integer.class);
@@ -31,6 +32,8 @@ final class Settings {
     static final int WIDE = 0, CENTRE = 180, SPOT = 100; // the size of the focus area, in thousandths of the picture's width
     static final int FLASH_OFF = 0, FLASH_AUTO = 1, FLASH_ON = 2;
     static final int PLAIN = 0, DETAILS = 1, HISTOGRAM = 2;
+    static final int RAW_ALONE = 1, RAW_AND_JPEG = 2; // RAW_ in mainline/android/camera/shared.h
+    private static final int BEST = 95, QUALITY_RAW = 300; // of the JPEG file. QUALITY_RAW + RAW_: with a raw picture
     private static final int KELVIN_BY_HAND = 1;
 
     /** Exact times are a third of a stop apart: 2 to the power of 15/3 seconds, 14/3 and so on. Everybody calls them by these names. */
@@ -119,7 +122,7 @@ final class Settings {
         grid = add("grid", "Grid lines", new int[] {0, 1, 2}, new String[] {"Off", "Thirds", "Squares"}, 0);
         shape = add("shape", "Aspect ratio", new int[] {0, 3376}, new String[] {"3:2", "16:9"}, 0); // the lines of the photo, 0: all. Live view shows 16:9
         size = add("size", "Image size", new int[] {0, 1}, new String[] {"L 24M", "S 6M"}, 0);
-        quality = add("quality", "Quality", new int[] {95, 85}, new String[] {"Fine", "Standard"}, 95);
+        quality = add("quality", "Quality", new int[] {QUALITY_RAW + RAW_ALONE, QUALITY_RAW + RAW_AND_JPEG, BEST, 85}, new String[] {"RAW", "RAW & JPEG", "Fine", "Standard"}, BEST);
         spotX = saved.getInt("spotX", 500);
         spotY = saved.getInt("spotY", 500);
     }
@@ -149,7 +152,13 @@ final class Settings {
         if (s == distance || s == peaking || s == assist) return canFocus && focus.value() == FOCUS_BY_HAND;
         if (s == peakingColour) return counts(peaking) && peaking.value() != 0;
         if (s == flash) return canFlash;
+        if (s == size) return raw() != RAW_ALONE; // a raw picture has all of the sensor
         return true;
+    }
+
+    /** What the photo becomes besides a JPEG file, or instead of one: RAW_, or 0. */
+    int raw() {
+        return Math.max(0, quality.value() - QUALITY_RAW);
     }
 
     /** What the control wheel turns when nothing else is chosen. Null in mode P, where it shifts, and in Auto. */
@@ -174,8 +183,9 @@ final class Settings {
         b.set(ISO, counts(iso) ? iso.value() : 0);
         b.set(METERING, counts(metering) ? metering.value() : 0);
         b.set(LINES, shape.value());
-        b.set(HALF, size.value());
-        b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());
+        b.set(HALF, counts(size) ? size.value() : 0);
+        b.set(CaptureRequest.JPEG_QUALITY, (byte) Math.min(BEST, quality.value()));
+        b.set(RAW, raw());
         b.set(PEAKING, counts(peakingColour) ? peaking.value() << 24 | peakingColour.value() : 0);
         b.set(CLOSER, closer > 1 ? closer << 24 | closerX << 12 | closerY : 0);
         b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(-9, Math.min(9, (counts(brighter) ? brighter.value() : 0) + brighterBy)));
