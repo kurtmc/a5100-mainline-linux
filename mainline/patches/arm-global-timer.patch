@@ -1,7 +1,7 @@
 Read the global timer once instead of three times.
 --- a/drivers/clocksource/arm_global_timer.c
 +++ b/drivers/clocksource/arm_global_timer.c
-@@ -199,9 +199,14 @@
+@@ -199,9 +199,22 @@
  	return 0;
  }
  
@@ -9,15 +9,23 @@ Read the global timer once instead of three times.
 + * The lower half is enough: at 252 MHz it lasts 17 s, and the kernel looks at
 + * it more often. All of the counter takes three reads of a device, for every
 + * clock_gettime() of a program and several times in each switch of threads.
++ * gt_whole=1 on the command line: all of the counter as before, to compare.
 + */
++static bool gt_whole __ro_after_init;
++static int __init gt_whole_setup(char *word)
++{
++	return kstrtobool(word, &gt_whole);
++}
++early_param("gt_whole", gt_whole_setup);
++
  static u64 gt_clocksource_read(struct clocksource *cs)
  {
 -	return gt_counter_read();
-+	return readl_relaxed(gt_base + GT_COUNTER0);
++	return gt_whole ? gt_counter_read() : readl_relaxed(gt_base + GT_COUNTER0);
  }
  
  static void gt_resume(struct clocksource *cs)
-@@ -218,7 +223,7 @@
+@@ -218,7 +231,7 @@
  	.name	= "arm_global_timer",
  	.rating	= 300,
  	.read	= gt_clocksource_read,
@@ -26,21 +34,24 @@ Read the global timer once instead of three times.
  	.flags	= CLOCK_SOURCE_IS_CONTINUOUS,
  	.resume = gt_resume,
  };
-@@ -226,7 +231,7 @@
+@@ -226,7 +239,7 @@
  #ifdef CONFIG_CLKSRC_ARM_GLOBAL_TIMER_SCHED_CLOCK
  static u64 notrace gt_sched_clock_read(void)
  {
 -	return _gt_counter_read();
-+	return readl_relaxed(gt_base + GT_COUNTER0);
++	return gt_whole ? _gt_counter_read() : readl_relaxed(gt_base + GT_COUNTER0);
  }
  #endif
  
-@@ -273,7 +278,7 @@
+@@ -273,8 +286,10 @@
  	       GT_CONTROL_TIMER_ENABLE, gt_base + GT_CONTROL);
  
  #ifdef CONFIG_CLKSRC_ARM_GLOBAL_TIMER_SCHED_CLOCK
 -	sched_clock_register(gt_sched_clock_read, 64, gt_target_rate);
-+	sched_clock_register(gt_sched_clock_read, 32, gt_target_rate);
++	sched_clock_register(gt_sched_clock_read, gt_whole ? 64 : 32, gt_target_rate);
  #endif
++	if (gt_whole)
++		gt_clocksource.mask = CLOCKSOURCE_MASK(64);
  	return clocksource_register_hz(&gt_clocksource, gt_target_rate);
  }
+ 
