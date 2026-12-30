@@ -158,7 +158,7 @@ int main(int n, char **a)
 		if (scene) {
 			unsigned light = 0;
 
-			if (fscanf(scene, "%u %u %d %d", &light, &l->state.moving, &l->state.backlit, &here) > 0)
+			if (fscanf(scene, "%u %u %d %d %d", &light, &l->state.moving, &l->state.backlit, &here, &wait) > 0)
 				need = stops(light);
 			if (l->state.focus == FOCUS_RESTS)
 				distance = here;

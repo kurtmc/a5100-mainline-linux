@@ -43,12 +43,12 @@ static inline unsigned int more4(unsigned int a, unsigned int b) { return ~less4
 /* The value between two lines, "here" and "next", is an average of averages. Then it goes away from the lines around them by a part of the difference, so that it stays sharp. Together these are the weights of a cubic curve, almost.
  * row: how many bytes a line has. The compiler does not know that number, or it would calculate four addresses for each word. Now each of the four numbers takes one instruction. */
 #define LINE_AT(a, bytes) (*(const unsigned int *)((const char *)(a) + (bytes)))
-#define BETWEEN(value) { \
+#define BLEND(value) { \
 		unsigned int here = *a, next = LINE_AT(a, row), around = half4(LINE_AT(a, -row), LINE_AT(a, 2 * row)), middle = half4(here, next), is = value; \
 		*to++ = less4(more4(is, less4(is, around) >> 3 & 0x1f1f1f1f), less4(around, is) >> 3 & 0x1f1f1f1f); \
 		a++; \
 	}
-#define BETWEEN_2(value) BETWEEN(value) BETWEEN(value) break;
+#define BLEND_2(value) BLEND(value) BLEND(value) break;
 
 /* n words of one line, an even number. The first ones come from the line "from" / 65536 below a, the next ones from "step" further down. Two words at a time come from the same place, to an eighth of a line. */
 static inline __attribute__((always_inline)) void unbend_part(unsigned int *to, const unsigned int *a, int n, int from, int step)
@@ -63,13 +63,13 @@ static inline __attribute__((always_inline)) void unbend_part(unsigned int *to, 
 		asm("" : "+r"(a));
 		switch (from >> 13 & 7) {
 		case 0: *to++ = *a++; *to++ = *a++; break;
-		case 1: BETWEEN_2(half4(here, half4(here, middle)))
-		case 2: BETWEEN_2(half4(here, middle))
-		case 3: BETWEEN_2(half4(middle, half4(here, middle)))
-		case 4: BETWEEN_2(middle)
-		case 5: BETWEEN_2(half4(middle, half4(next, middle)))
-		case 6: BETWEEN_2(half4(next, middle))
-		default: BETWEEN_2(half4(next, half4(next, middle)))
+		case 1: BLEND_2(half4(here, half4(here, middle)))
+		case 2: BLEND_2(half4(here, middle))
+		case 3: BLEND_2(half4(middle, half4(here, middle)))
+		case 4: BLEND_2(middle)
+		case 5: BLEND_2(half4(middle, half4(next, middle)))
+		case 6: BLEND_2(half4(next, middle))
+		default: BLEND_2(half4(next, half4(next, middle)))
 		}
 		a = next_two;
 	}
