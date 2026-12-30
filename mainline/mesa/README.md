@@ -4,6 +4,7 @@ A Gallium driver for the graphics chip of Sony's CXD90014 cameras. `docs/graphic
 
 - `sugilite/`: the driver. `sug_compile.c` makes programs for the chip from NIR, `sug_draw.c` writes the lists, `sug_resource.c` goes between lines and tiles.
 - `winsys/`, `mesa.patch`: how it is tied into Mesa 26.3.3. `apply.sh MESA` does it all.
+- `video.patch`: Android's pictures that the chip cannot read, YUV or outside its memory, become a copy that it can.
 - `chip/`: the chip as a program. It runs whole lists and complains about everything that was never seen.
 - `shim/`: a pretended kernel driver with that program behind it, so that the driver runs on a PC (Mesa's drm-shim).
 

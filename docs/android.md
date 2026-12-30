@@ -11,7 +11,9 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 | The camera's buttons | the shutter button works everywhere, also from the home screen and while the app sleeps. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
 | Wi-Fi | Android's own settings page finds networks on the camera. Joining one with a password works in the emulator, not tried on the camera yet |
 | Google Play services and Google Photos | not on the camera yet. In the emulator Google Photos opens, signing in fails |
-| Flash, sound | not yet |
+| Sound | the driver works on the camera. Android's beeps, volume and microphones ran in the emulator only |
+| Videos | play in the emulator, with sound |
+| Flash | not yet |
 | Sleep | the camera app stops live view and blackens the screen, the camera itself stays on |
 
 It is slow. The processor has four 504 MHz cores and no NEON, and a memory access that misses both caches takes 200 to 300 ns (`tools/memory_speed.c`).
@@ -34,7 +36,7 @@ The app (`mainline/android/app`) follows Sony's menus and names. "Camera" means 
 
 | Part | What it does | Tried on |
 |---|---|---|
-| Shutter button | Half way finds the focus, all the way takes the photo. Pressed straight through, the photo waits for the focus only | camera, presses made by software |
+| Shutter button | Half way finds the focus, all the way takes the photo. Pressed straight through, the photo waits for the focus only. The photo is taken when the button goes down, 0.2 to 0.3 s after the press | camera, pressed by hand |
 | Modes | Auto, P, A, S and M | camera |
 | Scenes | Portrait, Sports Action, Macro, Landscape, Sunset, Night Scene. In Auto the camera recognises near things, backlight, movement and low light, and shows which | laptop |
 | ISO | 100 to 25600, and Auto with a lowest and a highest value. From 2000 on it is ISO 1600 with the rest of the light added to the developed picture, about 1% more noise than more gain in the sensor | camera |
@@ -47,16 +49,19 @@ The app (`mainline/android/app`) follows Sony's menus and names. "Camera" means 
 | High ISO NR, D-Range Optimizer, Auto HDR | They work on the developed picture before it becomes a file, and cost nothing while they are off | camera, NR Low and most DRO levels laptop |
 | Help for the eye | peaking, magnifier, zebra, grids, histogram, level of the battery | camera, zebra in the emulator |
 | Buttons | Keys that can be set: left, right, down, centre and "?". After Pwr Save Start Time live view stops, and the press that wakes it does nothing else | camera, presses made by software |
-| Playback | Wheel and arrows for the next photo, zoom lever to enlarge or for the index, up for facts and histogram, "?" to delete, Menu for the rest. A photo is only deleted after a question that is on the screen, never if it is protected. Rotating changes 12 bytes of the file and does not write the picture again | stock Android on a PC |
+| Movies | 640x360 with up to 25 pictures a second and sound, from an H.264 encoder of this repository that runs on the processor. At most 29 minutes | emulator |
+| RAW | DNG files with the sensor's own numbers, alone or together with the JPEG | laptop, app in the emulator |
+| Sounds | two beeps for the focus, the self-timer's countdown, and Audio signals to switch them off. The click of a photo is the shutter itself | emulator |
+| Playback | Wheel and arrows for the next photo, zoom lever to enlarge or for the index, up for facts and histogram, "?" to delete, Menu for the rest. A photo is only deleted after a question that is on the screen, never if it is protected. Rotating changes 12 bytes of the file and does not write the picture again. Plays movies, also picture by picture | emulator |
 
-Missing: flash, sound, movies, RAW, the other Picture Effects (Soft Focus, HDR Painting, Rich-tone Mono, Miniature, Watercolor, Illustration), panorama, Hand-held Twilight, Anti Motion Blur, Smile Shutter.
+Missing: flash, movies in Full HD, the other Picture Effects (Soft Focus, HDR Painting, Rich-tone Mono, Miniature, Watercolor, Illustration), panorama, Hand-held Twilight, Anti Motion Blur, Smile Shutter.
 
 ## How it fits together
 
 - **Image.** The 32-bit ARM image of [Waydroid](https://waydro.id), made for running Android in a container. `mainline/android/boot.sh` starts it in namespaces of its own, next to a small Alpine system. The images are EROFS files, loop mounted from the card.
 - **NEON.** Android 13 needs a processor with NEON, and this one has none. `mainline/neon` emulates it in the kernel, which is slow because each instruction is a trap. `tools/neon_translate.py` translates the image's programs and libraries ahead of time, so that few traps are left. `tools/neon_patch_image.py` does that for a whole image. Where a profile shows that a translated function costs much, it is written anew: `hwui_matrix.cc` has Skia's arithmetic with matrices, 14 to 35 times faster than the translation. The result does not run on a processor that has NEON.
 - **Graphics chip.** `mainline/drivers/sugilite` is the kernel driver, `mainline/mesa` the OpenGL ES driver for Mesa. `tools/android_gpu_files.py` packs what Android needs into `gpu.erofs`, and `boot.sh` lays these files over the image if the chip's driver is loaded. `a.gpu=off` starts without it.
-- **Screen.** `screen.c` is a display module (HWC2). With the graphics chip, `compose.c` lets the chip put the windows together, in the format of the screen, and the kernel driver shows the result without a copy. Without the chip the processor does it. SurfaceFlinger draws only what the module cannot. `renderengine_cpu.cc` and `hwui_cpu.cc` replace slow parts of Android's own drawing for the processor.
+- **Screen.** `screen.c` is a display module (HWC2). With the graphics chip, `compose.c` lets the chip put the windows together, in the format of the screen, and the kernel driver shows the result without a copy. Without the chip the processor does it. SurfaceFlinger draws only what the module cannot. A video's pictures go to the chip as they are, in RGB565 or YUV. SurfaceFlinger's own drawing ends all of Android if it cannot read a picture, so `mainline/mesa/video.patch` gives it a black one instead. `renderengine_cpu.cc` and `hwui_cpu.cc` replace slow parts of Android's own drawing for the processor.
 - **Camera.** `mainline/initramfs/serve.c` drives the hardware and shares live view and photos through a folder. `camera/service.cc` is an Android camera service on top of it, so any app that uses Android's camera interface can work with it.
 - **Wi-Fi.** `card.sh` loads mainline's `ath6kl` with Sony's firmware from `wifi.erofs` (`tools/android_wifi_files.sh`). Waydroid's image has Android's Wi-Fi system, but not `wpa_supplicant`, so `tools/build_android_wifi.sh` builds Android's. There is no service for the Wi-Fi hardware (HAL). Android then uses the interface that `wifi.interface` names. Networks that need certificates do not work, because this build does not reach Android's key store.
 - **Memory.** Linux gets 657 MB. The picture units keep the rest.

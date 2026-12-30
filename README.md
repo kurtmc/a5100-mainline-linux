@@ -18,13 +18,14 @@ This is a hardware port in progress, not a replacement for Sony's software. **It
 | Menu, playback, flash, wheel | all report | each pressed by hand, 10 clicks of the wheel each way, none lost. That showed Menu and centre swapped and the wheel turning the wrong way in Android. Both are fixed in the code, the fix has not run on the camera yet. The flash button only releases a spring and works with the camera off, too. What the chip reports is that the flash is up. They sit behind the power chip, `mainline/drivers/front-cxd90014.c` |
 | Image sensor (Sony IMX210) | live view and full-size photos | 25 pictures a second in colour on the camera's screen after a switch from Sony's software during live view. Photos of 6000x4000 take 0.5 s, and 3 s for the JPEG file while live view goes on. Exposure is automatic or by hand. They use register lists from a recording of Sony's software. See `docs/hardware.md` |
 | Lens (tried: E PZ 16-50mm F3.5-5.6 OSS) | aperture, focus and power zoom | f/3.5 to f/16 in photos, autofocus in 0.7 to 1.4 s by contrast in the live picture, zoom over the whole range at two speeds. No stabilizer |
-| Mechanical shutter | works | light within 5% from 1/160 to 1/2000 s, 1/4000 s is 10 to 26% too bright. Longer times up to 1/2 s use the electronic one |
+| Mechanical shutter | works | light within 5% from 1/160 to 1/2000 s, 1/4000 s is 10 to 26% too bright. The camera uses it up to 1/16 s, longer times end with the electronic one. After 0.15 s the power chip asks a question during the exposure and restarts the camera if nobody answers. The answer is written (`mainline/initramfs/shutter.h`) and has not run on the camera yet |
 | Memory card | works | 128 GB SDXC card with exFAT, photos saved and read back with the same checksums after a power cycle of the card |
 | Touch panel | works | taps and swipes in Android on the camera |
 | Android 13 (LineageOS 20) | runs, slowly | from files on the memory card, with a camera app that takes full-size photos. Wi-Fi finds networks. No Google apps in it yet. See `docs/android.md` |
 | Battery level | works | from the power chip, falls in step with use |
-| Flash | not yet | |
-| Sound, HDMI, sleep | not started | |
+| Flash | not yet | the code for charging and firing is there and switched off. At the one try the camera stood still, and the cause is not known |
+| Speaker and microphones | work | a tone from the speaker was recorded with the camera's own two microphones, `mainline/drivers/sound-cxd90014.c`. Android's part ran in the emulator only |
+| HDMI, sleep | not started | |
 
 Everything here was tried on **one camera with firmware 3.10**. Other models use the same chip (CXD90014, "BIONZ X"), but nothing has been tried on them.
 

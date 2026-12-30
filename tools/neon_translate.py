@@ -105,8 +105,16 @@ class Elf:
         """(address, is it Thumb) of functions."""
         found = set()
         def add(v):
-            if self.in_text(v & ~1) and (v & 1 or not v & 2 and self.offset(v + 4) and all(map(looks_like_arm, struct.unpack_from("<II", self.data, self.offset(v))))):
-                found.add((v & ~1, v & 1))
+            if not self.in_text(v & ~1) or not v & 1 and (v & 2 or not self.offset(v + 4)):
+                return
+            if not v & 1:
+                first, second = struct.unpack_from("<II", self.data, self.offset(v))
+                if first >> 24 == 0xea:  # an entry of a table of jumps, and the last one has no neighbour
+                    to = v + 8 + sext(first & 0xffffff, 24) * 4
+                    second = struct.unpack_from("<I", self.data, self.offset(to))[0] if self.in_text(to) else 0
+                if not looks_like_arm(first) or not looks_like_arm(second):
+                    return
+            found.add((v & ~1, v & 1))
         add(self.entry)
         d = self.dynamic
         for tag in (12, 13):
@@ -116,10 +124,9 @@ class Elf:
             if array in d and self.offset(d[array]) is not None:
                 for k in range(d.get(size, 0) // 4):
                     add(struct.unpack_from("<I", self.data, self.offset(d[array]) + 4 * k)[0])
-        if 6 in d:  # symbols: no count is given, but the strings follow them
-            at, end = self.offset(d[6]), self.offset(d.get(5, 0)) or 0
-            if end <= at:
-                end = len(self.data)
+        if 6 in d:  # symbols: no count is given, but another table follows them (strings, hashes, or the versions, which look like places in the code)
+            at = self.offset(d[6])
+            end = min((o for o in (self.offset(d[t]) for t in (4, 5, 7, 17, 23, 0x6000000f, 0x6fffe000, 0x6ffffef5, 0x6ffffff0, 0x6ffffffc, 0x6ffffffe) if t in d) if o and o > at), default=len(self.data))
             while at + 16 <= end:
                 _, value, _, info, _, section = struct.unpack_from("<IIIBBH", self.data, at)
                 if info & 15 == 2 and section:

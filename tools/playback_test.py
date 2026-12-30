@@ -3,7 +3,7 @@
 
 playback_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, as for camera_app_test.py. It deletes the photos of the machine.
 Each photo has a colour of its own in the upper left quarter, white in the lower right one and grey in the others. Three are from one day and three from the next."""
-import functools, http.server, os, shutil, subprocess, sys, tempfile, threading, time
+import base64, functools, http.server, io, os, shutil, subprocess, sys, tempfile, threading, time
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
@@ -88,6 +88,12 @@ class Machine:
         path = f"{self.folder}/screen.png"
         subprocess.run([sys.executable, f"{HERE}/android_shell.py", self.name, "screen", path], timeout=30, check=True, stdout=subprocess.DEVNULL)
         return Image.open(path).convert("RGB")
+
+    def snapshot(self):
+        """The screen as Android itself takes it, for example for its list of the last apps."""
+        self.user("screencap -p /data/local/tmp/snapshot.png")
+        text = self.host(f"base64 /proc/{a.INIT}/root/data/local/tmp/snapshot.png | tr -d '\\n'; echo; rm /proc/{a.INIT}/root/data/local/tmp/snapshot.png")
+        return Image.open(io.BytesIO(base64.b64decode(max(text.split(), key=len)))).convert("RGB")
 
     def wait_for(self, true, seconds=20):
         """The screen, as soon as it is as wanted, or None."""
@@ -384,6 +390,7 @@ def slides(m):
 def movie(m):
     """Plays, rests, goes picture by picture, and is over."""
     m.put("red.jpg", "movie.mp4")
+    draws = m.host("pidof surfaceflinger")
     m.start()
     mark = lambda s: near(s, 320, 180, WHITE) and near(s, 320, 20, BLACK) and near(s, 320, 350, BLACK) and picture_number(s) is not None
     m.see(mark, "a picture of the movie with the mark of a movie")
@@ -400,6 +407,8 @@ def movie(m):
             break
     else:
         raise Wrong("it does not rest")
+    if picture_number(m.snapshot()) != rests:  # this one SurfaceFlinger draws itself. A picture that it cannot read once ended all of Android
+        raise Wrong("a snapshot does not show the movie")
     for keys, by in (["wheel=1"], 1), (["wheel=1", "wheel=1"], 3), (["wheel=-1"], 2), (["right"], 127), (["left", "wheel=-1"], 1):
         m.keys(*keys)
         m.see(lambda s: picture_number(s) == rests + by, f"picture {rests + by} after {keys}")
@@ -411,6 +420,8 @@ def movie(m):
     m.see(mark, "no movie after Menu")
     m.keys("right")
     m.see(shows("red"), "the next photo")
+    if m.host("pidof surfaceflinger") != draws:
+        raise Wrong("SurfaceFlinger ended")
 
 
 def make_movie(path):
