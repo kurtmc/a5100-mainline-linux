@@ -25,7 +25,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(out))) as t:
         debugfs(image, [f"rdump / {t}"])  # contents and links. The owners are not right without root, so they come from the image.
         # Every file gets the date of Android's own images, 1 January 2009. With 0 Java says that a file does not exist, and Google Play services then rejects its own parts.
-        maker = subprocess.Popen(["mkfs.erofs", "--quiet", "--tar=f", "-zlz4hc,12", "-C", "16384", "-Eztailpacking,fragments", "-T1230768000", "--all-time", out], stdin=subprocess.PIPE)
+        maker = subprocess.Popen(["mkfs.erofs", "--quiet", "--tar=f", "-zlz4hc,12", "-C", "16384", "-Eztailpacking,fragments", "-T1230768000", "--all-time", out + ".new"], stdin=subprocess.PIPE)
         with tarfile.open(fileobj=maker.stdin, mode="w|", format=tarfile.PAX_FORMAT, bufsize=1 << 20) as tar:
             count = {"files": 0, "folders": 0, "links": 0, "bytes": 0}
 
@@ -68,6 +68,7 @@ def main():
         maker.stdin.close()
         if maker.wait():
             sys.exit("mkfs.erofs failed")
+    os.replace(out + ".new", out)  # never into the old file: it can be a link to one that others use too
     print(f"{count['files']} files, {count['folders']} folders, {count['links']} links, {count['bytes'] >> 20} MB became {os.path.getsize(out) >> 20} MB")
 
 
