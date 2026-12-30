@@ -38,9 +38,12 @@ mkdir -p /dev/snd $r/dev/snd; touch /dev/snd/stays; mount --bind /dev/snd $r/dev
 chmod 666 /dev/dri/card0; chown 0:1004 /dev/input/event*; chmod 660 /dev/input/event*
 # Android remembers what is in each app and looks only whether a file is newer, but all files of the image have the same date. So it has to forget everything when the image is a new one. Each image has an ID of its own
 # (bytes 1072 to 1087), and Android's updatable parts (/system/apex) are all inside of the system image.
-id=$( { for i in system vendor; do dd if="$(arg $i)" bs=16 skip=67 count=1 2> /dev/null; done; cat /etc/android.prop; } | md5sum | cut -c1-32)
+uuid() { dd if="$(arg $1)" bs=16 skip=67 count=1 2> /dev/null | od -An -tx1 | tr -d ' '; }
+system=$(uuid system); id="$system $( { uuid vendor; cat /etc/android.prop; } | md5sum | cut -c1-32)"; old=$(cat /data/image-id 2> /dev/null)
 d=/data/a5100; mkdir -p $d
-[ "$id" = "$(cat /data/image-id 2> /dev/null)" ] || { rm -rf /data/system/package_cache $d/image $d/trying $d/failed; echo "$id" > /data/image-id; }
+# Java code that Android made for an older system image goes too: it would win over the compiled code in the new one. Not if the old mark can't be read, then nobody knows that it is another image.
+case "$old" in "" | "$system"*) ;; *) rm -rf /data/dalvik-cache/arm/*;; esac
+[ "$id" = "$old" ] || { rm -rf /data/system/package_cache $d/image $d/trying $d/failed; echo "$id" > /data/image-id; }
 # The short start: init.rc leaves out what it knows from a start before (/data/a5100/image, made by a5100-image.sh). Only if that is whole, belongs to these images, and the last short start got to the home screen, which
 # takes "trying" away. After three that did not (or were switched off before) it is always the long start with this image.
 image=new
