@@ -269,7 +269,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "too-early", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -619,7 +619,7 @@ class Machine:
         want("ISO, one step", open="DIAL iso", iso="100")
         self.press(f"right:{1200 * max(1, round(PATIENCE / 2))} wait=1500")
         at = int(self.look()["iso"])
-        if at < 500:
+        if at < (250 if PATIENCE > 2 else 500):  # the app leaves out what comes late
             faults.append(f"a held button only came to ISO {at}")
         self.press("half wheel=3:200 wait=300")
         want("half, then the wheel", open="PICTURE")
@@ -628,7 +628,11 @@ class Machine:
         want("four clicks", time="1/160")
         self.press("wheel=-4:200 wait=500")
         want("four clicks back", time="1/60")
-        self.press("wheel=8:15 wait=500")  # the first four count once, the others three times
+        for _ in range(5):
+            took = re.search(r"wheel: (\d+) ms", self.press("wheel=8:15 wait=500"))  # the first four count once, the others three times
+            if not took or int(took[1]) < 250:
+                break
+            self.start(pick("S"))  # that was no quick turn, the computer is busy
         want("a quick turn", time="1/2500")
         self.start(pick("A"))
         self.press("wheel=10:5 wait=500")  # faster than the screen is drawn. This list is too short for bigger steps
@@ -958,6 +962,21 @@ class Machine:
         sums = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/(\S+)", self.android(f"md5sum {' '.join('/data/media/0/DCIM/Card/*MSDCF/' + k for k in new)}"))}
         given = {k.upper(): s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
         return [k for k in new if sums.get(k) != given[k[-4:]]]
+
+    def too_early(self):
+        """Presses while the camera takes a photo, which lasts 4 s here. Three of them are photos later, and only one if the photographer then does something else or half presses the button and lets it go."""
+        faults, press = [], "half:120 wait=20 full:60 wait=180 "
+        self.first(mode=3, time=4000000)
+        for what, steps, photos in ("six presses", press * 6, 4), ("four presses and half a press", press * 4 + "half:100 wait=200", 2), ("four presses and the wheel", press * 4 + "wheel=1 wait=200", 2):
+            before = len(self.printed())
+            self.press(steps, 40)
+            self.come(before + photos)
+            self.come(before + photos + 1)  # one too many would come now
+            if (got := len(self.printed()) - before) != photos:
+                faults.append(f"{what}: {got} photos, not {photos}")
+            if wrong := self.after([], dict(unsaved="0", ready="true", half="false"), 30):
+                faults.append(f"{what}: {wrong}")
+        return self.say("too-early", faults)
 
     def full_card(self):
         """The card has room for one photo with its raw picture and half of the next. The first one is whole. Nothing is left of the second, and the app says so. With room again it goes on."""
