@@ -56,6 +56,10 @@ put "$o/new/A5100Camera.apk" "$o/system-files/system/app/A5100Camera/A5100Camera
 # Files that are not built: mainline/android/vendor-files has the folders of the vendor image. The stand-in for the camera hardware goes into the system around Android.
 for x in $(cd "$m/vendor-files" && find . -type f); do put "$m/vendor-files/$x" "$o/vendor-files/$x"; done
 for x in $(cd "$m/system-files" && find . -type f); do put "$m/system-files/$x" "$o/system-files/$x"; done
+# Settings that Android has fixed at build time. boot.sh takes the second file when no PIN is set.
+for x in "framework/framework-res:framework" "etc/framework-res-open:framework framework-open"; do
+	"$p/tools/android_framework.py" "$p/vendor/android/tree2/system/framework/framework-res.apk" "$o/new/framework-res.apk" $(for l in ${x#*:}; do echo "$m/$l.txt"; done) > "$o/new/framework.log"; put "$o/new/framework-res.apk" "$o/system-files/system/${x%:*}.apk"
+done
 # The Java code of Android and of our app, compiled for this processor. What did not change since the last time is not compiled again. Hard links: these files are large.
 "$p/tools/android_dex.py"
 cp -rlf "$o/compiled/." "$o/system-files/"
