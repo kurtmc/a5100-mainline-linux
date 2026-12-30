@@ -262,7 +262,8 @@ def counters(m, times):
             for n, v in found.items():
                 all_in.setdefault(n, []).append(v / r["work"] / 1e3)
     m.inside(f"rm -f {here}/stat.txt {here}/stat.err {here}/cost_loops")
-    lines = [f"{n:24} {statistics.median(v):10.2f}   ({min(v):.2f} to {max(v):.2f}, {len(v)} times)" for n, v in all_in.items()]
+    done = statistics.median(all_in.get("instructions", [0]))
+    lines = [f"{n:24} {statistics.median(v):10.2f}   ({min(v):.2f} to {max(v):.2f}, {len(v)} times)" + (f"   {1000 * statistics.median(v) / done:8.1f} per 1000 instructions" if done else "") for n, v in all_in.items()]
     print("RenderThread of Settings, thousands per picture, median and range:\n" + "\n".join(lines))
     os.makedirs(SAVED, exist_ok=True)
     open(f"{SAVED}/camera-counters.txt", "w").write("\n".join(lines) + "\n")
