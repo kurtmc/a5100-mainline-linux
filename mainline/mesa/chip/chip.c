@@ -104,7 +104,8 @@ int chip_copy(struct chip *c, uint32_t from, uint32_t to, uint32_t size_to, uint
 		return c->errors;
 	}
 	if (config & ~0x7703u) bad(c, "copy with config %08x", config);
-	if (f > 4 || t > 4 || w_to > w_from || h_to > h_from || w_to % 16 || h_to % 8 || w_from % 16 || !w_to || !h_to) { bad(c, "copy of %ux%u format %u to %ux%u format %u", w_from, h_from, f, w_to, h_to, t); return c->errors; }
+	/* with two different sizes the real chip only writes the first row of tiles. Nobody needs that */
+	if (f > 4 || t > 4 || w_to != w_from || h_to != h_from || w_to % 16 || h_to % 8 || !w_to || !h_to) { bad(c, "copy of %ux%u format %u to %ux%u format %u", w_from, h_from, f, w_to, h_to, t); return c->errors; }
 	a = memory(c, from, w_from * h_to * size_of[f], "a copy"); b = memory(c, to, w_to * h_to * size_of[t], "a copy");
 	if (a && b) F(y, h_to) F(x, w_to) {
 		uint32_t line = config & 1 ? h_to - 1 - y : (uint32_t)y, s = config & 2 ? line * w_to + x : tiled(x, line, w_from), d = config & 2 ? tiled(x, y, w_to) : y * w_to + x, v = 0;

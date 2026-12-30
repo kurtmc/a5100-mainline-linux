@@ -166,26 +166,6 @@ static void copies(unsigned int w, unsigned int h)
 	flip = 0;
 }
 
-/* A smaller size for the result does not cut a part out of a wider picture: the lines of the source are as long as those of the result */
-static unsigned int part(unsigned int i)
-{
-	unsigned int x = (i >> 6 & 3) * 8, y = (i >> 8) * 8;
-
-	for (int b = 0; b < 3; b++)
-		x += (i >> 2 * b & 1) << b, y += (i >> (2 * b + 1) & 1) << b;
-	return lined(y * 32 + x);
-}
-static void window(void)
-{
-	width = 64; height = 32; flip = 0;
-	for (unsigned int i = 0; i < width * height; i++)
-		at[LINES / 4 + i] = lined(i);
-	fill(TILES, 0x100000, 0, SUGILITE_FILL_32 | SUGILITE_FILL_BYTES(15), "clear");
-	copy(LINES, TILES, 32 << 16 | 32, 32 << 16 | 64, SUGILITE_COPY_TO_TILES | 4, "window");
-	check("lines to tiles with a smaller size for the result", TILES, 32 * 32, part);
-	show("window", TILES); show("tile 4", TILES + 4 * 256);
-}
-
 /* Plain copy: 4 pieces of 256 bytes with gaps of 256 bytes in the source */
 static unsigned int number(unsigned int i) { return i * 0x01000193; }
 static unsigned int pieces(unsigned int i) { return number(i + (i >> 6) * 64); }
@@ -670,7 +650,6 @@ static void harmless(void)
 	copies(64, 32);
 	copies(640, 368);
 	newer();
-	window();
 	plain();
 	speed();
 }
