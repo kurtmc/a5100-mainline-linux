@@ -765,12 +765,14 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     /** Writes the photo into Android's photo collection, where Google Photos finds it. Runs beside live view. If a raw picture was wanted, it is a file already, and the camera service says behind the JPEG data which one. */
     private void save(ImageReader reader) {
+        File file = null;
         try (Image image = reader.acquireNextImage()) {
             if (image == null) return;
             ByteBuffer jpeg = image.getPlanes()[0].getBuffer();
             int end = jpeg.remaining() - 5;
             boolean noted = end > 0 && jpeg.get(end) == 'R' && jpeg.get(end + 1) == 'A' && jpeg.get(end + 2) == 'W';
             int raw = noted ? jpeg.get(end + 3) - '0' : 0;
+            if (raw != 0) file = new File(RAW_FILES, jpeg.get(end + 4) - '0' + ".dng");
             jpeg.limit(jpeg.position() + (noted ? end : end + 5));
             byte[] head = new byte[Math.min(jpeg.remaining(), HEAD)];
             jpeg.duplicate().get(head);
@@ -781,27 +783,22 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
                 for (ByteBuffer rest = jpeg.duplicate(); rest.hasRemaining(); ) out.write(rest);
             });
             if (raw != 0) {
-                File file = new File(RAW_FILES, jpeg.get(end + 4) - '0' + ".dng");
                 try {
                     size += file.length();
-                    Uri uri = keep(names, ".DNG", "image/x-adobe-dng", out -> {
-                        try (FileInputStream in = new FileInputStream(file)) {
-                            for (long at = 0, all = file.length(), n; at < all; at += n) if ((n = in.getChannel().transferTo(at, all - at, out)) <= 0) throw new IOException("the raw picture ends early");
-                        }
-                    });
+                    Uri uri = keep(names, ".DNG", "image/x-adobe-dng", copy(file));
                     if (raw == Settings.RAW_ALONE) lastPhoto = uri;
                 } catch (IOException | RuntimeException e) {
                     if (raw == Settings.RAW_ALONE) throw e;
                     Log.e(TAG, "only the JPEG file is saved", e);
                     column.say("RAW not saved");
-                } finally {
-                    file.delete(); // it lies in memory
                 }
             }
             saved(head, jpeg, size, raw == Settings.RAW_ALONE);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "not saved", e);
             column.say("not saved");
+        } finally {
+            if (file != null) file.delete(); // it lies in memory
         }
         main.post(this::finished);
     }
@@ -809,6 +806,14 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     /** Writes what is in a file, without a detour through Java's memory. */
     private interface Content {
         void to(FileChannel out) throws IOException;
+    }
+
+    private static Content copy(File file) {
+        return out -> {
+            try (FileInputStream in = new FileInputStream(file)) {
+                for (long at = 0, all = file.length(), n; at < all; at += n) if ((n = in.getChannel().transferTo(at, all - at, out)) <= 0) throw new IOException("the raw picture ends early");
+            }
+        };
     }
 
     /** One file for the collection. Nobody sees it before it is complete, and nothing is left of it if that fails. */
