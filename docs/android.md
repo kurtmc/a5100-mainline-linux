@@ -22,7 +22,7 @@ The processor has four 504 MHz cores and no NEON, and a memory access that misse
 
 | | before | after |
 |---|---|---|
-| Android's start, from the start script to the home screen | 102 s | 66 s, one start, the first one with a new image |
+| Android's start, from the start script to the home screen | 102 s | 63 s and 66 s, two starts, both the first one with a new image |
 | Flick through Settings, from one picture to the next | 34 ms | 20 ms, to be measured again. The screen shows 50 pictures a second |
 | Start of Settings, files in memory / from the card | 3.7 s / 4.9 s | 2.4 s / 3.5 s |
 | Start of Files | 3.0 s / 3.7 s | 2.6 s / 2.9 s |
@@ -40,6 +40,8 @@ What brought it, roughly in the order of the gain:
 - **The graphics chip's driver** prepares its work on another thread and saves translated programs.
 - **The kernel** decodes NEON traps on a short way, asks the clock without a slow register, has no high memory (`CONFIG_VMSPLIT_3G_OPT`: a program can have 2.75 GB) and no accounting of memory groups.
 - **Photos.** Their files are made on all four cores.
+
+**Not solved:** with the kernel of 31 December the camera stopped twice in two sessions. Once it was 23 minutes after the start, when the lens was started again. The other time it was one or two seconds after Android was up, and the watchdog restarted it into Sony's software. The cause is not known.
 
 An emulated machine cannot tell how fast the camera is. `tools/perf` counts instructions and memory accesses there and works out the time with prices that were measured on the camera.
 

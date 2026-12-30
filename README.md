@@ -33,7 +33,7 @@ Everything here was tried on **one camera with firmware 3.10**. Other models use
 
 - You can damage your camera. There is no warranty of any kind.
 - The kernel only goes into memory, but getting there uses Sony's service mode, and Sony's code for entering it can write a small flag to the settings partition.
-- During development the camera reset itself several times and froze several times, which needed the power switch or the battery out. It always came back. Two freezes came when the lens got its power while the memory card was read a lot. The cause is not known, so the start scripts do one after the other.
+- During development the camera reset itself several times and froze several times, which needed the power switch or the battery out. It always came back. Two freezes came when the lens got its power while the memory card was read a lot. The cause is not known, so the start scripts do one after the other. With the kernel of 31 December it also stopped once right after Android's start, see `docs/android.md`.
 - The camera probably does not charge from USB while it is on. Start with a full battery.
 - Don't read or write hardware addresses at random. Reading a block whose clock is off is the likely cause of the freeze. `tools/play.sh` checks scripts against the known rules first.
 
