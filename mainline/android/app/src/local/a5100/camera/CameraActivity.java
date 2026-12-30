@@ -72,7 +72,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     }
 
     private static final int FAST_IN = 202, FAST_OUT = 203; // the zoom lever pushed all the way, see keys-zoom.kl
-    private static final long LATE = 200, SAVE_AFTER = 3000; // ms
+    private static final long LATE = 200, SAVE_AFTER = 3000, PICTURE = 40; // ms. PICTURE: from one of live view to the next
     private static final int HELD_LONG = 10; // repeats, 20 of them come in a second
     private static final int HEAD = 1 << 17; // bytes. What a photo says about itself is at its beginning, with the small picture
     private static final int PLAYBACK = 2; // for Android's answers about it
@@ -133,6 +133,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private Keys.Where pressedIn; // what was open when the button went down
     private final Runnable telling = this::tellNow;
     private boolean toTell;
+    private long told; // when the camera heard of the settings last
     private boolean lives; // live view has begun
     private Meter meter;
     private Sounds sounds;
@@ -484,16 +485,17 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         }, 1500);
     }
 
-    /** Live view follows the settings from now on. The camera hears it after the screen was drawn, because Android takes some ms for it, and only once if more presses wait. */
+    /** Live view follows the settings from now on. The camera hears it after the screen was drawn, because Android takes some ms for it, and only once for each of its pictures, however fast the wheel turns. */
     private void tell() {
         if (toTell || session == null || leaving) return;
         toTell = true;
-        main.post(telling);
+        main.postDelayed(telling, Math.max(0, told + PICTURE - SystemClock.uptimeMillis()));
     }
 
     private void tellNow() {
         toTell = false;
         if (session == null || leaving || isDark() || playing()) return;
+        told = SystemClock.uptimeMillis();
         fill();
         try {
             session.setRepeatingRequest(preview.build(), new Watch(), main);
@@ -1156,6 +1158,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     private boolean playing() {
         return playback != null && playback.getVisibility() == View.VISIBLE;
+    }
+
+    /** Another app needs the memory more than pictures that nobody sees. */
+    @Override
+    public void onTrimMemory(int level) {
+        if (playback != null && !playing()) playback.forget();
     }
 
     /** Android has asked about files of another app. */

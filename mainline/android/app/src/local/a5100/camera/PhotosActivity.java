@@ -328,6 +328,16 @@ public class PhotosActivity extends Activity {
             return running || player != null || busy;
         }
 
+        /** Gives back the memory of all pictures. They are read again when somebody wants to see them. */
+        void forget() {
+            cells.evictAll();
+            small.evictAll();
+            big.evictAll();
+            part = null;
+            partOf = "";
+            held = null;
+        }
+
         void close() {
             stop();
             files.unregisterContentObserver(news);
