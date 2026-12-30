@@ -442,6 +442,10 @@ class Machine:
                 return wrong
             time.sleep(0.3)
 
+    def shows(self, line, seconds):
+        """Waits inside the machine until the app says this. Asked from outside, each answer takes some seconds on a busy computer, and a photo is only shown for 5."""
+        return "seen" in self.shell(f"end=$(($(date +%s) + {seconds * PATIENCE})); until dumpsys activity {APP}/.CameraActivity | grep -q '{line}' && echo seen; do [ $(date +%s) -gt $end ] && break; done", seconds + 10)
+
     def say(self, case, faults):
         print("BAD " if faults else "good", case, *(f"\n   {f}" for f in faults), flush=True)
         return not faults
@@ -542,14 +546,16 @@ class Machine:
     def review(self):
         """The photo is shown after it was saved, and goes by itself, or with a button, which does its own work, too."""
         faults = []
-        for end, want, by, seconds in ([], "PICTURE", 1, 12), (["DPAD_RIGHT"], "DIAL iso", 2, 5):  # it is shown for 5 s, and for 10 s
+        for end, want, by, seconds in ("", "PICTURE", 1, 12), ("right", "DIAL iso", 2, 5):  # it is shown for 5 s, and for 10 s
             self.start(pick("P", review=by) + ["CAMERA"])
-            if wrong := self.after([], dict(reviewing="true"), 25):
-                faults.append(f"no photo to see: {wrong}")
-            if wrong := self.after(end, dict(reviewing="false", open=want), seconds):
+            if not self.shows("reviewing: true", 25):
+                faults.append("no photo to see")
+            if end:
+                self.key(end, True, False)
+            if wrong := self.after([], dict(reviewing="false", open=want), seconds):
                 faults.append(f"after {end or 'waiting'}: {wrong}")
         self.start(pick("P", review=-1) + ["CAMERA"])
-        if not self.after([], dict(reviewing="true"), 12):
+        if self.shows("reviewing: true", 12):
             faults.append("a photo is shown, but it is off")
         return self.say("review", faults)
 
@@ -630,11 +636,12 @@ class Machine:
     def sleep(self):
         """After 10 s without a button live view stops. The button that ends this does nothing else."""
         self.first(powerSave=10)
-        time.sleep(14)
-        faults = [] if self.look().get("dark") == "true" else ["it does not sleep"]
-        if wrong := self.after(["DPAD_RIGHT"], dict(dark="false", open="PICTURE")):
+        faults = [] if self.shows("dark: true", 14) else ["it does not sleep"]
+        self.key("right", True, False)
+        if wrong := self.after([], dict(dark="false", open="PICTURE")):
             faults.append(f"the first press: {wrong}")
-        if wrong := self.after(["DPAD_RIGHT"], dict(open="DIAL iso")):
+        self.key("right", True, False)
+        if wrong := self.after([], dict(open="DIAL iso")):
             faults.append(f"the second press: {wrong}")
         return self.say("sleep", faults)
 
