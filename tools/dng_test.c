@@ -66,7 +66,7 @@ static void put(unsigned long long *w, int *at, unsigned int v, int n)
 		*w |= (unsigned long long)(v >> n & 1) << (63 - (*at)++);
 }
 
-static int code_bits(int d) { int v = d > 0 ? 2 * d + 1 : -2 * d, n = 0; for (; v >> (n + 1); n++); return 2 * n + 1; }
+static int code_bits(int d) { int v = d > 0 ? 2 * d + 1 : -2 * d, n = 0; while (v >> (n + 1)) n++; return 2 * n + 1; }
 
 static void unit(int y, int u, unsigned char *size, unsigned char *mode, int plain)
 {

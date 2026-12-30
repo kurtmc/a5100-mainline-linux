@@ -35,6 +35,12 @@ def main():
         r = subprocess.run([f"{t}/test"], capture_output=True, text=True)
         print(r.stdout.strip())
         say(r.returncode == 0, "raw pictures come back as they were packed")
+        root = f"{PROJECT}/vendor/alpine/sysroot"
+        if shutil.which("qemu-arm-static") and os.path.exists(root):  # the same with the camera's processor
+            here = subprocess.run(["clang", "-print-resource-dir"], capture_output=True, text=True, check=True).stdout.strip()
+            subprocess.run(["clang", "--target=armv7-alpine-linux-musleabihf", f"--sysroot={root}", "-resource-dir", f"{root}/usr/lib/llvm23/lib/clang/23", "-isystem", f"{here}/include", "-fuse-ld=lld", "-static", "-O2", "-marm", "-mcpu=cortex-a5",
+                            "-rtlib=compiler-rt", "-unwindlib=none", "-Wno-unused-function", "-o", f"{t}/arm", f"{PROJECT}/tools/dng_test.c"], check=True)
+            say(subprocess.run(["qemu-arm-static", "-cpu", "cortex-a15", f"{t}/arm"], stdout=subprocess.DEVNULL).returncode == 0, "the same on ARM")
         r = subprocess.run([f"{t}/test", f"{t}/chart.dng"], capture_output=True, text=True, check=True)
         want = np.array([line.split() for line in r.stdout.splitlines()], float) / 1000
         if shutil.which("dcraw_emu"):
