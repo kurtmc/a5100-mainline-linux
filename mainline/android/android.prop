@@ -37,3 +37,5 @@ ro.sf.blurs_are_expensive=1
 log.tag.CompositionEngine=S
 wifi.interface=wlan0
 media.metrics.enabled=0
+# zygote has the start for itself until it loads its classes, then the other services follow (init.rc). 0: all at once
+ro.a5100.zygote_first=1
