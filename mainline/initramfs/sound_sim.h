@@ -8,7 +8,7 @@
 enum { SIM_FINE, SIM_NO_PLL, SIM_PORT_BUSY, SIM_PORT_STUCK, SIM_RING_STUCK };
 static struct {
 	int fault, wrong;
-	unsigned int gates, resets, pll, block[0x1000];
+	unsigned int gates, resets, pll, divider, cuts, block[0x1000];	/* cuts: how often something of the clock was switched off */
 	struct { int runs; unsigned long long from; unsigned int begin, done; } ring[3];
 	unsigned int port[0x80], busy, busy_until, clocks[2], plain[6];
 	unsigned char codec[0x30];
@@ -86,7 +86,8 @@ static unsigned int rd(unsigned int addr)
 	case 0xf2a300b0: return sim.clocks[1];
 	case 0xf3400140: return sim.gates;
 	case 0xf3400340: return sim.resets;
-	case 0xf28040c8: case 0xf28041ac: case 0xf340214c: case 0xf3400148: return 0;
+	case 0xf3400148: return sim.divider;
+	case 0xf28040c8: case 0xf28041ac: case 0xf340214c: return 0;
 	case 0xf2910130: return sim.plain[1];
 	}
 	sim.wrong++;
@@ -141,16 +142,17 @@ static void wr(unsigned int addr, unsigned int v)
 		return;
 	}
 	switch (addr) {
-	case 0xf28040c8: case 0xf28041ac: case 0xf340214c: case 0xf3400148: return;
+	case 0xf28040c8: case 0xf28041ac: case 0xf340214c: return;
+	case 0xf3400148: sim.divider = (sim.divider & ~(v >> 16)) | (v & v >> 16); return;
 	case 0xf3400140: sim.gates |= v; return;
 	case 0xf3400144:
 		for (n = 0; n < 3; n++)
 			sim.wrong += sim.ring[n].runs;
-		sim.gates &= ~v; return;
+		sim.gates &= ~v; sim.cuts++; return;
 	case 0xf3400340: sim.resets |= v; return;
-	case 0xf3400344: sim.resets &= ~v; return;
+	case 0xf3400344: sim.resets &= ~v; sim.cuts++; return;
 	case 0xf2a20024: sim.pll = 1; return;
-	case 0xf2a20028: sim.pll = 0; return;
+	case 0xf2a20028: sim.pll = 0; sim.cuts++; return;
 	case 0xf2a30034: sim.clocks[0] |= v; return;
 	case 0xf2a300b4: sim.clocks[1] |= v; return;
 	case 0xf2910134: sim.plain[1] |= v; return;
@@ -194,14 +196,19 @@ static void sim_wr(u32 addr, u32 value) { guard(raw_spinlock_irqsave)(&sim_lock)
 #define wr(addr, value) sim_wr(addr, value)
 
 static int port_find(void) { sim.plain[1] = 0xc; sim.plain[5] = 0x40; return 0; }
-static void port_drop(void) {}
+static void port_drop(void) { pr_info("sound: left with gates %x after %u cuts\n", sim.gates, sim.cuts); }
 static void port_lock(void) {}
 static void port_unlock(void) {}
 
 module_param_named(fault, sim.fault, int, 0644);
 module_param(stall, uint, 0644);
 module_param_named(wrong, sim.wrong, int, 0444);
-module_param_named(gates, sim.gates, uint, 0444);
+module_param_named(gates, sim.gates, uint, 0444);	/* this and the next three also say how the machine is when the driver comes */
+module_param_named(resets, sim.resets, uint, 0444);
+module_param_named(divider, sim.divider, uint, 0444);
+module_param_named(pll, sim.pll, uint, 0444);
+module_param_named(cuts, sim.cuts, uint, 0444);
+module_param_named(amplifiers, sim.codec[0], byte, 0444);
 module_param_named(heard, sim.heard, uint, 0644);
 module_param_named(breaks, sim.breaks, uint, 0644);
 module_param_named(jump, sim.jump, int, 0444);
