@@ -278,13 +278,13 @@ class Machine:
         return self.say("disp", faults)
 
     def zebra(self):
-        """The bright end of the grey ramp gets stripes, which are darker than all but a few points of it."""
-        faults, stripes = [], (0x20, 0x20, 0x20)
-        for by, good in (0, lambda n: n < 1000), (1, lambda n: n > 3000):
+        """The bright end of the grey ramp gets dark stripes. The machine's screen has only 16 steps for each colour, so they are not exactly as dark as in colour.h."""
+        faults = []
+        for by, good in (0, lambda n: n < 100), (1, lambda n: n > 3000):
             self.start(pick("P", zebra=by))
             stop, n = time.time() + 20, None
             while time.time() < stop and (n is None or not good(n)):
-                n = self.red(stripes)
+                n = self.red(lambda p: max(p) < 64, 440)
             if not good(n):
                 faults.append(f"{n} dark points with step {by}")
         return self.say("zebra", faults)
@@ -389,12 +389,12 @@ class Machine:
             print(f"{key:12} {len(all):5} ", *(f"{min(x):7}" for x in zip(*all)))
         return True
 
-    def red(self, colour=(255, 0, 0)):
+    def red(self, good=lambda p: p == (255, 0, 0), left=0):
         """How many points of live view have the colour of peaking, in the grey half of the picture. The other half has a red bar."""
         time.sleep(1.5)
         with tempfile.TemporaryDirectory() as t:
             subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
-            return sum(p == colour for p in Image.open(f"{t}/s.png").convert("RGB").crop((0, 60, 540, 175)).get_flattened_data())
+            return sum(good(p) for p in Image.open(f"{t}/s.png").convert("RGB").crop((left, 60, 540, 175)).get_flattened_data())
 
     def peaking(self):
         """The screen of the emulator is up to ten seconds late, so this waits for what has to come. The bar whose edges count is not always in sight, so nothing marked has to be seen three times."""

@@ -104,6 +104,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private Keys.Where pressedIn; // what was open when the button went down
     private final Runnable telling = this::tellNow;
     private boolean toTell;
+    private boolean lives; // live view has begun
     private Meter meter;
 
     @Override
@@ -296,6 +297,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     private void stop() {
         session = null;
+        lives = false;
         preview = null;
         if (camera != null) camera.close();
         camera = null;
@@ -379,6 +381,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         @Override
         public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request, TotalCaptureResult result) {
             if (session != s) return;
+            lives = true;
             Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
             if (request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_IDLE) asked = false;
             else if (!asked) { // else this picture is from before the camera heard about the focus
@@ -415,7 +418,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (settings == null) return;
         Keys.Where where = where();
         out.println("a5100 open: " + where + (where == Keys.Where.DIAL ? " " + dial.of().key : where == Keys.Where.FN ? " " + strip.of().key : menu.isOpen() ? " " + menu.where() : ""));
-        out.println("a5100 ready: " + (hasWindowFocus() && session != null));
+        out.println("a5100 ready: " + (hasWindowFocus() && lives));
         out.println("a5100 held: " + held);
         out.println("a5100 dark: " + isDark());
         out.println("a5100 reviewing: " + (reviewed.getVisibility() == View.VISIBLE));
