@@ -406,17 +406,20 @@ do_intrinsic(struct compiler *c, const nir_intrinsic_instr *in)
    struct ins *i;
 
    switch (in->intrinsic) {
+   case nir_intrinsic_load_barycentric_pixel: case nir_intrinsic_load_barycentric_centroid: break;   /* the chip has one way */
    case nir_intrinsic_load_input:
+   case nir_intrinsic_load_interpolated_input:
    case nir_intrinsic_load_frag_coord: {
       bool place = in->intrinsic == nir_intrinsic_load_frag_coord;
+      nir_src offset = in->src[in->intrinsic == nir_intrinsic_load_interpolated_input];
       unsigned reg, first = place ? 0 : nir_intrinsic_component(in);
-      if (!place && !nir_src_is_const(in->src[0])) { fail(c, "an input whose number is calculated"); return; }
+      if (!place && !nir_src_is_const(offset)) { fail(c, "an input whose number is calculated"); return; }
       if (c->pixel) {
-         unsigned slot = place ? VARYING_SLOT_POS : nir_intrinsic_io_semantics(in).location + nir_src_as_uint(in->src[0]);
+         unsigned slot = place ? VARYING_SLOT_POS : nir_intrinsic_io_semantics(in).location + nir_src_as_uint(offset);
          for (reg = 1; reg < c->p->inputs && c->p->slot[reg] != slot; reg++) {}
          if (reg < SUG_IO) c->p->slot[reg] = slot;
       } else
-         reg = nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]);
+         reg = nir_intrinsic_base(in) + nir_src_as_uint(offset);
       if (reg >= SUG_IO) { fail(c, "too many inputs"); return; }
       c->p->inputs = MAX2(c->p->inputs, reg + 1);
       int v = input(c, reg);
@@ -1125,6 +1128,7 @@ static const nir_shader_compiler_options options = {
    .lower_bitops = true, .lower_insert_byte = true, .lower_insert_word = true,
    .force_indirect_unrolling = nir_var_shader_in | nir_var_shader_out | nir_var_function_temp, .force_indirect_unrolling_sampler = true,
    .max_unroll_iterations = 256, .max_unroll_iterations_aggressive = 256, .no_integers = true, .max_varying_expression_cost = 2,
+   .io_options = nir_io_has_intrinsics,     /* no way back to variables, and no second round of optimizing */
 };
 
 const nir_shader_compiler_options *sug_compiler_options(void) { return &options; }
