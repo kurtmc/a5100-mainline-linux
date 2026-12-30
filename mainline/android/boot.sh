@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # First program of the small Alpine system that LineageOS runs in. It puts Android's file systems together and starts Android's init as the first process of its own namespace, as Waydroid does it, but without LXC and Python.
-# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android)
+# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android) a.start=long (nothing from the start before)
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH; export WORDS="$*"
 bb=/bin/busybox; [ -e /bin/ls ] || { $bb mount -o remount,rw /; $bb --install -s; }
 [ -e /proc/self ] || mount -t proc proc /proc; mount -t sysfs sysfs /sys; [ -c /dev/null ] || mount -t devtmpfs dev /dev
@@ -36,9 +36,19 @@ for n in dri input; do [ -d /dev/$n ] && { mkdir $r/dev/$n; mount --bind /dev/$n
 # removing the folder with the driver: Android would not see the new one.
 mkdir -p /dev/snd $r/dev/snd; touch /dev/snd/stays; mount --bind /dev/snd $r/dev/snd; chown 0:1005 /dev/snd/* 2> /dev/null; chmod 660 /dev/snd/* 2> /dev/null
 chmod 666 /dev/dri/card0; chown 0:1004 /dev/input/event*; chmod 660 /dev/input/event*
-# Android remembers what is in each app and looks only whether a file is newer, but all files of the image have the same date. So it has to forget everything when the image is a new one (it has another UUID).
-id=$(dd if="$(arg system)" bs=16 skip=67 count=1 2> /dev/null | od -An -tx1 | tr -d ' ')
-[ "$id" = "$(cat /data/image-id 2> /dev/null)" ] || { rm -rf /data/system/package_cache; echo "$id" > /data/image-id; }
+# Android remembers what is in each app and looks only whether a file is newer, but all files of the image have the same date. So it has to forget everything when the image is a new one. Each image has an ID of its own
+# (bytes 1072 to 1087), and Android's updatable parts (/system/apex) are all inside of the system image.
+id=$( { for i in system vendor; do dd if="$(arg $i)" bs=16 skip=67 count=1 2> /dev/null; done; cat /etc/android.prop; } | md5sum | cut -c1-32)
+d=/data/a5100; mkdir -p $d
+[ "$id" = "$(cat /data/image-id 2> /dev/null)" ] || { rm -rf /data/system/package_cache $d/image $d/trying $d/failed; echo "$id" > /data/image-id; }
+# The short start: init.rc leaves out what it knows from a start before (/data/a5100/image, made by a5100-image.sh). Only if that is whole, belongs to these images, and the last short start got to the home screen, which
+# takes "trying" away. After three that did not (or were switched off before) it is always the long start with this image.
+image=new
+if [ -f $d/trying ]; then echo x >> $d/failed; rm -rf $d/image $d/trying; say "the last short start did not get to its end, so this is a long one"
+elif [ -f $d/image/sum ] && [ "$(cat $d/image/id)" = "$id" ] && [ "$(cat $d/failed 2> /dev/null | grep -c x)" -lt 3 ]; then
+	if (cd $d/image && md5sum -c -s sum); then image=known; : > $d/trying; fsync $d/trying; else rm -rf $d/image; say "what is kept from the last start is damaged, so this is a long one"; fi
+fi
+[ "$(arg start)" = long ] && { image=new; rm -f $d/trying; }
 mount --rbind /data $r/data  # with the card's photo folder (card.sh)
 # Android opens its end of MTP when it starts, so it has to be there. The camera's other USB functions are made before (mainline/initramfs/usb.sh), and without them there is no MTP.
 mount -t configfs none /sys/kernel/config 2> /dev/null; usb=/sys/kernel/config/usb_gadget/a5100/functions
@@ -64,6 +74,8 @@ elif [ -n "$gpu" ]; then
 	chmod 600 /dev/dri/$gpu  # gralloc.c would take the chip's memory
 fi
 [ -n "$(arg sound)" ] && echo "ro.a5100.sound=$(arg sound)" >> /run/waydroid.prop  # a.sound=N: so many blocks of 20 ms are ready for the speaker, see sound.c
+
+echo "ro.a5100.image=$image" >> /run/waydroid.prop  # for init.rc
 
 [ -n "$(arg hold)" ] && { say "holding"; exec sleep 100000; }
 say "starting Android"
