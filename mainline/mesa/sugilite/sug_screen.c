@@ -24,6 +24,7 @@ static const struct debug_named_value debug_options[] = {
    { "sync", SUG_DEBUG_SYNC, "wait for each job" },
    { "lines", SUG_DEBUG_LINES, "shared pictures are always lines, to compare" },
    { "apart", SUG_DEBUG_APART, "give the kernel each job for itself, to compare" },
+   { "translate", SUG_DEBUG_TRANSLATE, "do not take the finished programs that came with the driver, to compare" },
    DEBUG_NAMED_VALUE_END
 };
 DEBUG_GET_ONCE_FLAGS_OPTION(sug_debug, "SUG_DEBUG", debug_options, 0)

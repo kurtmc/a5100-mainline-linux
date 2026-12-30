@@ -160,6 +160,52 @@ static void own(uint32_t id, const uint32_t *w, uint32_t n, const char *folder)
 	}
 }
 
+/* --- The cache for programs that Android gives to Mesa (EGL_ANDROID_blob_cache). BLOBS=FILE: what is in it at the start and at the end, for each entry the lengths of name and value, name, value --- */
+
+static struct blob { struct blob *next; uint32_t name, value; uint8_t data[]; } *blobs;
+static unsigned blob_asked, blob_found;
+
+static struct blob *find_blob(const void *name, long size)
+{
+	struct blob *b = blobs;
+
+	while (b && (b->name != size || memcmp(b->data, name, size))) b = b->next;
+	return b;
+}
+static void set_blob(const void *name, EGLsizeiANDROID n, const void *value, EGLsizeiANDROID v)	/* Mesa calls it from threads of its own, one after the other here */
+{
+	struct blob *b = find_blob(name, n) ? NULL : malloc(sizeof(*b) + n + v);
+
+	if (!b) return;
+	b->name = n; b->value = v; memcpy(b->data, name, n); memcpy(b->data + n, value, v); b->next = blobs; __atomic_store_n(&blobs, b, __ATOMIC_RELEASE);
+}
+static EGLsizeiANDROID get_blob(const void *name, EGLsizeiANDROID n, void *value, EGLsizeiANDROID v)
+{
+	struct blob *b = find_blob(name, n);
+
+	blob_asked++; blob_found += !!b;
+	if (b && b->value <= v) memcpy(value, b->data + n, b->value);
+	return b ? b->value : 0;
+}
+static void load_blobs(const char *file)
+{
+	FILE *f = fopen(file, "rb"); uint32_t size[2]; static uint8_t data[1 << 20];
+
+	while (f && fread(size, 8, 1, f) == 1 && size[0] + size[1] <= sizeof(data) && fread(data, size[0] + size[1], 1, f) == 1) set_blob(data, size[0], data + size[0], size[1]);
+	if (f) fclose(f);
+	((PFNEGLSETBLOBCACHEFUNCSANDROIDPROC)eglGetProcAddress("eglSetBlobCacheFuncsANDROID"))(display, set_blob, get_blob);
+}
+static void save_blobs(const char *file)
+{
+	unsigned n = 0, bytes = 0; FILE *f;
+
+	usleep(300000);	/* Mesa's thread still packs */
+	f = fopen(file, "wb");
+	for (struct blob *b = blobs; b && f; b = b->next) { fwrite(&b->name, 8, 1, f); fwrite(b->data, b->name + b->value, 1, f); n++; bytes += b->value; }
+	if (f) fclose(f);
+	printf("programs in the cache: %u entries, %u bytes; asked %u times, found %u\n", n, bytes, blob_asked, blob_found);
+}
+
 int main(int argc, char **argv)
 {
 	static const EGLint want[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE }, version[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE }, size[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
@@ -170,6 +216,7 @@ int main(int argc, char **argv)
 	w = mmap(NULL, s.st_size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, f, 0); end = w + s.st_size / 4;
 	chip = open("/dev/dri/renderD128", O_RDWR); display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
 	if (!eglInitialize(display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API) || !eglChooseConfig(display, want, &config, 1, &n) || !n) return printf("no display: %x\n", eglGetError()), 1;
+	if (getenv("BLOBS")) load_blobs(getenv("BLOBS"));
 	surface = eglCreatePbufferSurface(display, config, size);
 	if (!eglMakeCurrent(display, surface, surface, eglCreateContext(display, config, EGL_NO_CONTEXT, version))) return printf("no context: %x\n", eglGetError()), 1;
 	printf("%s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
@@ -195,6 +242,7 @@ int main(int argc, char **argv)
 			number++;
 		}
 	}
+	if (getenv("BLOBS")) save_blobs(getenv("BLOBS"));
 	printf("%d pictures, %d calls with another name and %d with another result than in Android, error %x\n", number - 1, different[0], different[1], glGetError());
 	for (int i = 0; i < ID_ALL; i++) if (first > 0 ? counted[i] : calls[i]) printf("%8.1f %s\n", first > 0 ? counted[i] / (double)(last - first + 1) : calls[i], i < ID_GL ? gl_names[i] : egl_names[i - ID_GL]);
 	return 0;

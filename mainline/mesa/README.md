@@ -9,6 +9,17 @@ A Gallium driver for the graphics chip of Sony's CXD90014 cameras. `docs/graphic
 - `draws.patch`: a short way for `glVertexAttribPointer` when only the place in the buffer changes, as before almost each drawing of Android's Skia.
 - `known.patch`: the list of functions of GLSL is only made when a shader is really translated, not when the cache knows it.
 - `pack.patch`: new programs are packed for the cache at the fastest level of zlib. The best one needs ten times the work for 12 % less.
+- `ready.patch`: the cache first asks for programs that came with the driver.
+
+## Finished programs
+
+`tools/gpu/ready.py` puts finished programs behind the end of `libgallium_dri.so`, so that no app has to translate them. All processes share that memory. To collect them, on a machine or a camera with the new build:
+
+1. `f=/data/local/tmp/programs; : > $f; chmod 666 $f; setprop debug.mesa.sug.keep $f`, remove `com.android.*.shaders_cache` in the `code_cache` folders under `/data/user_de/0`, and restart Android.
+2. Open and scroll everything that should be fast the first time.
+3. Fetch the file and run `tools/gpu/ready.py libgallium_dri.so OUT programs`.
+
+The names of the programs contain Mesa's build number. After a new build the old ones are not found, and have to be collected again. `SUG_DEBUG=translate` (property `debug.mesa.sug.debug`) switches them off. `tools/gpu/ready_test.py` tests them, damaged collections too.
 - `chip/`: the chip as a program. It runs whole lists and complains about everything that was never seen.
 - `shim/`: a pretended kernel driver with that program behind it, so that the driver runs on a PC (Mesa's drm-shim).
 

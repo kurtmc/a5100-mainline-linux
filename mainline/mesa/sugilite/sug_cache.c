@@ -5,7 +5,85 @@
 #include "compiler/nir/nir_serialize.h"
 #include "util/blob.h"
 #include "util/disk_cache.h"
+#include "util/log.h"
 #include "util/ralloc.h"
+#include "util/u_call_once.h"
+#include "util/u_debug.h"
+
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+/*
+ * Programs that came with the driver, behind the end of its own file: the items, a table of them sorted by name, and this end. tools/gpu/ready.py puts them there. All processes share the memory.
+ * The names are made with Mesa's build number, so what another build translated is never found.
+ */
+struct ready_end { char is[8]; uint32_t count, size; };	/* size: of all, with this */
+struct ready_item { cache_key name; uint32_t at, size; };
+
+static struct { const uint8_t *all; const struct ready_item *items; uint32_t count, room; } ready;
+static util_once_flag ready_once = UTIL_ONCE_FLAG_INIT;
+
+static void
+find_ready(void)
+{
+   struct ready_end end;
+   const uint8_t *map;
+   struct stat s;
+   Dl_info own;
+   off_t start;
+   int fd;
+
+   if (!dladdr(find_ready, &own) || !own.dli_fname || (fd = open(own.dli_fname, O_RDONLY | O_CLOEXEC)) < 0)
+      return;
+   if (!fstat(fd, &s) && s.st_size > sizeof end && pread(fd, &end, sizeof end, s.st_size - sizeof end) == sizeof end && !memcmp(end.is, "SUGREADY", 8) &&
+       end.size >= sizeof end && end.size <= s.st_size && end.size % 8 == 0 && end.count <= (end.size - sizeof end) / sizeof(struct ready_item)) {
+      start = (s.st_size - end.size) & ~(off_t)(getpagesize() - 1);
+      map = mmap(NULL, s.st_size - start, PROT_READ, MAP_SHARED, fd, start);
+      if (map != MAP_FAILED) {
+         ready.all = map + (s.st_size - end.size - start);
+         ready.room = end.size - sizeof end - end.count * sizeof(struct ready_item);
+         ready.items = (const void *)(ready.all + ready.room);
+         ready.count = end.count;
+      }
+   }
+   close(fd);
+}
+
+static const void *
+get_ready(const cache_key name, size_t *size)
+{
+   uint32_t from = 0, to = ready.count;
+
+   while (from < to) {
+      uint32_t middle = (from + to) / 2;
+      const struct ready_item *i = &ready.items[middle];
+      int order = memcmp(name, i->name, sizeof i->name);
+
+      if (!order) {
+         *size = i->size;
+         return i->at <= ready.room && i->size <= ready.room - i->at ? ready.all + i->at : NULL;
+      }
+      if (order < 0) to = middle; else from = middle + 1;
+   }
+   return NULL;
+}
+
+/* SUG_KEEP=FILE (on Android the property debug.mesa.sug.keep) collects what is translated, for tools/gpu/ready.py. The file has to exist, and every process has to be allowed to write to it. */
+static int keep_file = -1;
+
+static void
+keep(const cache_key name, const void *data, size_t size)
+{
+   uint32_t length = size;
+   const struct iovec all[] = { { (void *)name, sizeof(cache_key) }, { &length, sizeof length }, { (void *)data, size } };
+
+   if (writev(keep_file, all, size ? 3 : 2) < 0)	/* in one piece, because many processes do it */
+      mesa_loge("SUG_KEEP: %s", strerror(errno));
+}
 
 static struct disk_cache *get_cache(struct pipe_screen *screen) { return sug_screen(screen)->cache; }
 
@@ -24,6 +102,13 @@ sug_cache_init(struct sug_screen *screen)
    _mesa_blake3_format(text, id);
    screen->cache = disk_cache_create("sugilite", text, 0);
    screen->base.get_disk_shader_cache = get_cache;
+   if (!screen->cache)
+      return;
+   if (!(sug_debug & SUG_DEBUG_TRANSLATE))
+      util_call_once(&ready_once, find_ready);
+   if (keep_file < 0 && debug_get_option("SUG_KEEP", NULL))
+      keep_file = open(debug_get_option("SUG_KEEP", NULL), O_WRONLY | O_APPEND | O_CLOEXEC);
+   disk_cache_set_ready(screen->cache, ready.count ? get_ready : NULL, keep_file >= 0 ? keep : NULL);
 }
 
 /* What a shader is called in the cache */
