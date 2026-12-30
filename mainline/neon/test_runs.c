@@ -36,7 +36,7 @@ int main(int argc, char **argv)
 
 			for (int k = 0; k < 64; k++) ((u32 *)s.d)[k] = rnd() % 3 ? rnd() : (rnd() & 0x807fffff) | (100 + rnd() % 56) << 23;
 			for (int k = 0; k < 7; k++) s.r[k] = rnd();
-			s.r[0] = (u32)(uintptr_t)memory + 4096 + rnd() % 4 * 4; s.r[1] = rnd() % 64; s.flags = rnd() & 0xf8000000;
+			s.r[0] = (u32)(uintptr_t)memory + 4096 + rnd() % 4 * 4; s.r[1] = rnd() % 64; if (getenv("ODD")) s.r[0] += rnd() % 4; else s.r[1] &= ~3; s.flags = rnd() & 0xf8000000;
 			s.r[6] = (rnd() & 0xf0000000) | 0x03000000;	/* FZ and DN: NEON always works like this; the translation uses the VFP unit as the program has set it */
 			for (int k = 0; k < 2048; k++) ((u32 *)memory)[k] = rnd();
 			call_run(&s, runs[n]);

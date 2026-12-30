@@ -3,13 +3,13 @@
 
 LIBRARIES is a folder with libEGL_mesa.so, libGLESv1_CM_mesa.so, libGLESv2_mesa.so and libgallium_dri.so (mainline/mesa/README.md). mainline/android/boot.sh lays the files over those of the
 system and vendor images when the driver of the chip is there. libhwui.so and surfaceflinger are the ones of LineageOS, translated to code without NEON but without the functions of
-mainline/android/hwui_cpu.cc and renderengine_cpu.cc, which draw with the processor, and with those of hwui_matrix.cc and hwui_tree.cc. libjpeg.so is only newer than in the system image: the profile of a run with the chip found more NEON in it."""
+mainline/android/hwui_cpu.cc and renderengine_cpu.cc, which draw with the processor, and with those of hwui_matrix.cc and hwui_tree.cc. hwui_pixels.cc is for pictures that apps still draw with the processor. libjpeg.so is only newer than in the system image: the profile of a run with the chip found more NEON in it."""
 import collections, os, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_fixes, android_hooks, neon_translate, neon_patch_image as image
 
 SYSTEM = ("/system/lib/libhwui.so", "/system/bin/surfaceflinger", "/system/lib/libjpeg.so")
-SKIA = {SYSTEM[0]: ["hwui_matrix.cc", "hwui_tree.cc", "hwui_ripple.cc", "hwui_queue.cc"], SYSTEM[1]: ["hwui_matrix.cc"]}  # both have a copy of Skia
+SKIA = {SYSTEM[0]: ["hwui_matrix.cc", "hwui_pixels.cc", "hwui_tree.cc", "hwui_ripple.cc", "hwui_queue.cc"], SYSTEM[1]: ["hwui_matrix.cc"]}  # both have a copy of Skia
 
 
 def main():
@@ -19,6 +19,7 @@ def main():
     for f in (line.split() for q in profiles for line in open(q)):
         if len(f) == 6: seeds[f[5]].add((int(f[2], 16), int(f[3] == "t")))
     os.makedirs(image.CACHE, exist_ok=True)
+    image.OTHERS = image.shared(f"{p}/vendor/android/img/system.img")
     with tempfile.TemporaryDirectory(prefix="gpu", dir=os.path.dirname(os.path.abspath(out))) as folder:
         for path in SYSTEM:
             to = f"{folder}/tree{path}"
