@@ -810,8 +810,9 @@ class Machine:
         return set(re.findall(r"\S+\.(?:jpg|dng)", self.android("ls /data/media/0/DCIM/Camera")))
 
     def types(self):
-        """What Android's list of photos says about them: {name: type}"""
-        return dict(re.findall(r"(\S+)\|(image/\S+)", self.android("sqlite3 /data/data/com.android.providers.media.module/databases/external.db \"select _display_name, mime_type from files where mime_type like 'image/%'\"")))
+        """What Android's list of photos says about them: {name: type}. Out of a copy: a second program that opens the list itself takes the newest changes away from Android, which then can delete nothing."""
+        text = self.android("cd /data/local/tmp; cp /data/data/com.android.providers.media.module/databases/external.db* .; sqlite3 external.db \"select _display_name, mime_type from files where mime_type like 'image/%'\"; rm -f external.db*")
+        return dict(re.findall(r"(\S+)\|(image/\S+)", text))
 
     def soon(self, true, seconds):
         stop = until(seconds)
@@ -832,8 +833,11 @@ class Machine:
         fresh = lambda: self.pictures() - before
         a.shell(self.name, "echo > /dev/a5100/raw/9.dng; chmod 666 /dev/a5100/raw/9.dng")  # as if the app had been ended before it saved a photo
         self.first(quality=quality)
-        self.shell("sleep 1; " + "; sleep 0.7; ".join(["input keyevent KEYCODE_CAMERA"] * photos), 60)
+        self.scene(f"8000 0 0 1000 {2 if photos == 1 else 12}")  # several files are made at the same time
+        time.sleep(1)
+        self.quickly(photos)
         self.soon(lambda: len(fresh()) >= len(ends) * photos, 20 + 10 * photos)
+        self.scene("8000 0 0 1000 2")
         new = fresh()
         stems = sorted({k[:-4] for k in new})
         if (heard := re.findall(r"photo \d+ raw: (\d)", self.log()[begin:])) != [str(quality - 300)] * photos:
@@ -856,7 +860,7 @@ class Machine:
             self.shell(keys)
             if at and not self.soon(lambda: want(self.shown(*at)), 30):
                 faults.append(f"Playback shows {self.shown(*at)}{what}")
-        if case == "raw" and not self.soon(lambda: re.search(r"part of \S+\.dng in quarters", self.shell("logcat -d -s a5100")), 20):
+        if case == "raw" and not self.soon(lambda: re.search(r"part of \S+\.dng in quarters", self.android("logcat -d -s a5100")), 20):
             faults.append("it is not enlarged out of the JPEG file in the DNG file")
         for i in range(photos):
             if i:
