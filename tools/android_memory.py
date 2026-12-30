@@ -13,6 +13,7 @@ FLAGS = ["--target=armv7a-linux-androideabi33", "-mcpu=cortex-a5", "-mfpu=vfpv3-
 FIRST, LAST = "__memcpy_a7", "__memcpy_kryo"
 LINKER = "__dl_"  # so begin all names in the linker, which has a C library of its own
 JUMPS = {"__memcpy_a15": "a5_memcpy", "memmove_a15": "a5_memmove", "memset_a15": "a5_memset", "memcmp": "a5_memcmp", "memchr": "a5_memchr"}  # for calls inside the library
+LINKER_JUMPS = {"_Z23calculate_gnu_hash_neonPKc": "a5_gnu_hash"}
 MALLOC = ("malloc", "calloc", "realloc", "free", "mallopt")  # programs get new_malloc and so on under these names, and those know the library's own ones as old_malloc
 # What other libraries get under these names. As in Android, memcpy allows that the target lies over the source.
 EXPORTS = {**{n: f"new_{n}" for n in MALLOC}, "memcpy": "a5_memmove", "memmove": "a5_memmove", "memset": "a5_memset", "memcmp": "a5_memcmp", "memchr": "a5_memchr",
@@ -113,7 +114,7 @@ def patched(data, report=print):
             at = va + k + nt.sext(struct.unpack_from("<I", data, off + k)[0], 31)
             if start <= at < end:
                 struct.pack_into("<I", out, off + k + 4, 1)
-    for old, name in JUMPS.items():
+    for old, name in {**JUMPS, **(LINKER_JUMPS if linker else {})}.items():
         at, to = known[linker + old], new[name][0]
         jump = nt.arm_branch(at, to) if not at & 1 else struct.pack("<HH", 0x4778, 0x46c0) + nt.arm_branch((at & ~1) + 4, to)  # bx pc; nop: from Thumb to ARM
         assert not at & 2 and not to & 3, old
@@ -145,6 +146,7 @@ TEST = r"""
 #include <sys/mman.h>
 void *a5_memcpy(void *, const void *, size_t), *a5_memmove(void *, const void *, size_t), *a5_memset(void *, int, size_t), a5_memclr(void *, size_t), a5_aeabi_memset(void *, size_t, int), *a5_memchr(const void *, int, size_t);
 int a5_memcmp(const void *, const void *, size_t);
+struct hash { unsigned int hash, length; } a5_gnu_hash(const char *);
 static unsigned char a[4096], b[4096], c[4096];
 static unsigned int seed = 1, bad, n;
 static unsigned int some(void) { return (seed = seed * 1103515245 + 12345) >> 16; }
@@ -169,6 +171,13 @@ static void compare(const unsigned char *x, const unsigned char *y, int size)
 	int r = 0, got = a5_memcmp(x, y, size);
 	for (int i = size - 1; i >= 0; i--) if (x[i] != y[i]) r = x[i] - y[i];
 	check((got > 0) != (r > 0) || (got < 0) != (r < 0), "memcmp");
+}
+static void hash(const unsigned char *at)
+{
+	struct hash r = a5_gnu_hash((const char *)at);
+	unsigned int h = 5381, k = 0;
+	for (; at[k]; k++) h = h * 33 + at[k];
+	check(r.hash != h || r.length != k, "hash");
 }
 int main(void)
 {
@@ -203,6 +212,12 @@ int main(void)
 				x[i] = 0x80; compare(x, y, size); compare(y, x, size); search(x, size, 0x180); search(x + i, size - i, 0x80);
 				x[size - 1] = 6; compare(x, y, size); y[i] = 0x81; compare(x, y, size); compare(y, x, size); x[i] = y[i] = 7; x[size - 1] = 7;
 			}
+		}
+	for (int size = 0; size < 200; size++)
+		for (int i = 0; i < 40; i++) {	/* a name that ends with the page, and one somewhere before it */
+			for (int k = 1; k <= size; k++) page[4095 - k] = some() % 255 + 1;
+			page[4095] = 0; hash(page + 4095 - size);
+			page[4095 - some() % (size + 1)] = 0; hash(page + 4095 - size);
 		}
 	for (int i = 0; i < 300000; i++) {	/* any place, few different bytes */
 		int size = some() % (i % 8 ? 40 : 700), x = some() % 16, y = some() % 16;

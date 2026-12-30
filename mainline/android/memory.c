@@ -1,5 +1,5 @@
 /*
- * memcpy, memmove, memset, memcmp and memchr for Android's C library and linker on a Cortex-A5 without NEON. The library brings versions for many processors, but all of them use NEON.
+ * memcpy, memmove, memset, memcmp and memchr for Android's C library and linker on a Cortex-A5 without NEON, and the linker's hash of a name. The library brings versions for many processors, but all of them use NEON.
  * tools/neon_patch_image.py puts these into the library, see tools/android_memory.py. Test: tools/android_memory.py test
  *
  * Reading ahead by 128 bytes makes copying 8 MB nearly twice as fast here (13.8 ms instead of 24.8). The same for the target makes it slower.
@@ -266,4 +266,29 @@ void *a5_memchr(const void *s, int c, size_t n)
 	}
 	at = (uintptr_t)p + (__builtin_ctz(u ? u : v) >> 3) + (u ? 0 : 4);
 	return at < end ? (void *)at : NULL;
+}
+
+struct hash { uint32_t hash, length; };
+
+/* The linker looks for every name with this: h * 33 + c for each byte, from 5381. Reads whole words, which never reach into the next page. */
+struct hash a5_gnu_hash(const char *name)
+{
+	const uint8_t *s = (const uint8_t *)name;
+	uint32_t h = 5381, w;
+
+	for (; (uintptr_t)s & 3; s++) {
+		if (!*s)
+			goto end;
+		h = h * 33 + *s;
+	}
+	for (; !zeros(w = *(const uint32_t *)s); s += 4) {
+		h = h * 33 + (w & 255);
+		h = h * 33 + (w >> 8 & 255);
+		h = h * 33 + (w >> 16 & 255);
+		h = h * 33 + (w >> 24);
+	}
+	for (; *s; s++)
+		h = h * 33 + *s;
+end:
+	return (struct hash){ h, s - (const uint8_t *)name };
 }
