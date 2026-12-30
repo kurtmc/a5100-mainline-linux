@@ -263,12 +263,14 @@ static void request(void)
 }
 #endif
 
-/* This memory is slow to read a word at a time. */
+/* This memory is slow to read a word at a time. bytes: a multiple of 4. */
 static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsigned int bytes)
 {
 #ifdef __arm__
-	for (; bytes; bytes -= 32)
+	for (; bytes >= 32; bytes -= 32)
 		asm volatile("pld [%0, #128]\n\tldmia %0!, {r3-r6, r8-r10, r12}\n\tstmia %1!, {r3-r6, r8-r10, r12}" : "+r"(from), "+r"(to) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "memory");
+	for (; bytes; bytes -= 4)
+		*to++ = *from++;
 #else
 	memcpy(to, (const void *)from, bytes);
 #endif
