@@ -134,7 +134,7 @@ class Machine:
 
     def left(self, want):
         """These files have to be left, also some seconds later."""
-        stop = time.time() + 15
+        stop = time.time() + 15 * PATIENCE
         while time.time() < stop and self.files() != sorted(want):
             time.sleep(.5)
         time.sleep(2)
@@ -381,7 +381,7 @@ def slides(m):
     m.keys("menu", "down", "down", "centre")
     m.see(lines(3, 0), "the settings")
     m.keys("down", "down", "left", "up", "up", "centre")
-    seen, looks, begin, stop = [], 0, time.time(), time.time() + 60
+    seen, looks, begin, stop = [], 0, time.time(), time.time() + 60 * PATIENCE
     while time.time() < stop and "pink" not in seen:
         s, looks = m.look(), looks + 1
         seen += [c for c in COLOURS if shows(c)(s) and near(s, 400, 8, GREY) and c not in seen]
@@ -452,7 +452,7 @@ def camera(m):
     m.keys("help")
     m.see(CANCEL, "the question")
     m.keys("half")
-    stop = time.time() + 90
+    stop = time.time() + 90 * PATIENCE
     while time.time() < stop and "CameraActivity" not in m.user("dumpsys activity activities | grep -i topResumedActivity"):
         time.sleep(1)
     if time.time() >= stop:
