@@ -493,7 +493,7 @@ static void lens_begin(struct lens *l)
 	lens_go(l, LENS_SLEEP);
 }
 
-/* Call this all the time, at least every ms. sync_at: ticks() at the last sync of the sensor (cycle.sync_at), 0 if live view rests. The longest call takes about 0.1 ms. */
+/* Call this all the time, at least every ms while there are pictures or the lens starts. sync_at: ticks() at the last sync of the sensor (cycle.sync_at), 0 if live view rests. The longest call takes about 0.1 ms. */
 static void lens_step(struct lens *l, unsigned int sync_at)
 {
 	static const unsigned char rest[17] = { 0x0a }, sleep[2] = { 0x16, 3 };	/* what Sony sent last in the recording. 16 01 is its other choice, for switching off */
@@ -656,7 +656,9 @@ static unsigned int lens_free(const struct lens *l, unsigned int sync_at)
 
 	if (l->sending)
 		return 50;
-	if (l->state != LENS_RUNS || !sync_at)
+	if (l->state == LENS_RUNS && !sync_at)
+		return 5000;	/* no pictures, so nobody says anything. Sony looks at the wires as often while it waits for a lens */
+	if (l->state != LENS_RUNS)
 		return 1000;
 	return us < 8500 ? 8500 - us : us < 10000 && l->turn < 2 ? 10000 - us : 1000;
 }

@@ -82,6 +82,7 @@ static void queue_step(struct queue *q, volatile struct live_shared *s)
 			s->photo_error[at] = number;
 		__sync_synchronize();
 		s->photo_done = q->done = number;
+		syscall(__NR_futex, &s->photo_done, 1 /* FUTEX_WAKE */, 100);
 		q->place[(number + 1) % LIVE_PHOTOS].turn = 1;
 	}
 }

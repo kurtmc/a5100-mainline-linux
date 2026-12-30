@@ -93,11 +93,11 @@ static void copier(volatile int *copy)
 	int lighter;
 
 	use_cores(7);
-	for (;; usleep(*copy ? 0 : 1000)) {
+	for (;;) {
 		unsigned int next = shared->newest + 1, count;
 
-		if (!*copy)
-			continue;
+		while (!*copy)
+			sleep_while(copy, 0);
 		__sync_synchronize();
 		ready = now_us();
 		to = (unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE);
@@ -105,8 +105,10 @@ static void copier(volatile int *copy)
 		shared->picture_us[next % LIVE_PICTURES] = ready;
 		lighter = copy[1];
 		__sync_synchronize();
-		if (!lighter)
+		if (!lighter) {
 			shared->newest = next;
+			wake(&shared->newest);
+		}
 		*copy = 0;
 		follow(to);
 		if (!glass->searching)	/* one search looks at one thing */
@@ -118,6 +120,7 @@ static void copier(volatile int *copy)
 			copy_lighter(to, lighter);
 			__sync_synchronize();
 			shared->newest = next;
+			wake(&shared->newest);
 		}
 		glass->picture_at = ready;
 		__sync_synchronize();
@@ -451,6 +454,7 @@ int main(int argc, char **argv)
 		hdr.left = --parts;
 		printf("photo %u waited %u ms\n", number, (now_us() - wanted) / 1000);
 		shared->photo_began = number;
+		wake(&shared->newest);	/* whoever waits for a picture waits no longer */
 		strobe_plan(&l, &photo, shared);
 		aperture_wait(&l, &photo);
 		glass->resting = 1;
