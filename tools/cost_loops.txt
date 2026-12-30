@@ -1,0 +1,47 @@
+ns                                                       least    most  model 2
+two additions                                             4.02    4.02        4
+two additions, one needs the other                        4.02    4.02        4
+addition, shifted in the next                             6.00    6.00        4
+multiplication, addition                                  4.02    4.02        4
+multiplication, addition that needs it                    7.94    7.98        4
+load, addition                                            4.02    4.02        4
+load, addition that needs it                              6.00    6.00        4
+load, store of the same                                   4.02    4.02        4
+load that needs the last                                  5.95    5.95        2
+addition, load from there                                 7.99    7.99        4
+load of 2 (ldrd)                                          4.02    4.02        4
+load of 4 (ldm)                                           7.99    7.99        8
+push and pop of 4                                        23.84   23.97       16
+store                                                     2.04    2.04        2
+compare, branch not taken                                 2.38    2.38        4
+compare, addition, branch not taken                       4.47    4.47        6
+compare, branch taken                                     6.60    6.60        4
+compare, addition, branch taken                           8.09    8.09        6
+branch                                                    6.10    6.10        2
+call and return                                          12.06   12.10        4
+call through a register and return                       23.98   24.52        4
+branch that goes one way or the other                    15.60   15.69         
+the same without the branch                               7.99    7.99         
+barrier (dmb ish)                                         2.04    2.04        2
+store, barrier                                            4.02    4.02        4
+load, barrier                                            11.88   11.90        4
+add to a counter (ldrex, add, strex, cmp, branch)        24.25   24.75       10
+the same between two barriers                            32.19   33.23       14
+reading the thread's register                             2.04    2.04        2
+float: addition                                           2.04    2.04        2
+float: addition that needs the last                       7.94    8.09        8
+float: multiplication that needs the last                 7.94    7.98        8
+float: multiply and add to the last                       9.92   10.04       16
+float: division that needs the last                      35.78   36.89       28
+float: compare, flags, branch not taken                   6.35    6.35       12
+float: from r1, addition that needs it                    6.00    6.00       10
+float: load, addition that needs it                       6.00    6.00        6
+float: addition, back to r1, addition                    11.98   12.00       12
+double: multiplication that needs the last               13.91   14.22       14
+system call that does nothing (getpid)                  635.50  645.08         
+a read that needs the last, 16 KB out of order            5.96    5.96         
+a read that needs the last, 256 KB out of order          47.09   48.44         
+a read that needs the last, 4096 KB out of order        231.64  239.90         
+a jump to another line, 16 KB out of order                5.99    5.99         
+a jump to another line, 256 KB out of order              52.11   52.44         
+a jump to another line, 4096 KB out of order            224.80  231.84         

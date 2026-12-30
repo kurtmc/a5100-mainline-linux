@@ -12,7 +12,7 @@
  * While it does not count, the machine is almost as fast as without the plugin. While it counts, it is several times slower than the camera.
  *
  * The camera: Cortex-A5, 32 KB for instructions (2 ways) and 32 KB for data (4 ways) in each core, replaced at random. PL310 with 512 KB for all, 16 ways in turn, which fetches the neighbour of each missing line and, with each reading access, the line 8 further on in the same page.
- * Not modelled: who writes takes the line from the other cores, cache maintenance, the graphics chip's share of the memory, waiting for the result of a multiplication.
+ * Not modelled: who writes takes the line from the other cores, cache maintenance, the graphics chip's share of the memory, waiting for results from the block before.
  */
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -36,21 +36,25 @@ enum { CPUS = 8, THREADS = 1 << 15, BLOCKS = 1 << 22, L2_SETS = 1024, L2_WAYS = 
 typedef uint32_t u32;
 typedef uint64_t u64;
 
-/* What one costs in ns: an instruction, or each word of those that move several; a line from the second cache, from memory, and one that was fetched ahead; writing to a line that is not in the first cache (the write buffer hides most of it, and all of it if line follows line); a page that the TLB does not know; a division that the A5 has to do in software.
- * Measured on the camera: instruction, near, far with walk, ahead (mainline/initramfs/speed.c), and that writing line after line costs nothing more. Guessed: store_near, store_far, walk alone, divide. */
-static struct { u32 instruction, near, far, store_near, store_far, ahead, walk, divide, clock; } price, usual = { 2, 43, 185, 20, 100, 53, 30, 80, 1 };
+/* What one costs in ns: an instruction, or each word of those that move several; a line from the second cache, from memory, and one that was fetched ahead; writing to a line that is not in the first cache (the write buffer hides most of it, and all of it if line follows line); a page that the TLB does not know; a division that the A5 has to do in software;
+ * the same lines for code; a branch that goes the other way than the last times; a jump to an address in a register, which the A5 does not know before.
+ * Measured on the camera with tools/cost_loops.c (its table: tools/cost_loops.txt): all but store_near, store_far, walk alone and divide, which are guessed. That writing line after line costs nothing more: mainline/initramfs/speed.c. */
+static struct { u32 instruction, near, far, store_near, store_far, ahead, walk, divide, clock, code_near, code_far, wrong, indirect; } price, usual = { 2, 41, 215, 20, 100, 49, 30, 80, 1, 46, 222, 14, 12 };
 static const struct { const char *name; size_t at; } names[] = {
 #define P(x) { #x, offsetof(typeof(price), x) }
-	P(instruction), P(near), P(far), P(store_near), P(store_far), P(ahead), P(walk), P(divide), P(clock)
+	P(instruction), P(near), P(far), P(store_near), P(store_far), P(ahead), P(walk), P(divide), P(clock), P(code_near), P(code_far), P(wrong), P(indirect)
 };
 
-struct count { u32 thread, pc; unsigned short instructions, words, divides, waits; u64 runs; u32 code_near, code_far, near, far, store_near, store_far, ahead, walks, stream, none2; };	/* one piece of code in one thread. cost.py reads it */
+struct count { u32 thread, pc; unsigned short instructions, words, divides; short waits; u64 runs; u32 code_near, code_far, near, far, store_near, store_far, ahead, walks, stream, jumps; };	/* one piece of code in one thread. cost.py reads it */
 struct thread { u32 tid, tgid; char name[16]; };
-struct block { u32 number, line, line2, pc; unsigned short lines, lines2, instructions, words, divides, waits; };	/* words: those that the instructions move beyond one each */
+struct block { u32 number, line, line2, pc; unsigned short lines, lines2, instructions, words, divides; short waits; unsigned char end, fetches; u32 after; };	/* words: those that the instructions move beyond one each */
 struct seen { struct count *count; u32 thread; };
 struct piece { struct piece *next; u32 used; struct count c[1 << 14]; };
 
+enum { FLOWS, JUMPS, MAYBE, SOMEWHERE };	/* struct block, end: no branch, always the same one (or a return), one with a condition, to an address in a register */
 static struct cpu {
+	const struct block *last; u64 straight; u32 fetched; unsigned char guess[1024];	/* the block before, since when it has run without a jump, and pieces of 8 bytes since then */
+
 	struct count *now;
 	u64 ns, random;
 	u32 thread, line, code_line, page, written;
@@ -294,14 +298,41 @@ static int first(struct cpu *c, u32 *cache, int ways, u32 line)
 
 static inline void fetch(struct cpu *c, struct count *n, u32 line)
 {
+	u32 ns;
+
 	if (line == c->code_line) return;
 	c->code_line = line;
 	if (first(c, c->code, 2, line)) return;
 	switch (below(line, 0)) {
-	case 0: n->code_near++; c->ns += price.near; break;
-	case 1: n->ahead++; c->ns += price.ahead; break;
-	default: n->code_far++; c->ns += price.far;
+	case 0: n->code_near++; ns = price.code_near; break;
+	case 1: n->ahead++; ns = price.ahead; break;
+	default: n->code_far++; ns = price.code_far;
 	}
+	c->ns += ns; c->straight += ns;	/* nothing is fetched in the meantime */
+}
+
+/*
+ * The A5 fetches 8 bytes in a cycle and starts one instruction. After a jump it has nothing to start for 2 cycles, unless what it fetched before the jump, or the memory, kept it busy for longer: a loop of three or
+ * four instructions takes 4 cycles.
+ */
+static inline void jump(struct cpu *c, const struct block *b)
+{
+	const struct block *l = c->last;
+	int away = (l->after ^ b->pc) & 0xfff;	/* the same code can lie at several addresses */
+	u32 ns = 0;
+
+	if (l->end == MAYBE) {
+		unsigned char *g = &c->guess[l->number % sizeof c->guess];
+		if ((*g > 1) != !!away) ns = price.wrong;
+		if (away) *g += *g < 3; else *g -= *g > 0;
+	} else if (l->end == SOMEWHERE) ns = price.indirect;
+	if (away) {
+		u64 least = (2 + c->fetched) * price.instruction, had = c->ns - c->straight;
+		if (had < least && l->end != FLOWS) ns += least - had;
+		c->fetched = 0; c->straight = c->ns + ns;
+	} else if (b->pc & 7) c->fetched--;
+	c->ns += ns;
+	if (c->now) c->now->jumps += ns;
 }
 
 static void run(unsigned v, void *data)
@@ -316,6 +347,8 @@ static void run(unsigned v, void *data)
 		u32 pc = b->pc >= 0xc0000000 ? b->pc : (reg(v, 15) & ~0xfffu) | (b->pc & 0xfff);
 		n = s->count = new_count(c, c->thread, pc, b); s->thread = c->thread;
 	}
+	if (c->last) jump(c, b);
+	c->last = b; c->fetched += b->fetches;
 	c->now = n;
 	n->runs++;
 	c->ns += (b->instructions + b->words + b->waits) * price.instruction + b->divides * price.divide;
@@ -358,10 +391,12 @@ static void touch(unsigned v, qemu_plugin_meminfo_t info, u64 address, void *non
 
 /* What an instruction does besides one step: a division, or moving more than one word */
 /*
- * Floating point: the A5 starts one instruction each cycle, but a result cannot be used at once. How long that takes is from GCC's description of the A5 (gcc/config/arm/cortex-a5.md), ARM's
- * manual of the unit does not say it. What an instruction waits for is worked out within a block only, so a loop that needs the results of its round before seems too cheap.
+ * Floating point: the A5 starts one instruction each cycle, but a result cannot be used at once. How long that takes was measured on the camera (tools/cost_loops.txt),
+ * and what is not in that table is from GCC's description of the A5 (gcc/config/arm/cortex-a5.md): double division, double multiply and add. ARM's manual of the unit does not say it. What an instruction waits for is
+ * worked out within a block only, so a loop that needs the results of its round before seems too cheap.
  */
-struct wait { u32 now, reg[64], flags, multiply, divide; };	/* the cycle from which on something can be used */
+/* The cycle from which on something can be used: a register of floating point, one of the processor in an addition, shifted or multiplied, as an address. single: the last instruction took one cycle, a branch can start with it */
+struct wait { u32 now, reg[64], flags, multiply, divide, plain[16], shifted[16], address[16], loaded; int single; };
 
 static void floats(u32 w, struct block *b, struct wait *t)
 {
@@ -372,14 +407,14 @@ static void floats(u32 w, struct block *b, struct wait *t)
 #define NEED(r, wide) do { if (t->reg[r] > start) start = t->reg[r]; if ((wide) && t->reg[((r) + 1) & 63] > start) start = t->reg[((r) + 1) & 63]; } while (0)
 	if ((w & 0x0f000e10) == 0x0e000a00) {	/* calculates */
 		switch (op) {
-		case 0: case 1: case 9: case 10: use_d = 1; late = twice ? 11 : 8; if (t->multiply > start) start = t->multiply; break;	/* multiply and add */
+		case 0: case 1: case 9: case 10: use_d = 2; late = twice ? 11 : 8; if (t->multiply > start) start = t->multiply; break;	/* multiply and add */
 		case 2: late = twice ? 7 : 4; if (t->multiply > start) start = t->multiply; break;
 		case 3: break;
-		case 8: late = twice ? 29 : 14; if (t->divide > start) start = t->divide; break;
+		case 8: late = twice ? 33 : 18; if (t->divide > start) start = t->divide; break;
 		default:
 			use_n = 0;
 			if (!(op3 & 1)) { use_m = 0; late = 3; }	/* a constant */
-			else if (op2 == 1 && op3 == 3) { late = twice ? 29 : 14; if (t->divide > start) start = t->divide; }	/* root */
+			else if (op2 == 1 && op3 == 3) { late = twice ? 33 : 18; if (t->divide > start) start = t->divide; }	/* root */
 			else if (op2 == 4 || op2 == 5) { set = 0; use_d = 1; use_m = op2 == 4; }	/* compares */
 			else if (op2 == 7) wide_d = !twice;	/* between single and double */
 			else if (op2 == 8) wide_m = 0;	/* from an integer */
@@ -388,19 +423,20 @@ static void floats(u32 w, struct block *b, struct wait *t)
 		d = REG(12, 22, wide_d); n = REG(16, 7, twice); m = REG(0, 5, wide_m);
 		if (use_n) NEED(n, twice);
 		if (use_m) NEED(m, wide_m);
-		if (use_d) NEED(d, wide_d);
+		if (use_d == 2) { u32 at = t->reg[d] - (twice ? 6 : 3); if (t->reg[d] > 6 && at > start) start = at; }	/* what is added to comes in only after the multiplication */
+		else if (use_d) NEED(d, wide_d);
 		if (set) { t->reg[d] = start + late; if (wide_d) t->reg[d + 1] = start + late; }
-		else t->flags = start + late;
-		if (late == 14 || late == 29) t->divide = start + late;
+		else t->flags = start + 2;
+		if (late == 18 || late == 33) t->divide = start + late;
 		if (twice && (op < 3 || op == 9 || op == 10)) t->multiply = start + 4;	/* no other multiplication in the middle of a double one */
 	} else if ((w & 0x0f000f10) == 0x0e000a10) {	/* one register from or to the processor */
 		n = REG(16, 7, 0);
 		if ((w & 0x00f00000) == 0x00f00000) { if (t->flags > start) start = t->flags; }	/* the flags of a comparison */
 		else if (w & 0x00100000) NEED(n, 0);
-		else if (!(w & 0x00e00000)) t->reg[n] = start + 4;
+		else if (!(w & 0x00e00000)) t->reg[n] = start + 2;
 	} else if ((w & 0x0fe00000) == 0x0c400000) {	/* two registers from or to the processor */
 		m = REG(0, 5, twice);
-		if (w & 0x00100000) NEED(m, 1); else t->reg[m] = t->reg[(m + 1) & 63] = start + 4;
+		if (w & 0x00100000) NEED(m, 1); else t->reg[m] = t->reg[(m + 1) & 63] = start + 2;
 	} else if ((w & 0x0f200e00) == 0x0d000a00) {	/* loads or stores one */
 		d = REG(12, 22, twice);
 		if (w & 0x00100000) { t->reg[d] = start + 2 + twice; if (twice) t->reg[d + 1] = start + 3; }
@@ -410,11 +446,111 @@ static void floats(u32 w, struct block *b, struct wait *t)
 	t->now = start;
 }
 
+/* Not glib's: this file is also loaded before programs that do not have glib, and those miss its table at once */
+static int is_word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+
+static int starts(const char *s, const char *with) { return !strncmp(s, with, strlen(with)); }
+
+static int is_condition(const char *s) { return strlen(s) == 2 && strstr("eq ne hs cs lo cc mi pl vs vc hi ls ge lt gt le", s) != NULL; }
+
+/* The number of the next register of the processor in an instruction's text, -1: something else, -2: the end. *in: 1 within [], 2 within {}. *mark: what came before it: ']' or '!' or ',' .. */
+static int next_register(const char **at, int *in, int *back, int *bent, int *parts)
+{
+	static const char names[16][4] = { "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "sb", "sl", "fp", "ip", "sp", "lr", "pc" };
+	const char *p = *at;
+	size_t n;
+
+	for (; *p && !is_word(*p); p++) {
+		if (*p == '[') *in = 1; else if (*p == '{') *in = 2;
+		else if (*p == ']') { *in = 0; if (p[1] == ',') *back = 1; } else if (*p == '}') *in = 0;
+		else if (*p == '!') *back = 1;
+		else if (*p == ',') ++*parts;
+	}
+	if (!*p) { *at = p; return -2; }
+	for (n = 0; is_word(p[n]) || p[n] == '_'; n++);
+	*at = p + n;
+	if (n == 3 && (!strncmp(p, "lsl", 3) || !strncmp(p, "lsr", 3) || !strncmp(p, "asr", 3) || !strncmp(p, "ror", 3) || !strncmp(p, "rrx", 3))) *bent = 1;
+	for (int k = 0; k < 16; k++) if (n == 2 && !strncmp(p, names[k], 2)) return k;
+	return -1;
+}
+
+/* When can this instruction start, and when can its result be used? In cycles, as measured on the camera (tools/cost_loops.txt). From QEMU's text of it: that is slow, but it happens only once for each block */
+static void integers(const char *text, u32 words, int is_float, u32 w, struct block *b, struct wait *t)
+{
+	char name[12] = "";
+	int out[20], address[4], n = 0, n_address = 0, in = 0, back = 0, bent = 0, parts = 0, which, bent_one = -1, listed = 0, first = 0, kind;
+	enum { OTHER, LOAD, STORE, MULTIPLY, SHIFT, COMPARE, BRANCH, FREE } what = OTHER;
+	const char *p = text, *base;
+	u32 start, end, later = 0;
+
+	for (size_t k = 0; *p && *p != ' ' && *p != '.' && *p != '\t'; p++) if (k < sizeof name - 1) name[k++] = *p;
+	while (*p && *p != ' ' && *p != '\t') p++;
+	while ((which = next_register(&p, &in, &back, &bent, &parts)) != -2) {
+		if (bent && bent_one < 0 && !in && n) bent_one = out[n - 1];
+		if (which < 0) continue;
+		if (in == 1 && n_address < 4) address[n_address++] = which; else if (n < 20) { listed |= in == 2; out[n++] = which; }
+	}
+	base = name;
+	if (starts(base, "ldm") || starts(base, "stm")) { address[n_address++] = out[0]; first = 1; }
+	if (starts(base, "pop") || starts(base, "push")) { address[n_address++] = 13; back = 1; }
+	if (starts(base, "ldr") || starts(base, "ldm") || starts(base, "pop")) what = LOAD;
+	else if (starts(base, "str") || starts(base, "stm") || starts(base, "push")) what = STORE;
+	else if (starts(base, "mul") || starts(base, "mla") || starts(base, "mls") || starts(base, "umull") || starts(base, "smull") || starts(base, "umlal") || starts(base, "smlal") || starts(base, "smul") || starts(base, "smla") || starts(base, "smm") || starts(base, "umaal")) what = MULTIPLY;
+	else if (starts(base, "lsl") || starts(base, "lsr") || starts(base, "asr") || starts(base, "ror") || starts(base, "uxt") || starts(base, "sxt")) what = SHIFT;
+	else if (starts(base, "cmp") || starts(base, "cmn") || starts(base, "tst") || starts(base, "teq")) what = COMPARE;
+	else if (!strcmp(base, "b") || !strcmp(base, "bl") || starts(base, "bx") || starts(base, "blx") || starts(base, "tbb") || starts(base, "tbh") || (*base == 'b' && is_condition(base + 1)) || (starts(base, "bl") && is_condition(base + 2))) what = BRANCH;
+	else if (starts(base, "nop") || (starts(base, "it") && strspn(base, "ite") == strlen(base))) what = FREE;
+
+	/* how the block ends */
+	kind = b->end;
+	if (what == BRANCH || starts(base, "cb")) kind = starts(base, "cb") || is_condition(base + strlen(base) - 2) ? MAYBE : *base == 't' || (n && out[0] != 14) ? SOMEWHERE : JUMPS;
+	else if (n && what != STORE && what != COMPARE && out[listed ? n - 1 : 0] == 15) kind = listed || (n > 1 && out[1] == 14) ? JUMPS : SOMEWHERE;
+	b->end = kind;
+
+	if ((what == BRANCH || what == FREE) && t->single) { b->waits--; t->single = 0; return; }	/* starts together with the one before */
+	start = t->now;
+#define WAIT(when) do { u32 x = when; if (x > start) start = x; } while (0)
+	for (int k = 0; k < n_address; k++) if (address[k] < 15) WAIT(t->address[address[k]]);
+	if (is_float) {
+		b->waits += start - t->now; t->now = start;
+		floats(w, b, t);
+		start = t->now; end = start + words;
+		if (back && n_address) { t->plain[address[0]] = end; t->shifted[address[0]] = end + 1; t->address[address[0]] = end + 2; }
+		if ((starts(base, "vmov") || starts(base, "vmrs")) && w & 0x00100000) for (int k = 0; k < n; k++) { t->plain[out[k]] = end; t->shifted[out[k]] = end + 1; t->address[out[k]] = end + 2; }
+		t->now = end; t->single = words == 1;
+		return;
+	}
+	switch (what) {
+	case LOAD: break;
+	case STORE:
+		for (int k = first + starts(base, "strex"); k < n; k++) if (t->plain[out[k]]) WAIT(t->plain[out[k]] - 1);
+		if (starts(base, "strex")) later = 7;
+		break;
+	case MULTIPLY: for (int k = strlen(base) > 4 && base[3] == 'l' && base[4] == 'l' ? 2 : 1; k < n; k++) WAIT(t->shifted[out[k]]); break;
+	case SHIFT: for (int k = parts > 1 || n > 1; k < n; k++) WAIT(t->shifted[out[k]]); break;
+	default:
+		if (starts(base, "dmb") || starts(base, "dsb")) { if (t->loaded) WAIT(t->loaded + 5); break; }
+		for (int k = what != COMPARE && what != BRANCH && !starts(base, "cb") && (parts > 1 || starts(base, "mov") || starts(base, "mvn") || starts(base, "mr")) && !starts(base, "movt"); k < n; k++) WAIT(out[k] == bent_one && k == n - 1 ? t->shifted[out[k]] : t->plain[out[k]]);
+	}
+	b->waits += start - t->now + later;
+	end = start + words + later;	/* the first cycle for the next instruction */
+#define READY(r, x, y, z) do { t->plain[r] = x; t->shifted[r] = y; t->address[r] = z; } while (0)
+	if (what == LOAD) {
+		for (int k = first; k < n; k++) { u32 at = start + (n - first > 1 ? k - first : 0); READY(out[k], at + 2, at + 3, at + 3); }
+		t->loaded = end - 1 ? end - 1 : 1;
+	} else if (starts(base, "strex")) { READY(out[0], end, end + 1, end + 2); t->loaded = start + 6; }
+	else if (what == MULTIPLY) for (int k = 0; k < (strlen(base) > 4 && base[4] == 'l' ? 2 : 1) && k < n; k++) READY(out[k], start + 2, start + 3, start + 4);
+	else if (what != STORE && what != COMPARE && what != BRANCH && n && !starts(base, "cb") && !starts(base, "mcr")) READY(out[0], end, end + 1, end + 2);
+	if (back && n_address) READY(address[0], end, end + 1, end + 2);
+	t->now = end; t->single = words == 1 && !later && what != BRANCH;
+}
+
 static void look(const struct qemu_plugin_insn *i, int arm, struct block *b, struct wait *t)
 {
 	unsigned char d[4];
 	u32 w, words = 0, one = 0;
 	size_t n = qemu_plugin_insn_data(i, d, 4);
+	char *text;
 
 	if (n == 2) {
 		w = d[1] << 8 | d[0];
@@ -435,8 +571,9 @@ static void look(const struct qemu_plugin_insn *i, int arm, struct block *b, str
 	}
 	if (one) words = (w & 0x0fe00000) == 0x0c400000 ? 1 /* two registers from or to the processor */ : (w & 0x01200000) == 0x01000000 ? (w >> 8 & 1) + 1 : w & 0xff;	/* the floating point registers: one, or several */
 	if (words > 1) b->words += words - 1;
-	if (n == 4 && (w & 0x0c000e00) == 0x0c000a00 && (arm ? w >> 28 < 15 : w >> 28 == 14)) floats(w, b, t);
-	t->now += words > 1 ? words : 1;
+	text = qemu_plugin_insn_disas(i);
+	if (text) integers(text, words > 1 ? words : 1, n == 4 && (w & 0x0c000e00) == 0x0c000a00 && (arm ? w >> 28 < 15 : w >> 28 == 14), w, b, t);
+	g_free(text);
 }
 
 static void translate(struct qemu_plugin_tb *tb, void *none)
@@ -459,7 +596,9 @@ static void translate(struct qemu_plugin_tb *tb, void *none)
 		if (qemu_plugin_insn_data(i, d, 4) == 2 || qemu_plugin_insn_vaddr(i) & 2) { arm = 0; break; }
 		if (d[1] < 0xe8) arm = 1;
 	}
-	b->number = n_blocks++; b->pc = qemu_plugin_tb_vaddr(tb); b->instructions = n;
+	b->number = n_blocks++; b->pc = b->after = qemu_plugin_tb_vaddr(tb); b->instructions = n;
+	for (size_t k = 0; k < n; k++) b->after += qemu_plugin_insn_size(qemu_plugin_tb_get_insn(tb, k));
+	b->fetches = (b->after + 7) / 8 - b->pc / 8;
 	for (size_t k = 0; k < n; k++) {
 		struct qemu_plugin_insn *i = qemu_plugin_tb_get_insn(tb, k);
 		u64 host = (u64)qemu_plugin_insn_haddr(i), physical;
@@ -514,7 +653,7 @@ static void change(void *none)
 			c->seen = mmap(0, sizeof(struct seen) * BLOCKS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 			c->ns = 0; n_blocks = 0;
 		}
-		c->now = NULL; c->line = c->code_line = c->page = ~0;
+		c->now = NULL; c->line = c->code_line = c->page = ~0; c->last = NULL; c->straight = c->ns; c->fetched = 0;
 	}
 	qemu_plugin_register_vcpu_init_cb(me, begin, NULL);
 	qemu_plugin_register_vcpu_tb_trans_cb(me, translate, NULL);
@@ -522,11 +661,11 @@ static void change(void *none)
 	qemu_plugin_register_vcpu_resume_cb(me, resume, NULL);
 }
 
-/* Head: "cos" and the version of what costs how much (2: with `waits`, and vmov of two registers is one word), number of threads, number of counts, the prices. Then the threads, then the counts. */
+/* Head: "cos" and the version of what costs how much (2: with `waits` of floating point, and vmov of two registers is one word; 3: all waits, `jumps` and prices as measured on the camera with cost_loops.c), number of threads, number of counts, the prices. Then the threads, then the counts. */
 static int save(const char *path)
 {
 	FILE *f = fopen(path, "wb");
-	u32 head[4] = { 0x32736f63, n_threads, 0, sizeof(struct count) };
+	u32 head[4] = { 0x33736f63, n_threads, 0, sizeof(struct count) };
 
 	if (!f) return -1;
 	for (int v = 0; v < CPUS; v++) for (struct piece *p = cpus[v].pieces; p; p = p->next) head[2] += p->used;

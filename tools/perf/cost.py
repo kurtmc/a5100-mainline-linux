@@ -21,8 +21,10 @@ SAVED, FILES = f"{ROOT}/build/cost", "/dev/shm/a5100-cost-files"  # the names of
 CONTROL = os.environ.get("COST", f"/dev/shm/a5100-swarm-{os.path.basename(ROOT)}/instructions")
 TURNS = f"{os.path.dirname(ROOT)}/TURNS"  # who runs now, if several machines on this computer take turns. The others stand still, with their clock
 THREAD = np.dtype([("tid", "<u4"), ("tgid", "<u4"), ("name", "S16")])
-COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("waits", "<u2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "stream", "none2")])
+COUNT = np.dtype([("thread", "<u4"), ("pc", "<u4"), ("instructions", "<u2"), ("words", "<u2"), ("divides", "<u2"), ("waits", "<i2"), ("runs", "<u8")] + [(n, "<u4") for n in ("code_near", "code_far", "near", "far", "store_near", "store_far", "ahead", "walks", "stream", "jumps")])
 PRICES = ["instruction", "near", "far", "store_near", "store_far", "ahead", "walk", "divide", "clock"]
+LATER = ["code_near", "code_far", "wrong", "indirect"]  # prices that came with model 3
+MODELS = {0x74736F63: 1, 0x32736F63: 2, 0x33736F63: 3}  # what a result file begins with
 KERNEL = 0xC0000000
 
 
@@ -218,27 +220,29 @@ class Machine:
 def read(path):
     data = open(path, "rb").read()
     magic, threads, counts, size = np.frombuffer(data, "<u4", 4)
-    if magic not in (0x74736F63, 0x32736F63) or size != COUNT.itemsize:
+    if magic not in MODELS or size != COUNT.itemsize:
         sys.exit(f"{path} comes from another version of cost.c")
     at = 16
-    price = dict(zip(PRICES, map(int, np.frombuffer(data, "<u4", len(PRICES), at))))
-    at += 4 * len(PRICES)
-    price["model"] = 2 if magic == 0x32736F63 else 1
+    names = PRICES + (LATER if MODELS[magic] > 2 else [])
+    price = dict(zip(names, map(int, np.frombuffer(data, "<u4", len(names), at))))
+    at += 4 * len(names)
+    price["model"] = MODELS[magic]
     t = np.frombuffer(data, THREAD, threads, at)
     return t, np.frombuffer(data, COUNT, counts, at + t.nbytes), price
 
 
-COLUMNS = ["ms", "code", "instr", "near", "far", "ahead", "store", "walks", "divides", "calls", "waits"]  # waits: ms in which floating point waits for its own results, part of ms
+COLUMNS = ["ms", "code", "instr", "near", "far", "ahead", "store", "walks", "divides", "calls", "waits", "jumps"]  # part of ms: waits for results (model 2: of floating point only. 3: less what starts together with the instruction before), and jumps, what the processor has nothing to do after a branch
 
 
 def columns(c, p):
     """For each piece of code: ms, ms that go into waiting for code, million instructions, thousand lines and pages"""
     runs = c["runs"].astype(float)
-    code = c["code_near"] * float(p["near"]) + c["code_far"] * float(p["far"])
+    code = c["code_near"] * float(p.get("code_near", p["near"])) + c["code_far"] * float(p.get("code_far", p["far"]))
+    jumps = c["jumps"] * float(p["model"] > 2)
     ns = runs * ((c["instructions"].astype(float) + c["words"] + c["waits"]) * p["instruction"] + c["divides"].astype(float) * p["divide"]) + code + c["near"] * float(p["near"]) + c["far"] * float(p["far"]) \
-        + c["store_near"] * float(p["store_near"]) + c["store_far"] * float(p["store_far"]) + c["ahead"] * float(p["ahead"]) + c["walks"] * float(p["walk"])
+        + c["store_near"] * float(p["store_near"]) + c["store_far"] * float(p["store_far"]) + c["ahead"] * float(p["ahead"]) + c["walks"] * float(p["walk"]) + jumps
     k = lambda *names: sum(c[n].astype(float) for n in names) / 1e3
-    return np.stack([ns / 1e6, code / 1e6, runs * c["instructions"] / 1e6, k("near", "code_near"), k("far", "code_far"), k("ahead"), k("store_near", "store_far"), k("walks"), runs * c["divides"] / 1e3, 0 * runs, runs * c["waits"] * p["instruction"] / 1e6], 1)
+    return np.stack([ns / 1e6, code / 1e6, runs * c["instructions"] / 1e6, k("near", "code_near"), k("far", "code_far"), k("ahead"), k("store_near", "store_far"), k("walks"), runs * c["divides"] / 1e3, 0 * runs, runs * c["waits"] * p["instruction"] / 1e6, jumps / 1e6], 1)
 
 
 def short(name):
@@ -346,13 +350,13 @@ def merged(table, process=None):
 
 
 def show(title, table, total, per, rows, calls=False):
-    print(f"\n{title:46.46}   share       ms  M instr    near     far   ahead   store   walks   waits" + ("    calls" if calls else ""))
+    print(f"\n{title:46.46}   share       ms  M instr    near     far   ahead   store   walks   waits   jumps" + ("    calls" if calls else ""))
     top = sorted(table.items(), key=lambda t: -t[1][0])
     for name, x in top[:rows]:
         if x[0] < total * 0.001:
             break
         x = np.array(x) / per
-        print(f"{name.replace(chr(9), '  '):46.46} {100 * x[0] * per / total:6.1f}% {x[0]:8.2f} {x[2]:8.2f} " + " ".join(f"{x[i]:7.1f}" for i in (3, 4, 5, 6, 7)) + f" {x[10]:7.2f}" + (f" {x[9]:8.1f}" if calls else ""))
+        print(f"{name.replace(chr(9), '  '):46.46} {100 * x[0] * per / total:6.1f}% {x[0]:8.2f} {x[2]:8.2f} " + " ".join(f"{x[i]:7.1f}" for i in (3, 4, 5, 6, 7)) + f" {x[10]:7.2f} {x[11]:7.2f}" + (f" {x[9]:8.1f}" if calls else ""))
 
 
 # Programs that a workload, android_shell.py and watch.sh start. They cost a fixed amount per run, so per picture they grow when fewer pictures come
@@ -427,13 +431,13 @@ def load(name):
 
 def model(runs):
     """By which version of cost.c the runs were priced. 1: no waits of floating point, and a vmov between two registers of the processor and a double counted as up to 32 words"""
-    return 2 if any(r["price"].get("model", 1) == 2 or r["total"][COLUMNS.index("waits")] for r in runs) else 1
+    return max(r["price"].get("model", 2 if r["total"][COLUMNS.index("waits")] else 1) for r in runs)
 
 
 def without_waits(runs):
     for r in runs:
         for x in [r["total"], *(x for key in ("process", "thread", "library", "function", "both") for x in r.get(key, {}).values())]:
-            x[0] -= x[-1]
+            x[0] -= x[COLUMNS.index("waits")]
 
 
 def compare(a, b, rows=25, only=None):
@@ -441,7 +445,9 @@ def compare(a, b, rows=25, only=None):
     def middle(runs):
         good = [r for r in runs if not r["faults"]]
         return sorted(good, key=lambda r: r["total"][0] / r["work"])[len(good) // 2], good
-    if model(a) != model(b):
+    if model(a) != model(b) and 3 in (model(a), model(b)):
+        print(f"ERROR: priced by model {model(a)} and model {model(b)}. Only instructions, lines and calls can be compared, not ms: measure the older side again with the same cost.so")
+    elif model(a) != model(b):
         print("WARNING: the two sides were priced differently. The waits of floating point are taken out of the newer one, but the older one also charged too much for vmov between a double and two registers,\n"
               "         and that cannot be taken out: code with doubles looks faster in the newer one than it became. Measure the older side again with the same cost.so before you decide by this")
         without_waits(a if model(a) == 2 else b)
