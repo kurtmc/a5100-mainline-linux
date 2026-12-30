@@ -25,6 +25,7 @@ static volatile struct live_shared *shared;
 static volatile struct glass *glass;
 static struct queue queue;
 static int saving;	/* the process that keeps one of the photos for HDR (hdr.h) */
+static struct { unsigned int number; struct live_wish photo; struct exif details; int parts, process; } taking;	/* the photo that is taken now. parts: more of them follow for the same file */
 static unsigned int file_cores = 15;	/* this process goes before all others on its core, so it loses nothing to them there */
 
 static void folder_prepare(int shutter)
@@ -330,6 +331,28 @@ static void tell(struct live *l)
 		s->bars[i] = bars[i];
 }
 
+/* Called just before a photo is taken, when all is known about it but the picture. With the flash after it */
+static void taking_begin(void)
+{
+	static volatile int *answers;	/* each process has its own: one that is late must not take the next photo for its own */
+	static unsigned int count;
+	volatile struct place *place = taking.parts ? 0 : queue_next(&queue);
+
+	if (!answers)
+		answers = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	photo_file.done = answers + count++ % 64;
+	*photo_file.done = 0;
+	use_cores(file_cores);
+	taking.process = fork();
+	if (!taking.process) {
+		while (!*photo_file.done)
+			sleep_while(photo_file.done, 0);
+		__sync_synchronize();
+		exit(*photo_file.done != 1 ? 1 : taking.parts ? hdr_deliver() : deliver(taking.number, &taking.details, &taking.photo, place));
+	}
+	use_cores(8);
+}
+
 /* A photo waits while the lens looks for the focus, and before that until the lens has heard that it should: the service writes the wish first and then asks for the photo. */
 static int focus_awaited(void)
 {
@@ -341,11 +364,9 @@ int main(int argc, char **argv)
 {
 	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, wished = 0, wanted = 0, faces = 0, between = BETWEEN;
 	static struct photo_lists lists;
-	static struct exif details;
 	static struct live l;
 	static struct live_wish wish, photo;
-	volatile struct place *place;
-	int running = 0, process, status;
+	int running = 0, status;
 	int parts = 0;	/* photos still to take for the one that is wanted: hdr.h */
 	int flash = STROBE_OFF, tried = 0, again;
 
@@ -474,8 +495,21 @@ int main(int argc, char **argv)
 			glass->resting = 1;
 		}
 		live_stop(&l);
-		status = photo_take_automatic(&l, &lists, &photo, &details) & 3;
+		taking.number = number;
+		taking.photo = photo;
+		taking.parts = parts;
+		taking.process = 0;
+		photo_file.begin = taking_begin;
+		status = photo_take_automatic(&l, &lists, &photo, &taking.details) & 3;
+		photo_file.begin = 0;
 		again = strobe_after(&l, status & 1);
+		if (!taking.process && !status && !again) {
+			taking_begin();
+			*photo_file.done = 1;
+			wake(photo_file.done);
+		} else if (taking.process > 0 && (status || again)) {
+			waitpid(taking.process, 0, 0);	/* it ends at once, and the next photo does not wait for it */
+		}
 		if (strobe->broken) {
 			strobe_give_up(shared);
 			lists.shutter.count = 0;	/* and so the electronic curtains */
@@ -487,22 +521,14 @@ int main(int argc, char **argv)
 			glass->resting = 0;
 			continue;
 		}
-		use_cores(file_cores);
 		if (!status && parts) {	/* it stays where it is until its process ends */
-			saving = fork();
-			if (!saving)
-				exit(hdr_deliver());
+			saving = taking.process;
 		} else {
-			parts = 0;
 			shared->photo_taken = number;
-			place = queue_next(&queue);
-			process = status ? 0 : fork();
-			if (!status && !process)
-				exit(deliver(number, &details, &photo, place));
-			queue_add(&queue, process);
+			queue_add(&queue, status ? 0 : taking.process);
+			parts = 0;
 			hdr_end();	/* the new process has its own hold on the other two */
 		}
-		use_cores(8);
 		since = wished = l.corrected;
 		live_begin(&l);
 		glass->resting = parts > 0;	/* all photos for HDR with the same focus */
