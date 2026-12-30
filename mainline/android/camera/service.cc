@@ -12,9 +12,11 @@
 #include <android/log.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/futex.h>
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <system/camera_metadata.h>
 #include <system/camera_vendor_tags.h>
 extern "C" int set_camera_metadata_vendor_ops(const vendor_tag_ops_t*);  // in camera_metadata.c, but only in a private header
@@ -317,6 +319,12 @@ class Hardware {
     live_shared* shared = nullptr;
     size_t size = 0;
 
+    // Sleeps while a number of the camera program is "is". That one wakes us when it changes. 20 ms at most, for what else the caller waits for.
+    static void sleep_while(volatile unsigned& number, unsigned is) {
+        timespec most = {0, 20000000};
+        syscall(__NR_futex, &number, FUTEX_WAIT, is, &most, nullptr, 0);
+    }
+
   public:
     const live_shared& about() { return *shared; }
     bool open() {
@@ -362,11 +370,14 @@ class Hardware {
     // Waits for a picture that is newer than "last". Gives up after a while and returns the one there is, and at once if somebody behind this one is in a hurry or the camera takes a photo.
     const uint8_t* picture(unsigned& last, const std::atomic<int>& hurried) {
         shared->wanted++;
-        for (unsigned ms = 0, began = shared->photo_began; shared->newest == last && ms < 500 && !hurried && shared->photo_began == began; ms += 5) usleep(5000);
+        int64_t end = now() + 500000000;
+        for (unsigned began = shared->photo_began; shared->newest == last && !hurried && shared->photo_began == began && now() < end;) sleep_while(shared->newest, last);
         last = shared->newest;
         std::atomic_thread_fence(std::memory_order_acquire);
         return last ? reinterpret_cast<uint8_t*>(shared) + LIVE_START + size_t(shared->width) * shared->height * 2 * (last % LIVE_PICTURES) : nullptr;
     }
+    // Whoever waits in picture() looks again whether somebody is in a hurry.
+    void hurry() { syscall(__NR_futex, &shared->newest, FUTEX_WAKE, 100, nullptr, nullptr, 0); }
     // Asks for a photo and returns its number, or 0. The camera takes it while the files of the photos before it are still made. Android has a buffer for each photo that it asks for, LIVE_PHOTOS in all,
     // so there is a place for it, unless an app has gone and left photos behind.
     unsigned ask(const live_wish& w, const std::atomic<bool>& stop) {
@@ -384,10 +395,11 @@ class Hardware {
     }
     // Waits for its file. Returns the size of the JPEG, or a negative number.
     int photo(unsigned number, uint8_t* to, int room, const std::atomic<bool>& stop) {
-        for (int64_t end = now() + 90000000000ll; !number || int(shared->photo_done - number) < 0;) {
+        int64_t end = now() + 90000000000ll;
+        for (unsigned done; !number || int((done = shared->photo_done) - number) < 0;) {
             if (!number || stop || now() > end) return -1;
             shared->wanted++;
-            usleep(10000);
+            sleep_while(shared->photo_done, done);
         }
         std::atomic_thread_fence(std::memory_order_acquire);
         if (shared->photo_error[number % LIVE_PHOTOS] == number) return -1;
@@ -675,6 +687,10 @@ class Session : public BnCameraDeviceSession {
             else if (wish.focus_stop != wished.focus_stop || wish.focus != wished.focus) finger = false;
             hardware.wish(wished = wish);
         }
+        unsigned photo_number = 0;  // the camera goes to work first, and Android hears about it meanwhile
+        for (auto& o : w.outs) if (o.to && o.to->at && o.to->format == HAL_PIXEL_FORMAT_BLOB) photo_number = hardware.ask(wish, flushing);
+        if (photo_number) last_photo = photo_number;
+        if (!first_photo) first_photo = photo_number;
         const uint8_t* picture = only_photo ? nullptr : hardware.picture(last, hurried);
         live_state is = hardware.state();
         style tables;
@@ -728,11 +744,8 @@ class Session : public BnCameraDeviceSession {
             }
             if (good && o.to->format == HAL_PIXEL_FORMAT_BLOB) {
                 madvise(o.to->at, o.to->size, MADV_REMOVE);  // the memory of the photo that was in this buffer, until the new one comes
-                unsigned number = hardware.ask(wish, flushing);
-                if (number) last_photo = number;
-                if (!first_photo) first_photo = number;
                 std::lock_guard<std::mutex> l(lock);
-                Work photo{w.number, {}, {}, number};
+                Work photo{w.number, {}, {}, photo_number};
                 photo.outs.push_back(std::move(o));
                 photos.push_back(std::move(photo));
                 news.notify_all();
@@ -878,6 +891,7 @@ class Session : public BnCameraDeviceSession {
             w.hurry = std::any_of(w.outs.begin(), w.outs.end(), [](auto& o) { return o.to && o.to->format == HAL_PIXEL_FORMAT_BLOB; })
                 || Settings{reinterpret_cast<const camera_metadata_t*>(w.settings.data())}.get<uint8_t>(ANDROID_CONTROL_AF_TRIGGER, ANDROID_CONTROL_AF_TRIGGER_IDLE) != ANDROID_CONTROL_AF_TRIGGER_IDLE;
             hurried += w.hurry;
+            if (w.hurry) hardware.hurry();
             queue.push_back(std::move(w));
             ++*done;
         }
