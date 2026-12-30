@@ -42,9 +42,10 @@ static unsigned now_ms(void)
 
 static uint8_t limit(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 
-static void draw(uint8_t *p, unsigned at, unsigned bright, struct white white, int blur)
+/* The memcpy() of Android's C library uses NEON, which the kernel emulates one instruction at a time. A picture took seconds with it. */
+__attribute__((no_builtin("memcpy"))) static void draw(uint8_t *p, unsigned at, unsigned bright, struct white white, int blur)
 {
-	static uint8_t line[2][W * 2];	/* the upper half is the same in all lines, and so is the lower one */
+	static uint8_t line[2][W * 2] __attribute__((aligned(4)));	/* the upper half is the same in all lines, and so is the lower one */
 	const struct white right = white_kelvin(5200);
 	int red = ((int)white.red - (int)right.red) / 6, blue = ((int)white.blue - (int)right.blue) / 6;
 
@@ -66,7 +67,8 @@ static void draw(uint8_t *p, unsigned at, unsigned bright, struct white white, i
 		}
 	}
 	for (int y = 0; y < H; y++, p += W * 2)
-		memcpy(p, line[y >= H / 2], W * 2);
+		for (int i = 0; i < W / 2; i++)
+			((unsigned *)p)[i] = ((unsigned *)line[y >= H / 2])[i];
 }
 
 int main(int n, char **a)
@@ -92,6 +94,7 @@ int main(int n, char **a)
 	for (;; usleep(1000000 / rate)) {
 		struct exposure e;
 		int focal;
+		unsigned at;
 
 		if (l->photo_wanted != l->photo_done && l->photo_wanted != l->photo_error) {
 			unsigned number = l->photo_wanted;
@@ -147,11 +150,12 @@ int main(int n, char **a)
 		l->state.off = thirds(off); l->state.settled = 1; l->state.distance = distance; l->state.flash_ready = !flash_from || now_ms() - flash_from > 3000;
 		l->state.focus_number = focus_seen;
 		off = off < -8 * STOP ? -8 * STOP : off > 6 * STOP ? 6 * STOP : off;
-		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), count * 16 % W, amount(off / 2 + 8 * STOP), wish.kelvin ? white_kelvin(wish.kelvin) : white_kelvin(5200), 1 + abs(distance - HERE) / 100);
+		at = now_ms();	/* the white bar goes over the picture in 4 s, so each picture shows when it was made. tools/movie_test.py reads that */
+		draw((uint8_t *)l + LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES), at % 4000 * W / 4000, amount(off / 2 + 8 * STOP), wish.kelvin ? white_kelvin(wish.kelvin) : white_kelvin(5200), 1 + abs(distance - HERE) / 100);
 		memset((void *)l->state.bars, 0, sizeof(l->state.bars));
 		for (unsigned i = 0; i < W * H; i += 97)
 			l->state.bars[((uint8_t *)l)[LIVE_START + W * H * 2 * ((count + 1) % LIVE_PICTURES) + i * 2 + 1] / 4]++;
-		l->picture_us[(count + 1) % LIVE_PICTURES] = now_ms() * 1000;
+		l->picture_us[(count + 1) % LIVE_PICTURES] = at * 1000;
 		__sync_synchronize();
 		l->newest = ++count;
 	}

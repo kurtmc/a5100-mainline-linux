@@ -6,9 +6,17 @@ movie_slow   the encoder takes 300 ms longer for each picture. The movie has few
 movie_left   the app leaves the screen, movie_full the card gets full: in both cases the movie ends and is whole"""
 import hashlib, json, re, socket, subprocess, tempfile, threading, time
 import numpy as np
+import android_shell as a
 
-FOLDER = "/data/media/0/Movies"  # as the system around Android sees it
+FOLDER = "/data/media/0/Movies"
 W, H = 640, 360
+
+
+def user(m, command):
+    """In Android as the user of its shell, with the words that a Java program needs"""
+    quoted = command.replace("'", "'\\''")
+    return m.beside(f"""E=$(tr '\\0' '\\n' < /proc/$(pgrep -f '^zygote' | head -1)/environ | grep -E '^(ANDROID|BOOT|DEX|SYSTEM|STAND)[A-Z0-9_]*=' | tr '\\n' ' ')
+env PATH=/system/bin:/vendor/bin $E /usr/bin/nsenter -t {a.INIT} -r -m -p -i -u -S 2000 -G 2000 /system/bin/sh -c '{quoted}'""", 150)
 
 
 def pull(m, path):
@@ -30,60 +38,74 @@ def pull(m, path):
 
 
 def begin(m, *keys):
-    """Starts the app and the movie. Returns when the button was pressed."""
-    m.android(f"rm -f {FOLDER.replace('/data/media/0', '/storage/emulated/0')}/A5100_*")
-    m.beside(f"rm -f {FOLDER}/A5100_*")
+    m.android(f"logcat -c; rm -f {FOLDER}/A5100_*")
     m.start([*keys, "BACK"] if keys else ["BACK", "BACK"])
     time.sleep(1.5)
     m.shell("input keyevent KEYCODE_MEDIA_RECORD")
 
 
-def end(m, seconds=25):
-    """Waits for the file and checks it. Returns the time, the number, the brightness and the sharpness of every picture, or a text that says what is wrong."""
-    stop = time.time() + seconds
-    while time.time() < stop:
-        found = re.findall(r"Row: \d+ _display_name=(A5100_\w+\.mp4), duration=(\d+), mime_type=video/mp4, is_pending=0", m.shell("content query --uri content://media/external/video/media --projection _display_name:duration:mime_type:is_pending"))
-        if found:
-            break
+def end(m, seconds=90):
+    """Waits for the file and looks at it. Returns what look() found, the time between the two presses by the clock of the app, which gets the keys late here, and how many pictures were left out."""
+    stop, log = time.time() + seconds, ""
+    while "saved a movie" not in log:
+        if time.time() > stop:
+            raise Wrong("no movie was saved: " + log[-300:])
         time.sleep(1)
-    else:
-        return "no movie in Android's collection"
-    data = pull(m, f"{FOLDER}/{found[-1][0]}")
+        log = m.android("logcat -d -s a5100 a5100-camera")
+    row = re.search(r"_display_name=(A5100_\w+\.mp4), duration=(\d+), mime_type=video/mp4, is_pending=0", user(m, f"content query --uri {re.findall(r'content:[^ ]+', log)[-1]} --projection _display_name:duration:mime_type:is_pending"))
+    if not row:
+        raise Wrong("it is not in Android's collection")
+    data = pull(m, f"{FOLDER}/{row[1]}")
     if not data:
-        return "the file did not arrive whole"
+        raise Wrong("the file did not arrive whole")
+    return *look(data, int(row[2])), int(re.findall(r"movie ends after (\d+) ms", log)[-1]) / 1000, int(re.findall(r"(\d+) missed", log)[-1])
+
+
+class Wrong(Exception):
+    pass
+
+
+def look(data, long):
+    """The time in s, the brightness and the sharpness of every picture, and by how much its time does not fit to where the bar is. long: what Android says, in ms"""
     with tempfile.NamedTemporaryFile(suffix=".mp4") as f:
         f.write(data)
         f.flush()
         about = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_packets", "-of", "json", f.name], capture_output=True, text=True).stdout)
-        got = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True)
+        got = subprocess.run(["ffmpeg", "-v", "error", "-err_detect", "explode", "-i", f.name, "-fps_mode", "passthrough", "-enc_time_base", "1/90000", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True)
     if got.stderr or got.returncode:
-        return "ffmpeg: " + got.stderr.decode()[:300]
+        raise Wrong("ffmpeg: " + got.stderr.decode()[:300])
     s = about["streams"]
     if len(s) != 1 or (s[0]["codec_name"], s[0]["width"], s[0]["height"], s[0]["color_range"]) != ("h264", W, H, "pc"):
-        return f"not the right kind of file: {s}"
+        raise Wrong(f"not the right kind of file: {s}")
     pictures = np.frombuffer(got.stdout, np.uint8).reshape(-1, H, W)
     times = np.array([float(p["pts_time"]) for p in about["packets"]])
-    if len(pictures) != len(times) or len(times) < 3:
-        return f"{len(pictures)} pictures, {len(times)} times"
-    if abs(int(found[-1][1]) / 1000 - times[-1]) > 1.5:
-        return f"Android says it is {found[-1][1]} ms long, the last picture is at {times[-1]} s"
-    lines = np.stack([pictures[:, 60:120].mean(1), pictures[:, 240:300].mean(1)], 1)  # one in each half
-    cells = lines.reshape(len(lines), 2, W // 16, 16).mean(3)
-    bar = np.abs(cells - np.median(cells, 0)).sum(1).argmax(1)
-    steps = np.diff(bar) % (W // 16)
-    return times, np.concatenate([[0], np.cumsum(steps)]), pictures.mean((1, 2)), np.abs(np.diff(lines[:, 1], axis=1)).max(1)
+    if len(pictures) != len(times) or len(times) < 8:
+        raise Wrong(f"{len(pictures)} pictures, {len(times)} times")
+    if abs(long / 1000 - times[-1]) > 1.5:
+        raise Wrong(f"Android says it is {long} ms long, the last picture is at {times[-1]} s")
+    bright = pictures.mean((1, 2))
+    lines = np.concatenate([pictures[:, 60:120].mean(1), pictures[:, 240:300].mean(1)], 1)  # one in each half
+    off = np.full(len(times), np.nan)
+    for i in range(len(times)):
+        same = lines[np.abs(bright - bright[i]) < 2]
+        if len(same) > 7:  # without the bar the picture is always the same
+            other = np.abs(lines[i] - np.median(same, 0)).reshape(2, W).sum(0)
+            off[i] = np.convolve(other, np.ones(16), "valid").argmax() * 4 / W - times[i]
+    off -= np.nanmedian(np.unwrap(off[~np.isnan(off)], period=4))
+    return times, bright, np.abs(np.diff(lines[:, W:], axis=1)).max(1), (off + 2) % 4 - 2
 
 
-def clock(times, numbers):
-    """Do the times fit to the pictures? The stand-in makes them at an even pace, more or less."""
-    pace = (times[-1] - times[0]) / (numbers[-1] - numbers[0])
-    off = np.abs(np.diff(times) - np.diff(numbers) * pace).max()
-    return off < 0.09 and (np.diff(times) > 0).all(), f"{len(times)} of {numbers[-1] + 1} pictures in {times[-1]:.1f} s, one each {pace * 1000:.0f} ms, at most {off * 1000:.0f} ms off"
+def say(case, text, **checks):
+    wrong = [k for k, v in checks.items() if not v]
+    print("BAD " if wrong else "good", case, text, f"Wrong: {wrong}" if wrong else "", flush=True)
+    return not wrong
 
 
-def say(good, case, text):
-    print("good" if good else "BAD ", case, text, flush=True)
-    return bool(good)
+def check(case, got, **more):
+    times, bright, sharp, off, long, missed = got
+    known = off[~np.isnan(off)]
+    return say(case, f"{len(times)} pictures in {times[-1]:.1f} s, {long:.1f} s between the presses, {missed} left out, times at most {np.abs(known).max() * 1000:.0f} ms off",
+               times=(np.diff(times) > 0).all() and len(known) > 0.6 * len(times) and np.abs(known).max() < 0.05, length=abs(times[-1] - long) < 1, **more)
 
 
 def movie(m):
@@ -92,18 +114,13 @@ def movie(m):
     time.sleep(3)
     m.shell("input keyevent KEYCODE_CAMERA")
     time.sleep(1)
-    m.shell("input keyevent KEYCODE_DPAD_DOWN KEYCODE_DPAD_RIGHT KEYCODE_DPAD_RIGHT KEYCODE_DPAD_RIGHT KEYCODE_DPAD_RIGHT KEYCODE_DPAD_RIGHT KEYCODE_DPAD_RIGHT")
+    m.shell("input keyevent " + " ".join(["KEYCODE_DPAD_DOWN"] + ["KEYCODE_DPAD_RIGHT"] * 6))
     time.sleep(3)
     m.shell("input keyevent KEYCODE_MEDIA_RECORD")
     got = end(m)
-    long = int((re.findall(r"movie ends after (\d+) ms", m.shell("logcat -d -s a5100")) or [0])[-1]) / 1000  # by the clock of the app, which gets the keys late here
-    if isinstance(got, str):
-        return say(False, "movie", got)
-    times, numbers, bright, sharp = got
-    good, text = clock(times, numbers)
+    times, bright, sharp, off, long, missed = got
     n = len(times) // 5
-    checks = {"times": good, "length": abs(times[-1] - long) < 1.5, "photo refused": len(m.printed()) == photos, "brighter": bright[-n:].mean() > bright[:n].mean() * 1.2, "few left out": len(times) > 0.8 * numbers[-1], "sharp": np.median(sharp[-n:]) > 60}
-    return say(all(checks.values()), "movie", f"{text}, {long:.1f} s by the clock. Wrong: {[k for k, v in checks.items() if not v]}")
+    return check("movie", got, photo_refused=len(m.printed()) == photos, brighter=bright[-n:].mean() > bright[:n].mean() * 1.2, few_left_out=missed < len(times) / 5, sharp=np.median(sharp[-n:]) > 60)
 
 
 def movie_slow(m):
@@ -115,18 +132,14 @@ def movie_slow(m):
         got = end(m)
     finally:
         m.android("setprop debug.a5100.film.slow 0")
-    if isinstance(got, str):
-        return say(False, "movie_slow", got)
-    good, text = clock(*got[:2])
-    return say(good and 6 < got[0][-1] < 12 and len(got[0]) < 0.6 * got[1][-1], "movie_slow", text)
+    return check("movie_slow", got, many_left_out=got[5] > len(got[0]))
 
 
 def movie_left(m):
     begin(m)
     time.sleep(4)
     m.shell("input keyevent KEYCODE_HOME")
-    got = end(m)
-    return say(*(False, "movie_left", got) if isinstance(got, str) else (clock(*got[:2])[0] and got[0][-1] > 2, "movie_left", clock(*got[:2])[1]))
+    return check("movie_left", end(m))
 
 
 def movie_full(m):
@@ -136,11 +149,19 @@ def movie_full(m):
         begin(m)
         time.sleep(4)
         m.beside(f"fallocate -l {free() - 20}M /data/fill2; sync")
-        got = end(m)
+        got = end(m)  # nobody presses the button again
     finally:
         m.beside("rm -f /data/fill1 /data/fill2")
-    m.shell("input keyevent KEYCODE_BACK")
-    return say(*(False, "movie_full", got) if isinstance(got, str) else (clock(*got[:2])[0] and got[0][-1] > 2, "movie_full", clock(*got[:2])[1]))
+    return check("movie_full", got)
 
 
-CASES = {"movie": movie, "movie_slow": movie_slow, "movie_left": movie_left, "movie_full": movie_full}
+def caught(case):
+    def run(m):
+        try:
+            return case(m)
+        except Wrong as e:
+            return say(case.__name__, str(e), file=False)
+    return run
+
+
+CASES = {f.__name__: caught(f) for f in (movie, movie_slow, movie_left, movie_full)}
