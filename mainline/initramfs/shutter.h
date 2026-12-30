@@ -5,6 +5,7 @@
  * lets the second curtain run and says when it is dark. The first curtain is electronic, it belongs to the list of the picture units and not to this file.
  * All writes and their order are from the two photos of a recording, tools/shutter_check.py compares them.
  * Measured on a camera, against photos of equal light with the electronic curtains: within 5% from 1/160 to 1/2000 s, 1/4000 s is 10% too bright at the top and 26% at the bottom.
+ * From 0.1 to 8 s nine photos on a camera had the brightness of live view, and the CA asked for CA_STATE as often as ca_light_end() expects at most.
  * If a talk breaks off, the CA resets this chip after 29 s, and the camera starts Sony's software. It took a minute when the CA waited for CA_STATE during the light.
  *
  *	shutter_begin(&s)	the talk before the light, 9 ms
@@ -45,7 +46,7 @@
 
 #define SHUTTER_LEAST	244		/* us, 1/4000 s as photographers count it */
 #define SHUTTER_MOST	30000000
-#define SHUTTER_PROVED	62500		/* us, 1/16 s. Longer ones are tried on a PC only */
+#define SHUTTER_PROVED	8000000		/* us. Longer ones are tried on a PC only */
 static unsigned int shutter_longest = SHUTTER_PROVED;	/* photos with more light than that have the electronic shutter */
 #define SHUTTER_TV(tv)	(4096 + 256 * (tv))	/* 1/2^tv s */
 #define CA_PERIOD	50000		/* us from one CA_STATE to the next while the light falls in */
