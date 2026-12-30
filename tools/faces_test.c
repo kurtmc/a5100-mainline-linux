@@ -78,6 +78,33 @@ static void faces(void)
 	CHECK(n == 2 && f[0].size > f[1].size && f[0].x > 600 && f[1].x < 300, "two: %u, sizes %u %u", n, f[0].size, f[1].size);
 }
 
+/* scene(0) with a face, or without one if half is 0, and with noise that is another one every time. The answer of faces_same() */
+static int still(int x, int half, int noise)
+{
+	scene(0);
+	if (half)
+		face_draw(picture, x, 180, half);
+	for (int i = 1; noise && i < (int)sizeof(picture); i += 2)
+		picture[i] += rand() % (2 * noise + 1) - noise;
+	faces_read(&finder, (const unsigned int *)picture);
+	return faces_same(&finder);
+}
+
+static void stands_still(void)
+{
+	finder.again = 0;
+	for (int i = 0; i < 3 * FACES_AGAIN; i++)
+		CHECK(still(300, 60, 12) == !!(i % FACES_AGAIN), "look %d at the same picture", i);
+	for (int half = 28; half < 120; half += 20) {	/* the smallest face that is found has 28 */
+		finder.again = 0;
+		still(300, half, 12);
+		CHECK(!still(300 + half / 4, half, 12), "a face of %d has moved", half);
+		CHECK(still(300 + half / 4, half, 12), "a face of %d stands still", half);
+		CHECK(!still(0, 0, 12), "a face of %d has gone", half);
+		CHECK(!still(500, half, 12), "a face of %d has come", half);
+	}
+}
+
 static void people(void)
 {
 	volatile struct live_state s = { 0 };
@@ -134,6 +161,7 @@ int main(int n, char **a)
 		return 0;
 	}
 	faces();
+	stands_still();
 	people();
 	printf("%s\n", wrong ? "BAD" : "ALL GOOD");
 	return !!wrong;

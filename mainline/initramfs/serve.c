@@ -134,18 +134,19 @@ static void copier(volatile int *copy)
 static void looker(void)
 {
 	static struct face_finder finder;
-	unsigned int missed = 0, last = 0, spent = 0, looks = 0;
+	struct live_face face[LIVE_FACES];
+	unsigned int missed = 0, last = 0, spent = 0, looks = 0, n = 0;
 
 	use_cores(7);
 	syscall(__NR_setpriority, 0 /* PRIO_PROCESS */, 0, 15);
 	faces_prepare(&finder);
 	for (;; usleep(FACES_EVERY)) {
 		struct live_wish wish = *(const struct live_wish *)&shared->wish;
-		struct live_face face[LIVE_FACES];
-		unsigned int number = shared->newest, begin = now_us(), n;
+		unsigned int number = shared->newest, begin = now_us();
 
 		if (!wish.faces || wish.closer > 1) {	/* or it is only a part of the picture */
 			people_forget(&shared->state);
+			finder.again = 0;
 			continue;
 		}
 		if (number == last || glass->resting || glass->searching)	/* there is no new picture, or it is not sharp */
@@ -154,7 +155,11 @@ static void looker(void)
 		faces_read(&finder, (const unsigned int *)((const char *)shared + LIVE_START + number % LIVE_PICTURES * 640 * 360 * 2));
 		if (shared->newest - number >= LIVE_PICTURES - 1)	/* a new one was written over it meanwhile */
 			continue;
-		n = faces_find(&finder, face);
+		if (!faces_same(&finder)) {
+			n = faces_find(&finder, face);
+			if (n < shared->state.faces)	/* is a face really gone? */
+				finder.again = 0;
+		}
 		people_seen(&shared->state, &wish, face, n, &missed);
 		spent += now_us() - begin;
 		if (++looks % 256 == 0) {
