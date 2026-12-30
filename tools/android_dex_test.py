@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does the Java code that android_dex.py made calculate the same as before, and does Android take it? android_dex_test.py
 
-Runs Android's Java machine on this computer (dalvikvm32 under qemu-arm-static), with the image's own compiled libraries and with ours: tools/java/Check.java has to print the same. Then it loads every class of the a5100 app and says
+Runs Android's Java machine on this computer (dalvikvm32 under qemu-arm-static), with the image's own compiled libraries and with ours: tools/java/Check.java has to print the same. It does so with zygote's libcompiler_rt.so too (mainline/android/native_names.c). Then it loads every class of the a5100 app and says
 whether the app's code and its ready classes were taken."""
 import glob, os, re, shutil, socket, subprocess, sys, tempfile, threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,7 +17,7 @@ def build(work):
     subprocess.run([SDK + "/d8", "--release", "--min-api", "33", "--output", work + "/check.jar", *glob.glob(work + "/classes/*.class")], check=True)
 
 
-def java(work, image, words, options=()):
+def java(work, image, words, options=(), more=()):
     """What a Java program prints, and what Android's log says"""
     log, s = [], socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     os.makedirs(work + "/socket", exist_ok=True)
@@ -39,7 +39,7 @@ def java(work, image, words, options=()):
     t.start()
     jars = ":".join(dex.libraries())
     with open(work + "/out", "w+") as f:
-        code = dex.inside(dex.ART + "/bin/dalvikvm32", ["-Ximage:" + image, "-Xbootclasspath:" + jars, "-Xbootclasspath-locations:" + jars, *options, "-cp", "/x/check.jar", *words], work, f)
+        code = dex.inside(dex.ART + "/bin/dalvikvm32", ["-Ximage:" + image, "-Xbootclasspath:" + jars, "-Xbootclasspath-locations:" + jars, *options, "-cp", "/x/check.jar", *words], work, f, more)
         f.seek(0)
         text = f.read()
     done.set()
@@ -60,6 +60,15 @@ def main():
         same = results[0][1] == results[1][1]
         print("the results are the same" if same else f"DIFFERENT RESULTS\n{results[0][1]}\n{results[1][1]}")
         bad += not same
+
+        with open(dex.P + "/mainline/android/native_names.c") as f:
+            nowhere = re.findall(r'X\((\w+), "([^"]+)", .*"(Java_\w+)", "__', f.read())
+        exist = {n for top, _, files in os.walk(dex.TREE) for x in files if x.endswith(".so") and os.path.exists(f"{top}/{x}") for n in [re.search(rb"|".join(k.encode() for *_, k in nowhere), open(f"{top}/{x}", "rb").read())] if n}
+        ours = ["--overlay-src", dex.TREE + "/system/lib", "--overlay-src", dex.OUT + "/system/lib", "--ro-overlay", "/system/lib"]
+        results = [java(work, OURS, ["Natives", "/data", *[f"{c.replace('/', '.')}.{n}" for n, c, _ in nowhere]], more=x) for x in ((), ours)]
+        same = results[0][:2] == results[1][:2] and "watch true" in results[0][1] and results[0][1].count("UnsatisfiedLinkError: No implementation found") >= 16 and "native methods not registered" not in results[1][2]
+        print(f"zygote's native methods: files and {len(nowhere)} errors {'are the same' if same else 'DIFFER: ' + results[0][1] + results[1][1] + results[1][2][-900:]}{', but SOME EXIST: ' + str(exist) if exist else ''}")
+        bad += not same or bool(exist)
 
         app = work + "/A5100Camera"
         shutil.copytree(dex.OUT + APP, app)
