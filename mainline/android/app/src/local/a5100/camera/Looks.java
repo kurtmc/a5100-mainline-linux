@@ -80,7 +80,7 @@ final class Looks {
 
     /** Why one of these does not count now, although the mode has them. */
     String why() {
-        return effect.value() != 0 ? "effect is on" : "not in B/W";
+        return effect.isHeld() ? "not with RAW" : effect.value() != 0 ? "effect is on" : "not in B/W";
     }
 
     /** Not worth a place above live view: no effect, or the style Standard as it is. */

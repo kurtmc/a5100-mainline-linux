@@ -12,7 +12,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** A photo or a movie on the card. */
 final class Shot {
@@ -24,11 +26,13 @@ final class Shot {
 
     final Uri uri;
     final String name, type;
+    private final String folder;
     final boolean movie;
     final LocalDateTime taken;
     final int width, height, length; // as in the file. length: of a movie, in ms
     int turned; // so many degrees clockwise until the top is up
     boolean kept; // protected
+    Uri raw; // the raw picture that belongs to this JPEG file, or null. Both are one photo here
     volatile String[] facts; // how it was taken, once somebody has asked
     volatile Tones tones;
 
@@ -43,6 +47,20 @@ final class Shot {
         turned = c.getInt(8);
         kept = c.getInt(9) != 0;
         type = c.isNull(10) ? "" : c.getString(10);
+        folder = c.getString(11);
+    }
+
+    /** Only a raw picture. */
+    boolean isRaw() {
+        return type.equals("image/x-adobe-dng");
+    }
+
+    String quality() {
+        return isRaw() ? "RAW   " : raw != null ? "RAW & JPEG   " : "";
+    }
+
+    private String stem() {
+        return folder + name.substring(0, Math.max(0, name.lastIndexOf('.')));
     }
 
     LocalDate day() {
@@ -54,12 +72,19 @@ final class Shot {
         String types = which == STILLS ? " IN (1)" : which == MOVIES ? " IN (3)" : " IN (1,3)"; // MEDIA_TYPE_IMAGE, MEDIA_TYPE_VIDEO
         List<Shot> list = new ArrayList<>();
         String[] what = {"_id", MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT,
-                MediaStore.MediaColumns.DURATION, MediaStore.MediaColumns.ORIENTATION, KEPT, MediaStore.MediaColumns.MIME_TYPE};
+                MediaStore.MediaColumns.DURATION, MediaStore.MediaColumns.ORIENTATION, KEPT, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.RELATIVE_PATH};
         try (Cursor c = files.query(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), what, MINE + " AND " + MediaStore.Files.FileColumns.MEDIA_TYPE + types, null, "_id")) {
             while (c != null && c.moveToNext()) list.add(new Shot(c));
         } catch (RuntimeException e) {
             Log.e(CameraActivity.TAG, "no list of photos", e);
         }
+        Map<String, Shot> jpegs = new HashMap<>();
+        for (Shot s : list) if (s.type.equals("image/jpeg")) jpegs.put(s.stem(), s);
+        list.removeIf(s -> {
+            Shot jpeg = s.isRaw() ? jpegs.get(s.stem()) : null;
+            if (jpeg != null) jpeg.raw = s.uri;
+            return jpeg != null;
+        });
         list.sort((a, b) -> a.taken.compareTo(b.taken)); // keeps the order of the numbers within a second
         return list;
     }

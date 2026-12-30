@@ -7,6 +7,7 @@ The case "closer" turns the wheel and presses the centre button with focus by ha
 "looks" chooses Creative Styles and Picture Effects, and wants to see live view lose its colour.
 The case "dmf" holds the shutter button half way with mainline/initramfs/press.c, which "input keyevent" cannot do, and turns the wheel meanwhile.
 "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "sleep" and "review" ask the app what is open and set after each press (CameraActivity.dump). "buttons" presses the buttons and turns the wheel as the camera's drivers do it, with build/press.
+"raw", "rawjpeg" and "rawrow" look at the files in the photo folder, open the photo in Playback, and delete it there.
 The cases "movie.." are in movie_test.py.
 "speed" is no test: it prints what each press costs (Meter.java)."""
 import base64, json, os, re, socket, subprocess, sys, tempfile, time
@@ -17,6 +18,11 @@ import movie_test
 
 APP = "local.a5100.camera"
 PATIENCE = int(os.environ.get("PATIENCE", 5))  # all waiting times count so much more than on an idle computer. With several emulated machines at once one needs it
+
+
+def zooms(closers):
+    """What the magnifier did, wherever it was: it opens where the focus was found. On a slow machine it closes and opens again between two clicks of the wheel, that counts once."""
+    return re.sub("(20)+", "20", "".join(c[0] for c in closers))
 
 
 def until(seconds):
@@ -263,7 +269,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "review"]  # functions of Machine
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -296,9 +302,7 @@ class Machine:
                 re.findall(r"photo \d+: (\d+) us, ISO (\d+), f/(\d+), (-?\d+) thirds off, white (\d+), flash (\d+), quality (\d+), distance (\d+), lines (\d+), half (\d+), focus at (\d+) (\d+)", text))]
 
     def start(self, keys):
-        self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
-        self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
-        self.begin()
+        self.first()
         if keys:
             self.shell(f"input {keys[0].lower()}" if keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}")
 
@@ -437,7 +441,8 @@ class Machine:
         return not faults
 
     def first(self, **settings):
-        """The app starts with these numbers as its settings, as if they had been chosen before."""
+        """The app starts with these numbers as its settings, as if they had been chosen before. Without Power Save: a slow machine needs more than the minute, and the first key would only wake the app."""
+        settings = dict(powerSave=0) | settings
         self.shell(f"am force-stop {APP}")
         lines = "".join(f'<int name="{k}" value="{v}" />' for k, v in settings.items())
         d = f"/data/data/{APP}"
@@ -565,7 +570,7 @@ class Machine:
         want("? and Menu", open="MENU Camera Settings 1, Shoot Mode")
         self.press("menu right right wait=300")
         want("ISO, one step", open="DIAL iso", iso="100")
-        self.press("right:1200 wait=1500")
+        self.press(f"right:{1200 * max(1, round(PATIENCE / 2))} wait=1500")
         at = int(self.look()["iso"])
         if at < 500:
             faults.append(f"a held button only came to ISO {at}")
@@ -582,7 +587,7 @@ class Machine:
         self.press("wheel=10:5 wait=500")  # faster than the screen is drawn. This list is too short for bigger steps
         want("ten clicks at once", aperture="F18")
         self.first(key4=self.words().index("aelHold"))
-        self.press("centre:2500 wait=3000 > /dev/null 2>&1 & sleep 2")
+        self.press(f"centre:{round(2500 * PATIENCE)} wait=3000 > /dev/null 2>&1 & sleep 2")
         want("the exposure held", held="true")
         time.sleep(3)
         want("and let go", held="false")
@@ -607,6 +612,7 @@ class Machine:
                 self.shell(before)
             taken = len(self.printed())
             self.press(steps, 40)
+            self.come(taken + photos)
             got = self.printed()[taken:]
             if wrong := self.after([], dict(dark="false", open="PICTURE", half="false")):
                 faults.append(f"{what}: {wrong}")
@@ -728,7 +734,7 @@ class Machine:
             time.sleep(0.3)
         self.let_go()
         got = self.printed()[before:]
-        good = arrived and len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and closer in (None, self.closers()[looks:]) and hold in (None, self.holds()[-1])
+        good = arrived and len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and (closer is None or zooms(self.closers()[looks:]) == zooms(closer)) and hold in (None, self.holds()[-1])
         print("good" if good else "BAD ", case, "" if good else f"\n   got  {got} {self.closers()[looks:]} {self.holds()[-1:]} half press {arrived}\n   want {want} {closer} {hold}\n   the app: {self.look()}", flush=True)
         return good
 
@@ -835,6 +841,82 @@ class Machine:
             good &= self.say(case, [] if (coloured > 20000) == want else [f"{coloured} coloured points"])
         return good
 
+    def pictures(self):
+        """The files in the photo folder. One that is not complete is hidden."""
+        return set(re.findall(r"\S+\.(?:jpg|dng)", self.android("ls /data/media/0/DCIM/Camera")))
+
+    def types(self):
+        """What Android's list of photos says about them: {name: type}. Out of a copy: a second program that opens the list itself takes the newest changes away from Android, which then can delete nothing."""
+        text = self.android("cd /data/local/tmp; cp /data/data/com.android.providers.media.module/databases/external.db* .; sqlite3 external.db \"select _display_name, mime_type from files where mime_type like 'image/%'\"; rm -f external.db*")
+        return dict(re.findall(r"(\S+)\|(image/\S+)", text))
+
+    def soon(self, true, seconds):
+        stop = until(seconds)
+        while not (got := true()) and time.time() < stop:
+            time.sleep(0.5)
+        return got
+
+    def shown(self, x, y):
+        """The colour of a place of the screen."""
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30 * PATIENCE, check=True, stdout=subprocess.DEVNULL)
+            return Image.open(f"{t}/s.png").convert("RGB").getpixel((x, y))
+
+    def with_raw(self, case, quality, ends, photos=1):
+        """Each photo becomes files with these ends. Playback shows them as one photo, enlarges it, and deletes all of them."""
+        begin, before, faults = len(self.log()), self.pictures(), []
+        types = {".dng": "image/x-adobe-dng", ".jpg": "image/jpeg"}
+        fresh = lambda: self.pictures() - before
+        a.shell(self.name, "echo > /dev/a5100/raw/9.dng; chmod 666 /dev/a5100/raw/9.dng")  # as if the app had been ended before it saved a photo
+        self.first(quality=quality)
+        self.scene(f"8000 0 0 1000 {2 if photos == 1 else 12}")  # several files are made at the same time
+        time.sleep(1)
+        self.quickly(photos)
+        self.soon(lambda: len(fresh()) >= len(ends) * photos, 20 + 10 * photos)
+        self.scene("8000 0 0 1000 2")
+        new = fresh()
+        stems = sorted({k[:-4] for k in new})
+        if (heard := re.findall(r"photo \d+ raw: (\d)", self.log()[begin:])) != [str(quality - 300)] * photos:
+            faults.append(f"the camera heard {heard}")
+        if sorted(new) != sorted(s + e for s in stems for e in ends) or len(stems) != photos:
+            return self.say(case, faults + [f"files {sorted(new)}"])
+        if not self.soon(lambda: {(k, types[k[-4:]]) for k in new} <= set(self.types().items()), 15):
+            faults.append(f"Android's list has {self.types()}")
+        sums = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/(\S+)", self.android(f"cd /data/media/0/DCIM/Camera; md5sum {' '.join('$PWD/' + k for k in new)}"))}
+        given = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
+        if wrong := [k for k in new if sums.get(k) != given[k[-4:]]]:
+            faults.append(f"changed on the way: {wrong}")
+        if left := self.android("ls /dev/a5100/raw").split():
+            faults.append(f"still in memory: {left}")
+        # The picture in test.dng is a chart, with yellow where test.jpg is green
+        want = (lambda c: min(c[:2]) > 200 > 160 > c[2]) if ".jpg" not in ends else lambda c: c[1] > 200 > 60 > max(c[0], c[2])
+        self.android(f"rm -f /data/data/{APP}/shared_prefs/playback.xml")
+        self.shell(f"am start -W -n {APP}/.PhotosActivity > /dev/null")
+        for what, keys, at in ("", "sleep 1", (150, 90)), (", enlarged", "input keyevent KEYCODE_ZOOM_IN KEYCODE_DPAD_LEFT KEYCODE_DPAD_UP; sleep 2", None):
+            self.shell(keys)
+            if at and not self.soon(lambda: want(self.shown(*at)), 30):
+                faults.append(f"Playback shows {self.shown(*at)}{what}")
+        if case == "raw" and not self.soon(lambda: re.search(r"part of \S+\.dng in quarters", self.android("logcat -d -s a5100")), 20):
+            faults.append("it is not enlarged out of the JPEG file in the DNG file")
+        for i in range(photos):
+            if i:
+                self.shell(f"am force-stop {APP}; am start -W -n {APP}/.PhotosActivity > /dev/null; sleep 2")  # the newest again
+            else:
+                self.shell("input keyevent KEYCODE_MENU; sleep 1")  # leaves the enlarged photo
+            self.shell("input keyevent KEYCODE_HELP; sleep 1.5; input keyevent KEYCODE_DPAD_UP KEYCODE_DPAD_CENTER")
+            if not self.soon(lambda: len(fresh()) == len(ends) * (photos - i - 1), 15):
+                faults.append(f"after deleting {i + 1}: {sorted(fresh())}")
+        return self.say(case, faults)
+
+    def raw(self):
+        return self.with_raw("raw", 301, [".dng"])
+
+    def rawjpeg(self):
+        return self.with_raw("rawjpeg", 302, [".dng", ".jpg"])
+
+    def rawrow(self):
+        return self.with_raw("rawrow", 302, [".dng", ".jpg"], 3)
+
     def run(self, case):
         keys, want, *more = CASES[case]
         presses, scene = more + [1, None][len(more):]
@@ -858,7 +940,7 @@ class Machine:
 if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
-    m.android(f"pm grant {APP} android.permission.CAMERA")
+    m.android("; ".join(f"pm grant {APP} android.permission.{p}" for p in ("CAMERA", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO")))
     results = [m.focused(c) if c in FOCUS else m.run(c) if c in CASES else movie_test.CASES[c](m) if c in movie_test.CASES else getattr(m, c.replace("-", "_"))() for c in sys.argv[2:] or [*CASES, *FOCUS, *OTHERS, *movie_test.CASES]]
     print(f"{sum(results)} of {len(results)} good")
     sys.exit(not all(results))

@@ -9,6 +9,7 @@
  */
 #include "photo.h"
 #include "glass.h"
+#include "dng.h"
 #include "people.h"
 #include "follow.h"
 
@@ -29,6 +30,8 @@ static void folder_prepare(int shutter)
 	int fd;
 
 	mkdir(FOLDER, 0755);
+	mkdir(FOLDER "/raw", 0777);
+	chmod(FOLDER "/raw", 0777);	/* the app deletes what it has saved */
 	fd = open(FOLDER "/live", O_RDWR | O_CREAT, 0666);	/* the camera service may have it open: without a moment of size 0, which would end that program */
 	if (fd < 0 || syscall(__NR_fchmod, fd, 0666) || ftruncate(fd, size))
 		stop("no room for the shared pictures", errno, 0);
@@ -167,25 +170,51 @@ static int hdr_deliver(void)
 	return 0;
 }
 
+/* The raw picture, out of the place where the next photo puts its own. That one waits for picture_jpeg(), so this comes first. */
+static const unsigned int *raw_keep(void)
+{
+	enum { SIZE = RAW_LINES * RAW_STRIDE };
+	unsigned int *copy = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	if (copy == MAP_FAILED)
+		return 0;
+	copy_lines(copy, picture_memory(RAW_AT, (SIZE + 4095) & ~4095u), SIZE);
+	return copy;
+}
+
 /* Makes the file of a photo, after those of the photos before it. */
 static int deliver(unsigned int number, const struct exif *e, const struct live_wish *w, volatile struct place *place)
 {
 	unsigned char *file = room(JPEG_ROOM);
-	unsigned int begin = now_us(), size, at = 0;
+	const unsigned int *raw = w->raw ? raw_keep() : 0;
+	unsigned int begin = now_us(), size, at = 0, lines = w->lines == LINES_16_9 ? w->lines : HEIGHT;
 	static struct style style;
 	char name[40];
 	int fd;
 
 	photo_style = style_make(&style, w) ? &style : 0;
 	use_cores(7);
-	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, w->lines == LINES_16_9 ? w->lines : HEIGHT, w->half <= 2 ? w->half : 0, place);
+	snprintf(name, sizeof(name), FOLDER "/raw/%u.dng", number % LIVE_PHOTOS);
+	unlink(name);
+	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, lines, w->raw == RAW_ALONE ? 1 : w->half <= 2 ? w->half : 0, place);
 	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	for (int n; at < size && (n = write(fd, file + at, size - at)) > 0;)
 		at += n;
 	close(fd);
 	printf("photo %u: %u of %u bytes, finished after %u ms, %s\n", number, at, size, (now_us() - begin) / 1000, place->leave ? "from a copy" : "without a copy");
 	snprintf(name, sizeof(name), FOLDER "/photo-%u.jpg", number % LIVE_PHOTOS);
-	return !size || at < size || syscall(__NR_rename, FOLDER "/new", name);
+	if (!size || at < size || syscall(__NR_rename, FOLDER "/new", name))
+		return 1;
+	if (!w->raw)
+		return 0;
+	begin = now_us();
+	at = raw ? dng_write(FOLDER "/raw/new", raw, e, photo_used.white, photo_used.beyond, lines, file, size) : 0;
+	printf("photo %u: %u bytes with the raw picture, made in %u ms\n", number, at, (now_us() - begin) / 1000);
+	snprintf(name, sizeof(name), FOLDER "/raw/%u.dng", number % LIVE_PHOTOS);
+	if (at && !syscall(__NR_rename, FOLDER "/raw/new", name))
+		return 0;
+	unlink(FOLDER "/raw/new");
+	return w->raw == RAW_ALONE;	/* a JPEG photo without its raw picture is better than none. The app sees that the file is missing */
 }
 
 /* Android has hundreds of threads. Go before all of them on this core, or most of the sensor's pictures are lost. Processes that start from here are ordinary ones. */
@@ -409,6 +438,8 @@ int main(int argc, char **argv)
 		__sync_synchronize();
 		for (unsigned int i = 0; i < sizeof(photo) / 4; i++)
 			((unsigned int *)&photo)[i] = ((const volatile unsigned int *)&shared->photo[number % LIVE_PHOTOS])[i];
+		if (photo.raw && photo.range >= RANGE_HDR)	/* three raw pictures do not make one */
+			photo.range = RANGE_OFF;
 		if (!parts)
 			parts = hdr_begin(photo.range, l.meter.bars);
 		hdr.left = --parts;

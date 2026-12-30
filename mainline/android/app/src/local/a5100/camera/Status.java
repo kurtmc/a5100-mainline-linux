@@ -51,14 +51,15 @@ final class Status extends View {
     }
 
     /** A photo was saved. */
-    void saved(int bytes) {
+    void saved(long bytes) {
         real = (3 * real + bytes / expected()) / 4;
         if (on) start();
     }
 
-    /** The size of a photo's file with the settings of now. The scene makes it half or twice as much. */
+    /** The size of a photo's files with the settings of now. The scene makes it half or twice as much. A raw picture has the JPEG file in it, too: Dng.java. */
     private float expected() {
-        return 24e6f * (settings.size.value() == 0 ? 1 : .25f) * (settings.shape.value() == 0 ? 1 : .84f) * (settings.quality.value() > 90 ? .4f : .2f);
+        float jpeg = 24e6f * (settings.size.value() == 0 ? 1 : .25f) * (settings.shape.value() == 0 ? 1 : .84f) * (settings.quality.value() > 90 ? .4f : .2f);
+        return settings.raw() == Settings.RAW_ALONE ? 22e6f : settings.raw() == Settings.RAW_AND_JPEG ? 20e6f + 2 * jpeg : jpeg;
     }
 
     private void ask() {

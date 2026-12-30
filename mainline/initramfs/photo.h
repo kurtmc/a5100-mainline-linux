@@ -91,6 +91,8 @@ static int photo_take(struct live *l, const struct photo_lists *p, const struct 
 	return failed;
 }
 
+static struct { struct white white; int beyond; } photo_used;	/* what the last photo got, for dng.h: a raw picture has neither in it. beyond: the light that the development adds, in light.h's steps */
+
 /* Set the lists to what the photographer wants, and to the light and the white balance that live view found, then take the photo. */
 static int photo_take_automatic(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
 {
@@ -124,6 +126,8 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 	if (l->lens && l->lens->focal_least == 160 && l->lens->focal_most == 500)
 		facts.lens = "E PZ 16-50mm F3.5-5.6 OSS";
 	exif_make(e, time(0), &facts);
+	photo_used.white = white;
+	photo_used.beyond = gain_beyond(x.gain);
 	photo_white(capture, white);
 	photo_white(&p->develop, white);
 	photo_white(&p->back, live_gains(l));

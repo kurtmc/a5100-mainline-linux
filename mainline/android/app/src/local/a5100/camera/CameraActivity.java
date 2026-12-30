@@ -38,7 +38,10 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
@@ -62,6 +65,13 @@ import java.util.Locale;
 public class CameraActivity extends Activity implements SurfaceHolder.Callback, Movie.Owner {
     static final String TAG = "a5100";
     static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
+    private static final String RAW_FILES = "/dev/a5100/raw"; // mainline/android/camera/shared.h
+
+    static { // raw pictures that this app did not come to save when it was ended. They lie in memory
+        File[] left = new File(RAW_FILES).listFiles();
+        if (left != null) for (File f : left) f.delete();
+    }
+
     private static final int FAST_IN = 202, FAST_OUT = 203; // the zoom lever pushed all the way, see keys-zoom.kl
     private static final long LATE = 200, SAVE_AFTER = 3000; // ms
     private static final int HELD_LONG = 10; // repeats, 20 of them come in a second
@@ -646,42 +656,72 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         proceed();
     }
 
-    /** Writes the photo into Android's photo collection, where Google Photos finds it. Runs beside live view. */
+    /** Writes the photo into Android's photo collection, where Google Photos finds it. Runs beside live view. If a raw picture was wanted, it is a file already, and the camera service says behind the JPEG data which one. */
     private void save(ImageReader reader) {
-        Uri uri = null;
         try (Image image = reader.acquireNextImage()) {
             if (image == null) return;
             ByteBuffer jpeg = image.getPlanes()[0].getBuffer();
-            ContentValues v = new ContentValues();
-            v.put(MediaStore.Images.Media.DISPLAY_NAME, "A5100_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date()) + ".jpg");
-            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/Camera");
-            v.put(MediaStore.Images.Media.IS_PENDING, 1);
-            uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-            byte[] bytes = new byte[jpeg.remaining()];
+            int end = jpeg.remaining() - 5;
+            boolean noted = end > 0 && jpeg.get(end) == 'R' && jpeg.get(end + 1) == 'A' && jpeg.get(end + 2) == 'W';
+            int raw = noted ? jpeg.get(end + 3) - '0' : 0;
+            byte[] bytes = new byte[noted ? end : end + 5];
             jpeg.get(bytes);
-            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                out.write(bytes);
+            String name = "A5100_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+            long size = raw == Settings.RAW_ALONE ? 0 : bytes.length;
+            if (raw != Settings.RAW_ALONE) lastPhoto = keep(name + ".jpg", "image/jpeg", new ByteArrayInputStream(bytes));
+            if (raw != 0) {
+                File file = new File(RAW_FILES, jpeg.get(end + 4) - '0' + ".dng");
+                try {
+                    size += file.length();
+                    Uri uri = keep(name + ".dng", "image/x-adobe-dng", new FileInputStream(file));
+                    if (raw == Settings.RAW_ALONE) lastPhoto = uri;
+                } catch (IOException | RuntimeException e) {
+                    if (raw == Settings.RAW_ALONE) throw e;
+                    Log.e(TAG, "only the JPEG file is saved", e);
+                    column.say("RAW not saved");
+                } finally {
+                    file.delete(); // it lies in memory
+                }
             }
-            ContentValues done = new ContentValues();
-            done.put(MediaStore.Images.Media.IS_PENDING, 0);
-            getContentResolver().update(uri, done, null, null);
-            Log.i(TAG, "saved " + bytes.length + " bytes as " + uri);
-            lastPhoto = uri;
-            saved(bytes);
+            saved(bytes, size);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "not saved", e);
-            if (uri != null) getContentResolver().delete(uri, null, null);
             column.say("not saved");
         }
         main.post(this::finished);
     }
 
+    /** One file for the collection. Nobody sees it before it is complete, and nothing is left of it if that fails. */
+    private Uri keep(String name, String type, InputStream from) throws IOException {
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+        v.put(MediaStore.Images.Media.MIME_TYPE, type);
+        v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/Camera");
+        v.put(MediaStore.Images.Media.IS_PENDING, 1);
+        Uri uri = null;
+        try (InputStream in = from) {
+            uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            long size = 0;
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                byte[] part = new byte[1 << 16];
+                for (int n; (n = in.read(part)) > 0; size += n) out.write(part, 0, n);
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+            Log.i(TAG, "saved " + size + " bytes as " + uri);
+            return uri;
+        } catch (IOException | RuntimeException e) {
+            if (uri != null) getContentResolver().delete(uri, null, null);
+            throw e;
+        }
+    }
+
     /** Shows it. If that fails, the photo stays: save() deletes only what is not complete. */
-    private void saved(byte[] jpeg) {
+    private void saved(byte[] jpeg, long size) {
         try {
             column.last(small(jpeg));
-            status.saved(jpeg.length);
+            status.saved(size);
             if (settings.review.value() > 0) review(jpeg);
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "saved, but it cannot be shown", e);

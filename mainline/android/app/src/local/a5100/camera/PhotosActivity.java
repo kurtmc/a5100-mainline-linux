@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -316,8 +317,9 @@ public class PhotosActivity extends Activity {
                 for (Shot s : gone) {
                     try {
                         if (files.delete(s.uri, Shot.MINE + " AND " + Shot.KEPT + "=0", null) == 0) stay++;
+                        else if (s.raw != null) files.delete(s.raw, Shot.MINE + " AND " + Shot.KEPT + "=0", null);
                     } catch (SecurityException e) {
-                        if (isFree(s.uri)) foreign.add(s.uri);
+                        if (isFree(s.uri)) foreign.addAll(s.raw == null ? Collections.singletonList(s.uri) : Arrays.asList(s.uri, s.raw));
                         else stay++;
                     } catch (RuntimeException e) {
                         Log.w(CameraActivity.TAG, "cannot delete " + s.name, e);
@@ -360,6 +362,7 @@ public class PhotosActivity extends Activity {
                     try {
                         if (files.update(s.uri, v, Shot.MINE, null) > 0) s.kept = yes;
                         else failed++;
+                        if (s.raw != null) files.update(s.raw, v, Shot.MINE, null);
                     } catch (RuntimeException e) {
                         Log.w(CameraActivity.TAG, "cannot protect " + s.name, e);
                         failed++;
@@ -699,9 +702,14 @@ public class PhotosActivity extends Activity {
 
         /** The whole file, if our camera has written it. Null for others. */
         private static Quarters quarters(Shot s, ParcelFileDescriptor f) throws IOException {
+            FileInputStream in = new FileInputStream(f.getFileDescriptor());
+            if (s.isRaw()) {
+                byte[] inside = Dng.jpeg(in.getChannel());
+                in.getChannel().position(0);
+                return inside == null ? null : Quarters.of(inside);
+            }
             if (!s.type.equals("image/jpeg")) return null;
             byte[] b = new byte[(int) f.getStatSize()];
-            FileInputStream in = new FileInputStream(f.getFileDescriptor());
             for (int at = 0, n; at < b.length; at += n) if ((n = in.read(b, at, b.length - at)) <= 0) throw new IOException("the file ends early");
             in.getChannel().position(0);
             return Quarters.of(b);
@@ -899,7 +907,7 @@ public class PhotosActivity extends Activity {
                 if (s.facts == null && !s.movie) askFacts(s);
                 box(c, 0, 0, getWidth(), FOOT, SHADE);
                 words(c, (open + 1) + "/" + n + "     " + s.name, 10, 18, Paint.Align.LEFT);
-                words(c, s.width + "x" + s.height, getWidth() - 10, 18, Paint.Align.RIGHT);
+                words(c, s.quality() + s.width + "x" + s.height, getWidth() - 10, 18, Paint.Align.RIGHT);
                 if (s.kept) key(c, getWidth() - 116, 4, 18);
                 foot(c, s.movie ? Player.time(s.length) : s.facts[0] + "   " + s.facts[1].split("   ")[0], TIME.format(s.taken));
             }
@@ -937,7 +945,7 @@ public class PhotosActivity extends Activity {
             words(c, s.facts[2], 10, 304, Paint.Align.LEFT);
             words(c, s.facts[1], 10, 326, Paint.Align.LEFT);
             words(c, TIME.format(s.taken), getWidth() - 10, 282, Paint.Align.RIGHT);
-            words(c, s.width + "x" + s.height, getWidth() - 10, 304, Paint.Align.RIGHT);
+            words(c, s.quality() + s.width + "x" + s.height, getWidth() - 10, 304, Paint.Align.RIGHT);
             words(c, s.name, getWidth() - 10, 326, Paint.Align.RIGHT);
             words(c, (open + 1) + "/" + all.size(), 10, 348, Paint.Align.LEFT);
             if (s.kept) key(c, getWidth() - 28, 334, 18);

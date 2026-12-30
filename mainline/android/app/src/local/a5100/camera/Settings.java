@@ -23,6 +23,7 @@ final class Settings {
     static final CaptureRequest.Key<Integer> ISO = new CaptureRequest.Key<>("local.a5100.iso", Integer.class), KELVIN = new CaptureRequest.Key<>("local.a5100.kelvin", Integer.class),
             METERING = new CaptureRequest.Key<>("local.a5100.metering", Integer.class), ZOOM = new CaptureRequest.Key<>("local.a5100.zoom", Integer.class), LINES = new CaptureRequest.Key<>("local.a5100.lines", Integer.class),
             PEAKING = new CaptureRequest.Key<>("local.a5100.peaking", Integer.class), CLOSER = new CaptureRequest.Key<>("local.a5100.closer", Integer.class), HALF = new CaptureRequest.Key<>("local.a5100.half", Integer.class);
+    static final CaptureRequest.Key<Integer> RAW = new CaptureRequest.Key<>("local.a5100.raw", Integer.class);
     static final CaptureRequest.Key<Integer> FOCUS_EARLY = new CaptureRequest.Key<>("local.a5100.focusEarly", Integer.class);
     static final CaptureRequest.Key<Integer> LOCK_ON = new CaptureRequest.Key<>("local.a5100.lockOn", Integer.class);
     static final CaptureResult.Key<int[]> LOCKED = new CaptureResult.Key<>("local.a5100.locked", int[].class); // its number, or 0 if it is lost, then its middle and width
@@ -55,6 +56,8 @@ final class Settings {
     static final int PLAIN = 0, DETAILS = 1, HISTOGRAM = 2;
     static final int HDR = 10; // HDR + n: three photos, n stops between the first and the last, put together by the camera program
     static final int GRAPHIC = 3;
+    static final int RAW_ALONE = 1, RAW_AND_JPEG = 2; // RAW_ in mainline/android/camera/shared.h
+    private static final int BEST = 95, QUALITY_RAW = 300; // of the JPEG file. QUALITY_RAW + RAW_: with a raw picture
     static final int TOUCH_NOTHING = 0, TOUCH_FOCUS = 1, TOUCH_SHUTTER = 2;
     private static final int BEYOND = 101; // zebra 100+
 
@@ -200,7 +203,7 @@ final class Settings {
         movie = add("movie", "Record Setting", new int[] {10, 5}, new String[] {"25p 10M", "25p 5M"}, 10); // Mbit/s at most
         audio = add("audio", "Audio Recording", new int[] {0, 1}, new String[] {"Off", "On"}, 1);
         size = add("size", "Image size", new int[] {0, 2, 1}, new String[] {"L 24M", "M 12M", "S 6M"}, 0);
-        quality = add("quality", "Quality", new int[] {95, 85}, new String[] {"Fine", "Standard"}, 95);
+        quality = add("quality", "Quality", new int[] {QUALITY_RAW + RAW_ALONE, QUALITY_RAW + RAW_AND_JPEG, BEST, 85}, new String[] {"RAW", "RAW & JPEG", "Fine", "Standard"}, BEST);
         zebra = add("zebra", "Zebra", new int[] {0, 70, 75, 80, 85, 90, 95, 100, BEYOND}, new String[] {"Off", "70", "75", "80", "85", "90", "95", "100", "100+"}, 0);
         zebra.on(CUSTOM, 1, 1);
         assistTime = add("assistTime", "Focus Magnif. Time", new int[] {2, 5, 0}, new String[] {"2 Sec", "5 Sec", "No Limit"}, 2);
@@ -284,6 +287,8 @@ final class Settings {
     /** After the mode, the scene or HDR changed: what the photographer cannot choose now. */
     void preset() {
         Scene.preset(scene(), this);
+        range.hold(raw() != 0 && range.own() >= HDR ? 0 : Setting.FREE); // three raw pictures do not make one
+        looks.effect.hold(raw() != 0 && looks.effect.own() != 0 ? 0 : Setting.FREE); // Sony's software has no effects with RAW
         if (counts(range) && range.value() >= HDR && (drive.own() == Drive.MANY || drive.own() >= Drive.BRACKET)) drive.hold(Drive.ONE); // each photo is made of three
     }
 
@@ -370,8 +375,14 @@ final class Settings {
         if (s == peaking || s == assist) return canFocus && (focus.value() == FOCUS_BY_HAND || focus.value() == FOCUS_DMF);
         if (s == peakingColour) return counts(peaking) && peaking.value() != 0;
         if (s == flash) return canFlash && !(counts(range) && range.value() >= HDR); // it would not light all three photos
+        if (s == size) return raw() != RAW_ALONE; // a raw picture has all of the sensor
         if (s == flashMore) return m != AUTO && m != SCENE && counts(flash) && flash.value() != FLASH_OFF;
         return true;
+    }
+
+    /** What the photo becomes besides a JPEG file, or instead of one: RAW_, or 0. */
+    int raw() {
+        return Math.max(0, quality.value() - QUALITY_RAW);
     }
 
     /** What the screen says about the flash. ready: FLASH_READY */
@@ -421,8 +432,9 @@ final class Settings {
         b.set(NOISE, counts(noise) ? noise.value() : 2);
         b.set(RANGE, counts(range) ? range.value() : 0);
         b.set(LINES, shape.value());
-        b.set(HALF, size.value());
-        b.set(CaptureRequest.JPEG_QUALITY, (byte) quality.value());
+        b.set(HALF, counts(size) ? size.value() : 0);
+        b.set(CaptureRequest.JPEG_QUALITY, (byte) Math.min(BEST, quality.value()));
+        b.set(RAW, raw());
         b.set(PEAKING, counts(peakingColour) && (focus.value() == FOCUS_BY_HAND || correcting) ? peaking.value() << 24 | peakingColour.value() : 0);
         b.set(ZEBRA, zebra.value() == 0 ? 0 : zebra.value() == BEYOND ? 252 : 16 + 219 * zebra.value() / 100); // how bright, 0 to 255. 100 is the white of video, 100+ what the photo will not tell from white
         b.set(CLOSER, closer > 1 ? closer << 24 | closerX << 12 | closerY : 0);

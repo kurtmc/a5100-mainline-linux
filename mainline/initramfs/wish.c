@@ -18,7 +18,9 @@ static const struct { const char *name; unsigned int at; } fields[] = {
 	F(range),
 	F(focus), F(distance), F(focus_x), F(focus_y), F(focus_size), F(focus_start), F(focus_stop),
 	F(focus_high), F(focus_on), F(focus_early), F(faces), F(lock), F(lock_x), F(lock_y), F(focus_by),
-	F(flash), F(zoom), F(quality), F(lines), F(half), F(closer), F(closer_x), F(closer_y),
+	F(flash), F(zoom), F(quality),
+	F(raw),
+	F(lines), F(half), F(closer), F(closer_x), F(closer_y),
 	F(warmer), F(time_first), F(time_most),
 	F(flash_more),
 };

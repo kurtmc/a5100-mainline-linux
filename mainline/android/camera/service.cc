@@ -71,6 +71,7 @@ static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AW
 enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN,
     OWN_LOOK,  // Creative Style, contrast, saturation, sharpness, Picture Effect
     OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER,
+    OWN_RAW,
     OWN_WHITE, OWN_WHITE_MEASURED,
     OWN_ISO_LEAST, OWN_ISO_MOST,
     OWN_NOISE,
@@ -85,6 +86,7 @@ static const struct { const char* name; int type; char use; } OWN[] = {  // use:
     {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'},
     {"look", TYPE_INT32, 'q'},
     {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'}, {"lines", TYPE_INT32, 'q'}, {"half", TYPE_INT32, 'q'}, {"peaking", TYPE_INT32, 'q'}, {"closer", TYPE_INT32, 'q'},
+    {"raw", TYPE_INT32, 'q'},  // RAW_ in shared.h
     {"white", TYPE_INT32, 'q'}, {"whiteMeasured", TYPE_INT32, 'r'},  // gains for red and blue, steps to amber and to green, a new number to measure. The answer: that number, red, blue
     {"isoLeast", TYPE_INT32, 'q'}, {"isoMost", TYPE_INT32, 'q'},
     {"noise", TYPE_INT32, 'q'},
@@ -276,6 +278,7 @@ static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     p.set<int32_t>(OWN_RANGE, {RANGE_OFF});
     for (uint32_t t : {OWN_WARMER, OWN_TIME_FIRST, OWN_TIME_MOST}) p.set<int32_t>(t, {0});
     p.set<float>(OWN_APERTURE, {0});
+    p.set<int32_t>(OWN_RAW, {RAW_NONE});
     p.set<int32_t>(OWN_WHITE, {0, 0, 0, 0, 0});
     p.set<int32_t>(OWN_ZEBRA, {0});
     for (uint32_t t : {OWN_FLASH_SLOW, OWN_FLASH_MORE}) p.set<int32_t>(t, {0});
@@ -393,6 +396,12 @@ class Hardware {
         for (ssize_t n; got < room && (n = read(fd, to + got, room - got)) > 0;) got += n;
         close(fd);
         unlink(file(number).c_str());  // it lies in memory
+        if (int raw = shared->photo[number % LIVE_PHOTOS].raw) {  // A note for our app, behind the end of the picture: what it has asked for, and which file is the raw picture. The app takes that itself, because no buffer of Android has room for it
+            const uint8_t note[] = {'R', 'A', 'W', uint8_t('0' + raw), uint8_t('0' + number % LIVE_PHOTOS)};
+            if (got + int(sizeof note) >= room) return -1;
+            memcpy(to + got, note, sizeof note);
+            got += sizeof note;
+        }
         return got && got < room ? got : -1;
     }
     static std::string file(unsigned number) { return FOLDER "photo-" + std::to_string(number % LIVE_PHOTOS) + ".jpg"; }
@@ -483,6 +492,7 @@ static live_wish wish_of(const Settings& s, const live_wish& before, const live_
     int closer = s.get<int32_t>(OWN_CLOSER, 0);  // how much << 24, across << 12, down
     w.closer = closer >> 24, w.closer_x = closer >> 12 & 0xfff, w.closer_y = closer & 0xfff;
     w.quality = s.get<uint8_t>(ANDROID_JPEG_QUALITY, 95);
+    w.raw = s.get<int32_t>(OWN_RAW, RAW_NONE);
     return w;
 }
 

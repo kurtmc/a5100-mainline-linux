@@ -3,6 +3,7 @@
  * Photos are taken while the files of the photos before them are still made, as serve.c does it.
  * Live view is a grey ramp with coloured bars below it and a white bar that moves one step to the right with every picture. The steps are 16 pixels.
  * The scene looks as described if the sensor gets LIGHT us of light at ISO 100 and f/1, and brighter or darker with more or less. Its lamp has 5200 K. Everything is 1 m away, so the picture is only sharp if the lens is set to that.
+ * With PHOTO.jpg goes PHOTO.dng, for photos with a raw picture (tools/dng_test.c).
  * A file /dev/a5100/scene changes that: LIGHT, thousandths of the picture that move, thirds of a stop that the middle is darker, and the distance in thousandths of a dioptre.
  * The focus follows if it should: the scene moves 3 s after half a press.
  * With a file /dev/a5100/face, "X Y HALF-WIDTH" in points of live view, there is a drawn face, which is found as on the camera.
@@ -27,18 +28,30 @@ enum { W = 640, H = 360 };
 static int here = 1000;
 static const uint8_t bars[8][3] = { {235, 128, 128}, {210, 16, 146}, {170, 166, 16}, {145, 54, 34}, {106, 202, 222}, {81, 90, 240}, {41, 240, 110}, {16, 128, 128} };	/* Y U V of white, yellow, cyan, green, magenta, red, blue, black */
 
-static int give(const char *photo, unsigned number)
+static int give(const char *photo, const char *name)
 {
 	static char part[1 << 16];
-	char name[40];
 	int from = open(photo, O_RDONLY), to = open("/dev/a5100/new", O_WRONLY | O_CREAT | O_TRUNC, 0644), n;
 
 	while (from >= 0 && to >= 0 && (n = read(from, part, sizeof(part))) > 0)
 		if (write(to, part, n) != n)
 			break;
 	close(from); close(to);
-	snprintf(name, sizeof(name), "/dev/a5100/photo-%u.jpg", number % LIVE_PHOTOS);
 	return from < 0 || to < 0 || n || rename("/dev/a5100/new", name);
+}
+
+/* The files of a photo. A raw picture lies beside the photo that this program was started with. */
+static int give_all(const char *photo, unsigned number, unsigned raw)
+{
+	char name[40], from[200];
+	int bad;
+
+	snprintf(name, sizeof(name), "/dev/a5100/photo-%u.jpg", number % LIVE_PHOTOS);
+	bad = give(photo, name);
+	snprintf(name, sizeof(name), "/dev/a5100/raw/%u.dng", number % LIVE_PHOTOS);
+	unlink(name);
+	snprintf(from, sizeof(from), "%.*s.dng", (int)strlen(photo) - 4, photo);
+	return bad || (raw && give(from, name) && raw == RAW_ALONE);
 }
 
 static unsigned now_ms(void)
@@ -139,6 +152,8 @@ int main(int n, char **a)
 		return 2;
 	setlinebuf(stdout);
 	mkdir("/dev/a5100", 0755);	/* a RAM disk */
+	mkdir("/dev/a5100/raw", 0777);
+	chmod("/dev/a5100/raw", 0777);
 	fd = open("/dev/a5100/live", O_RDWR | O_CREAT | O_TRUNC, 0666);
 	if (fd < 0 || fchmod(fd, 0666) || ftruncate(fd, size) || (l = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED)
 		return printf("cannot make the shared file: %s\n", strerror(errno)), 1;
@@ -169,7 +184,7 @@ int main(int n, char **a)
 		if (l->photo_done != l->photo_taken && (int)(now_ms() - finished[(l->photo_done + 1) % LIVE_PHOTOS]) >= 0) {	/* before the next photo, so that a photo is seen as late as it may come */
 			unsigned number = l->photo_done + 1;
 
-			if (give(a[1], number))
+			if (give_all(a[1], number, l->photo[number % LIVE_PHOTOS].raw))
 				l->photo_error[number % LIVE_PHOTOS] = number;
 			l->photo_done = number;
 		}
@@ -180,6 +195,7 @@ int main(int n, char **a)
 			memcpy(&photo, (void *)&l->photo[number % LIVE_PHOTOS], sizeof(photo));
 			e = decide(&photo, need, l, &off);
 			printf("photo %u: %u us, ISO %u, f/%u, %d thirds off, white %u, flash %u, quality %u, distance %d, lines %u, half %u, focus at %u %u\n", number, amount(e.time), ISO(e.gain), aperture_name(e.aperture), thirds(off), photo.kelvin, photo.flash, photo.quality, distance, photo.lines, photo.half, photo.focus_x, photo.focus_y);
+			printf("photo %u raw: %u\n", number, photo.raw);
 			printf("photo %u looks: style %u, contrast %d, saturation %d, sharpness %d, effect %u\n", number, photo.style, photo.contrast, photo.saturation, photo.sharpness, photo.effect);
 			printf("photo %u light: noise %u, range %u\n", number, photo.noise, photo.range);
 			printf("photo %u measure: red %u, blue %u, amber %d, green %d\n", number, white_wished(&photo, found).red, white_wished(&photo, found).blue, photo.white_amber, photo.white_green);
