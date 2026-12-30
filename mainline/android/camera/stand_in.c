@@ -238,7 +238,7 @@ int main(int n, char **a)
 			focus_from = now_ms();
 			l->state.focus = FOCUS_SEARCHES;
 		}
-		if (l->state.focus == FOCUS_SEARCHES && now_ms() - focus_from > 600) {
+		if (l->state.focus == FOCUS_SEARCHES && now_ms() - focus_from > (moved ? 3000 : 600)) {	/* moved: the app has to see a picture with this state, and a busy machine makes less than two in a second */
 			int found = wish.focus_x >= 500 || wish.focus_y >= 500;
 
 			distance = found_at = found ? here : 0;
