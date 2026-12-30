@@ -194,11 +194,31 @@ static void jpeg_block(struct jpeg *j, const short *t, int colour, int *last)
 		jpeg_bits(j, j->ac[colour].code[0], j->ac[colour].length[0]);
 }
 
-/* Everything before the picture. e: what the file says about the photo, or 0. interval: how many blocks of 16x8 pixels a part has, 0 if the picture is not in parts. */
-static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, unsigned int quality, const struct exif *e, unsigned int interval)
+/* What jpeg_lines needs. quality: 1 to 100 */
+static void jpeg_tables(struct jpeg *j, unsigned int quality)
 {
 	unsigned int scale = quality < 50 ? divide(5000, quality) : 200 - 2 * quality;
 
+	for (int t = 0; t < 2; t++) {
+		for (int i = 0; i < 64; i++) {
+			unsigned int v = divide(jpeg_quant[t][i] * scale + 50, 100), k = (i & 7) << 3 | i >> 3;
+
+			j->quant[t][i] = v = v < 1 ? 1 : v > 255 ? 255 : v;
+			j->inverse[t][k] = divide((1 << 20) + v - 1, v);
+			j->half[t][k] = v << 15;
+			j->bound[t][k] = (v << 16) - 2;
+		}
+		jpeg_codes(jpeg_dc[t], j->dc[t].code, j->dc[t].length);
+		jpeg_codes(jpeg_ac[t], j->ac[t].code, j->ac[t].length);
+	}
+	for (int i = 0; i < 64; i++)
+		j->place[(jpeg_order[i] & 7) << 3 | jpeg_order[i] >> 3] = i;
+}
+
+/* Everything before the picture. e: what the file says about the photo, or 0. interval: how many blocks of 16x8 pixels a part has, 0 if the picture is not in parts. */
+static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, unsigned int quality, const struct exif *e, unsigned int interval)
+{
+	jpeg_tables(j, quality);
 	jpeg_word(j, 0xffd8);
 	jpeg_word(j, e ? 0xffe1 : 0xffe0);
 	jpeg_word(j, e ? e->size + e->small_size + 8 : 16);
@@ -212,19 +232,8 @@ static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, u
 		jpeg_word(j, 0xffdb);
 		jpeg_word(j, 67);
 		jpeg_byte(j, t);
-		for (int i = 0; i < 64; i++) {
-			unsigned int v = divide(jpeg_quant[t][i] * scale + 50, 100), k;
-
-			j->quant[t][i] = v = v < 1 ? 1 : v > 255 ? 255 : v;
-			k = (i & 7) << 3 | i >> 3;
-			j->inverse[t][k] = divide((1 << 20) + v - 1, v);
-			j->half[t][k] = v << 15;
-			j->bound[t][k] = (v << 16) - 2;
-		}
-		for (int i = 0; i < 64; i++) {
+		for (int i = 0; i < 64; i++)
 			jpeg_byte(j, j->quant[t][jpeg_order[i]]);
-			j->place[(jpeg_order[i] & 7) << 3 | jpeg_order[i] >> 3] = i;
-		}
 	}
 	jpeg_word(j, 0xffc0);
 	jpeg_word(j, 17);
@@ -246,10 +255,6 @@ static void jpeg_head(struct jpeg *j, unsigned int width, unsigned int height, u
 		jpeg_byte(j, (t & 1) << 4 | t >> 1);
 		for (unsigned int i = 0; i < n; i++)
 			jpeg_byte(j, table[i]);
-	}
-	for (int t = 0; t < 2; t++) {
-		jpeg_codes(jpeg_dc[t], j->dc[t].code, j->dc[t].length);
-		jpeg_codes(jpeg_ac[t], j->ac[t].code, j->ac[t].length);
 	}
 	if (interval) {
 		jpeg_word(j, 0xffdd);

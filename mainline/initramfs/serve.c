@@ -1,10 +1,11 @@
 /*
- * serve LISTS [PICTURES] [flash=WHAT] [shutter=US]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
+ * serve LISTS [PICTURES] [flash=WHAT] [shutter=US] [cores=MASK]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
  * Live view runs while somebody asks for pictures. LISTS is a directory with the files of tools/still_replay.py, for full-size photos.
  * Photos wait for their files in a queue (queue.h), so the next one can be taken before. In between live view shows at least so many PICTURES: BETWEEN, if they are not given.
  * flash: off, as without it. up: the power chip hears that the flash is up when the photographer wants it, nothing more. charge: the flash is charged when the photographer wants it, but photos are taken without it. signal: that, and 100 signals for the pre-flash that the power chip ignores.
  * low: photos with the flash as weak as it can be. on: photos with the flash (strobe.h).
  * shutter: photos with more light than that get the electronic shutter. Without it SHUTTER_PROVED is the limit.
+ * cores: where the photos' files are made, 15 for all four cores. 7 leaves the one that follows the sensor alone.
  *
  * Five processes, six with the flash: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), the fourth looks for faces (people.h), and some more make each photo's file.
  */
@@ -24,6 +25,7 @@ static volatile struct live_shared *shared;
 static volatile struct glass *glass;
 static struct queue queue;
 static int saving;	/* the process that keeps one of the photos for HDR (hdr.h) */
+static unsigned int file_cores = 15;	/* this process goes before all others on its core, so it loses nothing to them there */
 
 static void folder_prepare(int shutter)
 {
@@ -167,7 +169,6 @@ static int hdr_deliver(void)
 {
 	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
 
-	use_cores(7);
 	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
 	hdr_keep(p);
@@ -189,30 +190,30 @@ static const unsigned int *raw_keep(void)
 /* Makes the file of a photo, after those of the photos before it. */
 static int deliver(unsigned int number, const struct exif *e, const struct live_wish *w, volatile struct place *place)
 {
-	unsigned char *file = room(JPEG_ROOM);
 	const unsigned int *raw = w->raw ? raw_keep() : 0;
-	unsigned int begin = now_us(), size, at = 0, lines = w->lines == LINES_16_9 ? w->lines : HEIGHT;
+	unsigned int begin = now_us(), size, at, lines = w->lines == LINES_16_9 ? w->lines : HEIGHT;
+	struct target file = { .room = JPEG_ROOM };
 	static struct style style;
-	char name[40];
-	int fd;
+	const unsigned char *jpeg;
+	char name[40], new[40];	/* new: the next photo's file can begin before this one is finished */
 
+	snprintf(new, sizeof(new), FOLDER "/new-%u", number % LIVE_PHOTOS);
+	file.file = open(new, O_RDWR | O_CREAT | O_TRUNC, 0644);
 	photo_style = style_make(&style, w) ? &style : 0;
-	use_cores(7);
 	snprintf(name, sizeof(name), FOLDER "/raw/%u.dng", number % LIVE_PHOTOS);
 	unlink(name);
-	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, lines, w->raw == RAW_ALONE ? 1 : w->half <= 2 ? w->half : 0, place);
-	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	for (int n; at < size && (n = write(fd, file + at, size - at)) > 0;)
-		at += n;
-	close(fd);
-	printf("photo %u: %u of %u bytes, finished after %u ms, %s\n", number, at, size, (now_us() - begin) / 1000, place->leave ? "from a copy" : "without a copy");
+	size = file.file > 0 ? picture_file(&file, w->quality ? w->quality : 95, e, lines, w->raw == RAW_ALONE ? 1 : w->half <= 2 ? w->half : 0, place) : 0;
+	printf("photo %u: %u bytes, finished after %u ms, %s\n", number, size, (now_us() - begin) / 1000, place->leave ? "from a copy" : "without a copy");
 	snprintf(name, sizeof(name), FOLDER "/photo-%u.jpg", number % LIVE_PHOTOS);
-	if (!size || at < size || syscall(__NR_rename, FOLDER "/new", name))
+	if (!size || syscall(__NR_rename, new, name)) {
+		unlink(new);
 		return 1;
+	}
 	if (!w->raw)
 		return 0;
 	begin = now_us();
-	at = raw ? dng_write(FOLDER "/raw/new", raw, e, photo_used.white, photo_used.beyond, lines, file, size) : 0;
+	jpeg = mmap(0, size, PROT_READ, MAP_SHARED, file.file, 0);
+	at = raw && jpeg != MAP_FAILED ? dng_write(FOLDER "/raw/new", raw, e, photo_used.white, photo_used.beyond, lines, jpeg, size) : 0;
 	printf("photo %u: %u bytes with the raw picture, made in %u ms\n", number, at, (now_us() - begin) / 1000);
 	snprintf(name, sizeof(name), FOLDER "/raw/%u.dng", number % LIVE_PHOTOS);
 	if (at && !syscall(__NR_rename, FOLDER "/raw/new", name))
@@ -343,6 +344,10 @@ int main(int argc, char **argv)
 	int parts = 0;	/* photos still to take for the one that is wanted: hdr.h */
 	int flash = STROBE_OFF, tried = 0, again;
 
+	if (argc > 2 && !strncmp(argv[argc - 1], "cores=", 6))
+		file_cores = strtoul(argv[--argc] + 6, 0, 10) & 15;
+	if (!file_cores)
+		return 2;
 	if (argc > 2 && !strncmp(argv[argc - 1], "shutter=", 8)) {	/* for tries on the camera, see SHUTTER_PROVED */
 		shutter_longest = strtoul(argv[--argc] + 8, 0, 10);
 		if (shutter_longest > SHUTTER_MOST)
@@ -477,7 +482,7 @@ int main(int argc, char **argv)
 			glass->resting = 0;
 			continue;
 		}
-		use_cores(15);	/* on this core the new process would never get a turn */
+		use_cores(file_cores);
 		if (!status && parts) {	/* it stays where it is until its process ends */
 			saving = fork();
 			if (!saving)

@@ -20,6 +20,7 @@
 #include "../android/camera/decide.h"
 #include "scene.h"
 #include "zones.h"
+#include "wait.h"
 
 #define READER		0xf3441200
 #define READER_ON	3
@@ -70,10 +71,6 @@ struct live {
 };
 
 static const volatile unsigned int *small_picture;
-
-/* Processes that share a number: sleep as long as it is "is", and tell the others that it is another one now. Looking every ms instead costs a twentieth of a core. */
-static void sleep_while(volatile void *number, unsigned int is) { syscall(__NR_futex, number, 0 /* FUTEX_WAIT */, is, 0); }
-static void wake(volatile void *number) { syscall(__NR_futex, number, 1 /* FUTEX_WAKE */, 100); }
 
 /* Checks everything first and starts nothing if it is not as Sony's live view leaves it. screen: whether live view gets the screen. If not, l.shown must stay 0. */
 static void live_prepare(int screen)

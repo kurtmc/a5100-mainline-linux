@@ -2,7 +2,7 @@
  * Tests the looks of mainline/initramfs/style.h on a PC: gcc -O2 -Wall -Wno-unused -o build/style_test tools/style_test.c && build/style_test
  * The same for the camera's processor, whose instructions style.h uses: tools/style_test.sh does both, and wants the same picture from them.
  *
- * It gives a photo's memory the same points as live view and compares what goes to the JPEG encoder of the photo (picture_jpeg in still.h, with its four processes) with what live view shows. Every point has to be equal, for every look.
+ * It gives a photo's memory the same points as live view and compares what goes to the JPEG encoder of the photo (picture_file in still.h, with its processes) with what live view shows. Every point has to be equal, for every look.
  * Standard must not change a point, and must not even be started. The sharpness and the dark corners are compared with their formulas.
  */
 #include <errno.h>
@@ -27,32 +27,31 @@ static void wr(unsigned int at, unsigned int v) { }
 static unsigned int now_us(void) { return 0; }
 static void stop(const char *why, unsigned int a, unsigned int b) { printf("%s %x %x\n", why, a, b); exit(1); }
 
-/* The photo goes here instead of into the encoder. Its four processes start one after the other, and each delivers its lines in order. */
+/* The photo goes here instead of into the encoder. Where the encoder would write says which lines these are: each piece has its room, and here a byte stands for eight lines. */
 #include "../mainline/initramfs/jpeg.h"
-static unsigned char *got;
-static unsigned int got_each, got_child, got_line;
+static unsigned char *got, *rooms_begin;
+static unsigned int got_each;
+enum { ROOM = 2 << 20, ROOMS = 32 };	/* PIECE_ROOM and PIECES in queue.h */
 static void take_lines(struct jpeg *j, const unsigned char *lines, unsigned int row, unsigned int n, int *last)
 {
-	memcpy(got + (got_child * got_each + got_line) * row * 2, lines, n * row * 2);
-	got_line += n;
+	memcpy(got + ((j->out - rooms_begin) / ROOM * got_each + j->size * 8) * row * 2, lines, n * row * 2);
 	jpeg_byte(j, 1);
 }
-static int next_child(void)
+static void *look_mmap(void *at, size_t size, int how, int flags, int fd, off_t from)
 {
-	static int count;
-	int pid;
+	void *p = mmap(at, size, how, flags, fd, from);
 
-	fflush(stdout);
-	got_child = count++ & 3;
-	pid = fork();
-	return pid;
+	if (size == ROOM * ROOMS)
+		rooms_begin = p;
+	return p;
 }
 #include "../mainline/initramfs/light.h"
 #include "../mainline/android/camera/decide.h"
 #define jpeg_lines	take_lines
-#define fork		next_child
+#define mmap		look_mmap
 #include "../mainline/initramfs/still.h"
-#undef fork
+#undef mmap
+_Static_assert((int)ROOM == (int)PIECE_ROOM && (int)ROOMS == (int)PIECES, "another size in queue.h");
 
 static unsigned int bad, tried;
 #define CHECK(ok, ...) do { tried++; if (!(ok) && bad++ < 20) printf(__VA_ARGS__); } while (0)
@@ -95,8 +94,7 @@ static void compare_finished(volatile unsigned int *memory, const unsigned int *
 	static unsigned char out[1 << 20];
 	const unsigned int *all = (const unsigned int *)memory + (HEIGHT - lines) / 2 * (WIDTH / 2);
 
-	got_each = (high / CORES + 7) & ~7u;
-	got_line = 0;
+	got_each = PIECE;
 	if (worked) {	/* what all others make of the photo is what the look starts from */
 		photo_style = 0;
 		finish_set(how);
@@ -106,6 +104,7 @@ static void compare_finished(volatile unsigned int *memory, const unsigned int *
 	}
 	finish_set(how);
 	photo_style = now = style_make(&s, &w) ? &s : 0;
+	got_each = now && now->sharp ? 2 * PIECE : PIECE;
 	size = picture_jpeg(out, sizeof(out), 95, 0, lines, half, 0);
 	CHECK(size, "no photo\n");
 	if (worked)
