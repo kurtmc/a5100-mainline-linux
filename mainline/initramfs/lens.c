@@ -43,7 +43,7 @@ static int supply(int on)
 	if (count++ && now_us() - last < 20000)
 		return s.lens;
 	last = now_us();
-	if (front_cycle(&s, on) == -1)
+	if (front_cycle(&s, on, FLASH_REST) == -1)
 		s.lens = -1;
 	return count < 3 ? -1 : s.lens;	/* the first answers are old */
 }

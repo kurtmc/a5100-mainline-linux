@@ -1,9 +1,11 @@
 /*
- * serve LISTS [PICTURES]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
+ * serve LISTS [PICTURES] [flash=WHAT]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
  * Live view runs while somebody asks for pictures. LISTS is a directory with the files of tools/still_replay.py, for full-size photos.
  * Photos wait for their files in a queue (queue.h), so the next one can be taken before. In between live view shows at least so many PICTURES: BETWEEN, if they are not given.
+ * flash: off, as without it. up: the power chip hears that the flash is up when the photographer wants it, nothing more. charge: the flash is charged when the photographer wants it, but photos are taken without it. signal: that, and 100 signals for the pre-flash that the power chip ignores.
+ * low: photos with the flash as weak as it can be. on: photos with the flash (strobe.h).
  *
- * Five processes: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), the fourth looks for faces (people.h), and some more make each photo's file.
+ * Five processes, six with the flash: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), the fourth looks for faces (people.h), and some more make each photo's file.
  */
 #include "photo.h"
 #include "glass.h"
@@ -241,7 +243,7 @@ static void aperture_wait(struct live *l, const struct live_wish *w)
 
 	if (!(shared->able & ABLE_APERTURE))
 		return;
-	open = live_decide(l, w, &off).aperture;
+	open = strobe_photo.planned ? strobe_photo.x.aperture : live_decide(l, w, &off).aperture;
 	glass->open = open < glass->widest ? glass->widest : open;
 	while (glass->steady != glass->open && now_us() - begin < 500000)
 		live_step(l);
@@ -256,6 +258,7 @@ static void tell(struct live *l)
 	struct exposure e = live_decide(l, &l->wish, &l->meter.off);
 	int dark = light_of(e) + l->aperture - l->meter.light, lighter = l->copy[1];
 	unsigned int bars[LIVE_BARS] = { 0 };
+	int off;
 
 	aperture_follow(e, 0);
 	dark = dark < THIRD ? 0 : dark > LIVE_LIGHTER ? LIVE_LIGHTER : dark;
@@ -264,6 +267,10 @@ static void tell(struct live *l)
 	s->exposure_us = l->meter.sensor.time;
 	s->iso = ISO(l->meter.light - stops(l->meter.sensor.time) + lighter);
 	s->aperture = aperture_name(l->aperture);
+	if (strobe_would(l, &l->wish, e)) {	/* the subject gets what it needs from the flash */
+		e = strobe_exposure(&l->wish, l->meter.need, shared, &off);
+		l->meter.off = l->wish.brighter * THIRD;
+	}
 	s->photo_us = amount(e.time);
 	s->photo_iso = ISO(e.gain);
 	s->photo_aperture = aperture_name(e.aperture);
@@ -292,7 +299,7 @@ static int focus_awaited(void)
 
 int main(int argc, char **argv)
 {
-	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, wished = 0, wanted = 0, faces = 0, between = argc > 2 ? strtoul(argv[2], 0, 10) : BETWEEN;
+	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, wished = 0, wanted = 0, faces = 0, between = BETWEEN;
 	static struct photo_lists lists;
 	static struct exif details;
 	static struct live l;
@@ -300,9 +307,14 @@ int main(int argc, char **argv)
 	volatile struct place *place;
 	int running = 0, process, status;
 	int parts = 0;	/* photos still to take for the one that is wanted: hdr.h */
+	int flash = STROBE_OFF, tried = 0, again;
 
-	if (argc < 2 || argc > 3 || strlen(argv[1]) > 150)
+	if (argc > 2 && !strncmp(argv[argc - 1], "flash=", 6))
+		flash = strobe_argument(argv[--argc]);
+	if (argc < 2 || argc > 3 || strlen(argv[1]) > 150 || flash < 0)
 		return 2;
+	if (argc > 2)
+		between = strtoul(argv[2], 0, 10);
 	photo_prepare(&lists, argv[1]);
 	live_prepare(0);
 	folder_prepare(!!lists.shutter.count);
@@ -312,6 +324,10 @@ int main(int argc, char **argv)
 	l.copy = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	glass = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	glass->resting = 1;
+	strobe = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	strobe->allowed = flash;
+	if (flash >= STROBE_LOW && lists.shutter.count)
+		shared->able |= ABLE_FLASH;
 	queue_begin(&queue);
 	if (!fork())
 		copier(l.copy);
@@ -319,6 +335,8 @@ int main(int argc, char **argv)
 		glass_work((struct glass *)glass, shared);
 	if (!fork())
 		looker();
+	if (flash && !fork())
+		strobe_work(shared);
 	use_cores(8);
 	follow_first();
 	for (;;) {
@@ -346,6 +364,7 @@ int main(int argc, char **argv)
 			running = 1;
 		}
 		shutter_release();
+		strobe->busy = shutter_holds;
 		status = 1;
 		if (saving < 0 || (saving && waitpid(saving, &status, WNOHANG))) {
 			saving = 0;
@@ -371,11 +390,14 @@ int main(int argc, char **argv)
 		keep_alive(&l, &lists, 0);
 		if (live_step(&l))
 			tell(&l);
+		if (flash == STROBE_SIGNAL && l.corrected > 100 && !tried++)
+			strobe_try(&l, shared);
 		if (shared->photo_wanted == number) {
 			wished = l.corrected;
 			wanted = now_us();
 		}
-		if ((shared->photo_wanted == number && !parts) || (!parts && l.corrected - wished < SEARCH_LONGEST && focus_awaited()) || saving || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between) {	/* the place becomes free while live view shows its pictures */
+		if ((shared->photo_wanted == number && !parts) || (!parts && l.corrected - wished < SEARCH_LONGEST && focus_awaited()) || saving || !queue_free(&queue) || l.corrected < 20 || l.corrected - since < between ||
+		    (!parts && strobe_awaited(&l, (const struct live_wish *)&shared->photo[(number + 1) % LIVE_PHOTOS], shared, now_us() - wanted))) {	/* the place becomes free while live view shows its pictures */
 			unsigned int rest = cycle_free(&l.c);
 
 			if (rest > 100)	/* the rest of Android needs this core, too. A picture waits at most this long for its next stage */
@@ -391,10 +413,28 @@ int main(int argc, char **argv)
 		hdr.left = --parts;
 		printf("photo %u waited %u ms\n", number, (now_us() - wanted) / 1000);
 		shared->photo_began = number;
+		strobe_plan(&l, &photo, shared);
 		aperture_wait(&l, &photo);
 		glass->resting = 1;
+		if (strobe_photo.planned && !strobe_before(&l, &photo, shared)) {	/* without the flash it has another aperture */
+			glass->resting = 0;
+			aperture_wait(&l, &photo);
+			glass->resting = 1;
+		}
 		live_stop(&l);
 		status = photo_take_automatic(&l, &lists, &photo, &details) & 3;
+		again = strobe_after(&l, status & 1);
+		if (strobe->broken) {
+			strobe_give_up(shared);
+			lists.shutter.count = 0;	/* and so the electronic curtains */
+		}
+		if (again) {	/* the same photo */
+			number--;
+			since = l.corrected;
+			live_begin(&l);
+			glass->resting = 0;
+			continue;
+		}
 		use_cores(15);	/* on this core the new process would never get a turn */
 		if (!status && parts) {	/* it stays where it is until its process ends */
 			saving = fork();

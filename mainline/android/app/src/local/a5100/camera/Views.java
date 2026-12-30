@@ -167,7 +167,7 @@ final class Views {
                 if (!settings.counts(s) && !(at == null && s.isHeld()) || s == settings.white && at == null && settings.counts(settings.kelvin)) continue;
                 if (at == null && settings.looks.plain(s)) continue;
                 now.add(s);
-                names.add(s == settings.looks.effect && s.value() == 0 ? "Effect off" : s == settings.area ? s.name().replace("Flexible ", "") : s == settings.drive ? Drive.name(settings) : s == settings.flash ? "Flash " + s.name().toLowerCase() : s == settings.metering ? "\u25c9 " + s.name() : s == settings.white || s == settings.kelvin ? s.name() + settings.balance.tuning() : s.name());
+                names.add(s == settings.looks.effect && s.value() == 0 ? "Effect off" : s == settings.area ? s.name().replace("Flexible ", "") : s == settings.drive ? Drive.name(settings) : s == settings.flash ? s.name() + (settings.counts(settings.flashMore) && settings.flashMore.value() != 0 ? " " + settings.flashMore.name() : "") : s == settings.metering ? "\u25c9 " + s.name() : s == settings.white || s == settings.kelvin ? s.name() + settings.balance.tuning() : s.name());
             }
             if (!names.equals(before)) invalidate();
         }

@@ -20,6 +20,7 @@ static const struct { const char *name; unsigned int at; } fields[] = {
 	F(focus_high), F(focus_on), F(focus_early), F(faces), F(lock), F(lock_x), F(lock_y), F(focus_by),
 	F(flash), F(zoom), F(quality), F(lines), F(half), F(closer), F(closer_x), F(closer_y),
 	F(warmer), F(time_first), F(time_most),
+	F(flash_more),
 };
 
 static volatile struct live_shared *s;
@@ -68,6 +69,7 @@ static void tell(void)
 	printf("able %x; live %u us ISO %u f/%u; photo %u us ISO %u f/%u, %d thirds off, settled %d; focus %u (%u) at %u; %u mm/10; pictures %u\n", s->able, t->exposure_us, t->iso, t->aperture, t->photo_us, t->photo_iso, t->photo_aperture, t->off, t->settled,
 	       t->focus, t->focus_number, t->distance, t->focal, s->newest);
 	printf("%u thousandths of the picture move, the middle is %d thirds of a stop darker\n", t->moving, t->backlit);
+	printf("flash: %s\n", !(s->able & ABLE_FLASH) ? "no photos with it" : t->flash_ready == FLASH_IS_READY ? "ready" : t->flash_ready == FLASH_IS_EMPTY ? "up, not charged" : "down");
 	printf("white balance measurement %u: %u %u\n", t->white_measured, t->white_red, t->white_blue);
 	printf("sharp in %x; %u faces, %u counts: %u %u size %u; follows %u: %u %u\n", t->focus_windows, t->faces, t->face_main, t->face[t->face_main ? t->face_main - 1 : 0].x, t->face[t->face_main ? t->face_main - 1 : 0].y, t->face[t->face_main ? t->face_main - 1 : 0].size, t->lock, t->locked.x, t->locked.y);
 }

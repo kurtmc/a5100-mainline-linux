@@ -64,6 +64,7 @@ struct live {
 	const volatile struct live_shared *lens;	/* what the lens can do. 0: not known, like one fixed aperture */
 	int aperture;			/* of the lens now, in stops */
 	int hold_light;			/* the exposure stays, because the lens looks for the focus */
+	int flashes;			/* strobe.h has set the sensor's light, and nothing is measured */
 	volatile int *copy;		/* 1: the small copy is complete, please take it. The other process sets it to 0 when it has it */
 	struct meter meter;
 };
@@ -114,16 +115,19 @@ static void live_show(struct live *l)
 	l->frames++;
 }
 
-static void live_light(struct live *l, int light)
+static void live_sensor(struct live *l, struct light s)
 {
-	struct light s = live_split(light);
-
 	l->meter.sensor = s;
 	l->meter.light = stops(s.time) + stops(s.gain) - 8 * STOP;
 	l->meter.since = l->corrected;
 	l->c.shutter = LIVE_LINES - s.time * 3 / 40;
 	l->c.gain = SENSOR_GAIN(s.gain);
 	l->c.light = 1;
+}
+
+static void live_light(struct live *l, int light)
+{
+	live_sensor(l, live_split(light));
 }
 
 /* The exposure of the next photo */
@@ -173,6 +177,8 @@ static void live_follow(struct live *l)
 {
 	int light = light_of(live_decide(l, &l->wish, &l->meter.off)) + l->aperture, change = light - l->meter.light;
 
+	if (l->flashes)
+		return;
 	l->meter.settled = change > -STOP / 14 && change < STOP / 14;
 	if (!l->meter.settled)
 		live_light(l, light);
@@ -284,7 +290,7 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 	if (m->doing == REST && ready && !l->stopping && (l->copy || l->corrected - m->since >= 5)) {
 		int part = l->copy && l->wish.closer >= 2;	/* it says nothing about the light of all of the picture */
 
-		m->measure = l->corrected - m->since >= 5 && !part;
+		m->measure = l->corrected - m->since >= 5 && !part && !l->flashes;
 		m->hue = white_hue(live_gains(l));
 		if (part)
 			convert_look = look_closer(l->wish.closer < 8 ? l->wish.closer : 8, l->wish.closer_x, l->wish.closer_y);
