@@ -45,3 +45,5 @@ ro.config.per_app_memcg=false
 # The windows and SurfaceFlinger begin 1 ms after the screen's beat. As it was, the chip had no picture ready before the next beat, now 4 of 10 are, and those are on the screen 20 ms earlier. Always both: with only the second one Android adds a whole beat.
 ro.surface_flinger.vsync_event_phase_offset_ns=1000000
 ro.surface_flinger.vsync_sf_event_phase_offset_ns=1000000
+# zygote has the start for itself until it loads its classes, then the other services follow (init.rc). 0: all at once
+ro.a5100.zygote_first=1
