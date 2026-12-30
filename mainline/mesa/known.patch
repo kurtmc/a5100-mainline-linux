@@ -1,0 +1,51 @@
+--- a/src/compiler/glsl/glsl_parser_extras.cpp
++++ b/src/compiler/glsl/glsl_parser_extras.cpp
+@@ -2438,6 +2438,12 @@
+       return;
+    }
+ 
++   /* Only now: a shader that the cache knows does not need the functions. */
++   if (!ctx->shader_builtin_ref) {
++      _mesa_glsl_builtin_functions_init_or_ref();
++      ctx->shader_builtin_ref = true;
++   }
++
+     struct _mesa_glsl_parse_state *state =
+       new(shader) _mesa_glsl_parse_state(ctx, shader->Stage, shader);
+ 
+--- a/src/mesa/main/shaderapi.c
++++ b/src/mesa/main/shaderapi.c
+@@ -1221,15 +1221,6 @@
+    memcpy(sh->source_blake3, original_blake3, BLAKE3_OUT_LEN);
+ }
+ 
+-static void
+-ensure_builtin_types(struct gl_context *ctx)
+-{
+-   if (!ctx->shader_builtin_ref) {
+-      _mesa_glsl_builtin_functions_init_or_ref();
+-      ctx->shader_builtin_ref = true;
+-   }
+-}
+-
+ /**
+  * Compile a shader.
+  */
+@@ -1265,8 +1256,6 @@
+ 
+       MESA_TRACE_FUNC();
+ 
+-      ensure_builtin_types(ctx);
+-
+       /* this call will set the shader->CompileStatus field to indicate if
+        * compilation was successful.
+        */
+@@ -1406,8 +1395,6 @@
+          }
+       }
+ 
+-   ensure_builtin_types(ctx);
+-
+    FLUSH_VERTICES(ctx, 0, 0);
+    st_link_shader(ctx, shProg);
+ 

@@ -13,3 +13,4 @@ grep -q with_gallium_sugilite "$mesa/meson.build" || patch -d "$mesa" -p1 < "$he
 grep -q droid_copy_video "$mesa/src/egl/drivers/dri2/platform_android.c" || patch -d "$mesa" -p1 < "$here/video.patch"
 grep -q es2_functions "$mesa/src/compiler/glsl/builtin_functions.cpp" || patch -d "$mesa" -p1 < "$here/start.patch"
 grep -q move_array "$mesa/src/mesa/main/varray.c" || patch -d "$mesa" -p1 < "$here/draws.patch"
+grep -q "Only now: a shader that the cache knows" "$mesa/src/compiler/glsl/glsl_parser_extras.cpp" || patch -d "$mesa" -p1 < "$here/known.patch"
