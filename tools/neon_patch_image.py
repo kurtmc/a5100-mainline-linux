@@ -7,13 +7,13 @@ Works without root: debugfs reads the files from the image and puts the new ones
 import collections, hashlib, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_calls, android_crypto, android_divide, android_fixes, android_hooks, android_layer, android_memory, neon_oat, neon_translate
+import android_calls, android_crypto, android_divide, android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_oat, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
 
 C_LIBRARIES = ("/system/apex/com.android.runtime/lib/bionic/libc.so", "/system/lib/bootstrap/libc.so", "/system/apex/com.android.runtime/bin/linker", "/system/bin/bootstrap/linker")  # these get faster memory functions, see android_memory.py
-HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc", "/system/bin/surfaceflinger": "renderengine_cpu.cc"}  # libraries that get functions of mainline/android before the translation
+HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc", "/system/bin/surfaceflinger": "renderengine_cpu.cc", "/system/lib/libaudioutils.so": "audio.cc"}  # libraries that get functions of mainline/android before the translation
 
 
 def debugfs(image, commands, write=False):
@@ -22,7 +22,7 @@ def debugfs(image, commands, write=False):
 
 
 MADE_BY = ("tools/neon_translate.py", "tools/neon_registers.py", "tools/neon_direct.py", "tools/neon_needs.c", "mainline/neon/neon.h", "mainline/neon/uses.cc",
-           "tools/android_hooks.py", "tools/android_calls.py", "tools/android_crypto.py", "tools/android_divide.py", "mainline/android/divide.c", "tools/android_layer.py", "mainline/android/layer.c")
+           "tools/android_hooks.py", "tools/android_calls.py", "tools/android_crypto.py", "tools/android_divide.py", "mainline/android/divide.c", "tools/android_layer.py", "mainline/android/layer.c", "tools/android_jpeg.py", "mainline/android/jpeg.cc")
 TOOL = hashlib.sha256(b"".join(open(f"{neon_translate.PROJECT}/{f}", "rb").read() for f in MADE_BY)).digest()
 CACHE = f"{neon_translate.PROJECT}/build/neon/cache"
 
@@ -48,7 +48,7 @@ OTHERS = set()  # what shared() says
 
 def improved(path, data, apart):
     """The file with the changes that need no more room and that every file can get. They come before the translation, because that adds code. apart: shared() has not looked at this file."""
-    new = android_layer.patched(data, lambda _: None) if path == "/system/bin/surfaceflinger" else data
+    new = android_layer.patched(data, lambda _: None) if path == "/system/bin/surfaceflinger" else android_jpeg.plain(data, lambda _: None) if path == android_jpeg.PATH else data
     new = android_divide.patched(new, lambda _: None) or new
     new = android_crypto.patched(new, lambda _: None) or new
     new = bytearray(new if apart else android_calls.patched(new, OTHERS, lambda _: None))

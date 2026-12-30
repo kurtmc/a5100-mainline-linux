@@ -95,9 +95,12 @@ def hooked(data, *sources, report=print):
         kind, name = full.split("__", 1)
         old, new = known[name], places[full]
         if kind == "hook":
-            assert old & 1, name
             at = old & ~1
-            out[elf.offset(at):elf.offset(at) + 4] = nt.thumb_branch(at, new)
+            if old & 1:
+                out[elf.offset(at):elf.offset(at) + 4] = nt.thumb_branch(at, new)
+            else:  # movw ip; movt ip; add ip, ip, pc; bx ip: our functions are in Thumb code
+                far = (new | 1) - (at + 16)
+                out[elf.offset(at):elf.offset(at) + 16] = struct.pack("<4I", *(op | (far >> k + 12 & 15) << 16 | far >> k & 0xfff for op, k in ((0xe300c000, 0), (0xe340c000, 16))), 0xe08cc00f, 0xe12fff1c)
         elif kind == "virtual":
             if tables is None:
                 tables = {}
