@@ -93,10 +93,10 @@ static int photo_take(struct live *l, const struct photo_lists *p, const struct 
 static int photo_take_automatic(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
 {
 	int off, status;
-	struct exposure x = live_decide(l, w, &off);
+	struct exposure x = hdr_exposure(live_decide(l, w, &off), stops(l->lens ? l->lens->time_least : PHOTO_LEAST));
 	const struct list *capture = &p->capture;
-	struct light light = { amount(x.time), amount(x.gain + 8 * STOP) };
-	struct white white = w->kelvin ? white_kelvin(w->kelvin) : l->meter.white;
+	struct light light = { amount(x.time), amount(x.gain - gain_beyond(x.gain) + 8 * STOP) };
+	struct white white = hdr_white(w->kelvin ? white_kelvin(w->kelvin) : l->meter.white);
 	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = 16, .white_chosen = !!w->kelvin };
 	unsigned int begin = now_us();
 
@@ -107,6 +107,7 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 		light.time = PHOTO_LEAST;
 	}
 	photo_light(capture, light);
+	finish_set(hdr_finish(finish_for(w->noise, w->range, x.gain)));
 	facts.us = light.time;
 	facts.program = w->time_us && (w->aperture || w->iso) ? 1 : w->time_us ? 4 : w->aperture ? 3 : 2;
 	facts.metering = w->metering == METER_CENTRE ? 2 : w->metering == METER_SPOT ? 3 : 5;

@@ -59,7 +59,7 @@ static const int64_t FRAME_NS = 1000000000 / 15, PHOTO_NS = 10000000000;
 static const int STEP = 3, MOST_STEPS = 9;  // exposure compensation: thirds of a stop, up to three stops
 static const struct { int width, height; } SIZES[] = {{640, 360}, {624, 416}, {540, 360}, {480, 320}, {240, 160}};  // all of live view, for our own app, and the photo's shape: without that CameraX cuts every photo and encodes it again
 
-static const int ISO_MOST = 1600;
+static const int ISO_MOST = 25600, ISO_SENSOR = 1600;  // above that the camera program makes the developed picture lighter
 static const float APERTURES[] = {1.4, 1.6, 1.8, 2, 2.2, 2.5, 2.8, 3.2, 3.5, 4, 4.5, 5, 5.6, 6.3, 7.1, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22};
 static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AWB_MODE_INCANDESCENT, 2850}, {ANDROID_CONTROL_AWB_MODE_WARM_FLUORESCENT, 3000}, {ANDROID_CONTROL_AWB_MODE_FLUORESCENT, 4200},
     {ANDROID_CONTROL_AWB_MODE_DAYLIGHT, 5200}, {ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, 6000}, {ANDROID_CONTROL_AWB_MODE_SHADE, 7500}, {ANDROID_CONTROL_AWB_MODE_TWILIGHT, 9900}};
@@ -67,11 +67,22 @@ static const struct { uint8_t mode; int kelvin; } LAMPS[] = {{ANDROID_CONTROL_AW
 // Settings and properties, in Android's own form
 
 // What a photographer sets on this camera and Android has no words for. With automatic exposure on, a time, ISO or aperture that is not 0 stays, and the camera decides about the others.
-enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER, OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE, OWN_END };
+enum Own : uint32_t { OWN_TIME = uint32_t(VENDOR_SECTION_START), OWN_ISO, OWN_APERTURE, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER,
+    OWN_ISO_LEAST, OWN_ISO_MOST,
+    OWN_NOISE,
+    OWN_RANGE,
+    OWN_PHOTO_TIME, OWN_PHOTO_ISO, OWN_PHOTO_APERTURE, OWN_OFF, OWN_BARS, OWN_FOCAL, OWN_FLASH_READY, OWN_ABLE,
+    OWN_ZEBRA,
+    OWN_END };
 static const struct { const char* name; int type; char use; } OWN[] = {  // use: q in requests, r in results, c a property of the camera
     {"time", TYPE_INT64, 'q'}, {"iso", TYPE_INT32, 'q'}, {"aperture", TYPE_FLOAT, 'q'}, {"kelvin", TYPE_INT32, 'q'}, {"metering", TYPE_INT32, 'q'}, {"zoom", TYPE_INT32, 'q'}, {"lines", TYPE_INT32, 'q'}, {"half", TYPE_INT32, 'q'}, {"peaking", TYPE_INT32, 'q'}, {"closer", TYPE_INT32, 'q'},
+    {"isoLeast", TYPE_INT32, 'q'}, {"isoMost", TYPE_INT32, 'q'},
+    {"noise", TYPE_INT32, 'q'},
+    {"range", TYPE_INT32, 'q'},
     {"photoTime", TYPE_INT64, 'r'}, {"photoIso", TYPE_INT32, 'r'}, {"photoAperture", TYPE_FLOAT, 'r'}, {"off", TYPE_INT32, 'r'}, {"bars", TYPE_INT32, 'r'}, {"focal", TYPE_FLOAT, 'r'}, {"flashReady", TYPE_INT32, 'r'},
-    {"able", TYPE_INT32, 'c'}};
+    {"able", TYPE_INT32, 'c'},
+    {"zebra", TYPE_INT32, 'q'},
+};
 static_assert(sizeof OWN / sizeof *OWN == OWN_END - OWN_TIME);
 static const char OWN_SECTION[] = "local.a5100";
 
@@ -187,7 +198,7 @@ static CameraMetadata properties(const live_shared& about) {
     p.set<int64_t>(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, {std::max<int64_t>(1000000000, about.time_most * 1000ll)});
     p.set<int64_t>(ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE, {about.time_least * 1000ll, about.time_most * 1000ll});
     p.set<int32_t>(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE, {100, ISO_MOST});
-    p.set<int32_t>(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, {ISO_MOST});
+    p.set<int32_t>(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, {ISO_SENSOR});
     p.set<int32_t>(OWN_ABLE, {int32_t(about.able)});
     p.bytes(ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE, {ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN});
     p.set<int32_t>(ANDROID_SENSOR_AVAILABLE_TEST_PATTERN_MODES, {ANDROID_SENSOR_TEST_PATTERN_MODE_OFF});
@@ -244,7 +255,11 @@ static CameraMetadata defaults(RequestTemplate type, const live_shared& about) {
     if (about.able & ABLE_FOCUS) p.set<float>(ANDROID_LENS_FOCUS_DISTANCE, {0});
     p.set<int64_t>(OWN_TIME, {0});
     for (uint32_t t : {OWN_ISO, OWN_KELVIN, OWN_METERING, OWN_ZOOM, OWN_LINES, OWN_HALF, OWN_PEAKING, OWN_CLOSER}) p.set<int32_t>(t, {0});
+    for (uint32_t t : {OWN_ISO_LEAST, OWN_ISO_MOST}) p.set<int32_t>(t, {0});
+    p.set<int32_t>(OWN_NOISE, {NOISE_NORMAL});
+    p.set<int32_t>(OWN_RANGE, {RANGE_OFF});
     p.set<float>(OWN_APERTURE, {0});
+    p.set<int32_t>(OWN_ZEBRA, {0});
     p.bytes(ANDROID_CONTROL_AE_LOCK, {0});
     p.bytes(ANDROID_CONTROL_AE_ANTIBANDING_MODE, {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
     p.bytes(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, {ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE});
@@ -398,6 +413,10 @@ static live_wish wish_of(const Settings& s, const live_wish& before, const live_
     Region light_at = region(s, ANDROID_CONTROL_AE_REGIONS, live), focus_at = region(s, ANDROID_CONTROL_AF_REGIONS, live);
     w.metering = light_at.given ? int(METER_SPOT) : s.get<int32_t>(OWN_METERING, METER_ALL);
     w.spot_x = light_at.x, w.spot_y = light_at.y;
+    w.iso_least = s.get<int32_t>(OWN_ISO_LEAST, 0);
+    w.iso_most = s.get<int32_t>(OWN_ISO_MOST, 0);
+    w.noise = s.get<int32_t>(OWN_NOISE, NOISE_NORMAL);
+    w.range = s.get<int32_t>(OWN_RANGE, RANGE_OFF);
     w.focus = all == ANDROID_CONTROL_MODE_OFF || focus == ANDROID_CONTROL_AF_MODE_OFF ? FOCUS_BY_HAND : focus == ANDROID_CONTROL_AF_MODE_AUTO ? FOCUS_ONCE : FOCUS_FOLLOW;
     w.distance = std::max(s.get<float>(ANDROID_LENS_FOCUS_DISTANCE, 0), 0.f) * 1000 + .5f;
     w.focus_x = focus_at.x, w.focus_y = focus_at.y, w.focus_size = focus_at.size;
@@ -431,7 +450,8 @@ struct Cut {
 };
 
 // peaking: 0, or a limit << 24 and the colour of sharp edges as blue, green, red. Only for our own app, whose picture needs no scaling.
-static void to_rgba(const uint8_t* from, int from_width, int from_height, const Cut& c, uint8_t* to, int stride, uint32_t peaking) {
+// zebra: 0, or how bright a point is that gets stripes
+static void to_rgba(const uint8_t* from, int from_width, int from_height, const Cut& c, uint8_t* to, int stride, uint32_t peaking, uint32_t zebra) {
     for (int j = 0; j < c.height; j++) {
         const uint8_t* row = from + c.y[j] * from_width * 2;
         uint32_t* out = reinterpret_cast<uint32_t*>(to) + j * stride;
@@ -442,6 +462,7 @@ static void to_rgba(const uint8_t* from, int from_width, int from_height, const 
         if (c.whole) {
             const uint32_t* pairs = reinterpret_cast<const uint32_t*>(row) + c.x[0] / 2;
             colour_line(out, pairs, c.width);
+            if (zebra) zebra_line(out, pairs, c.width, zebra, j);
             if (peaking >> 24 && c.y[j] && c.y[j] < from_height - 1) peak_line(out, pairs, from_width, c.width, peaking >> 24, peaking | 0xff000000u);
             continue;
         }
@@ -614,7 +635,7 @@ class Session : public BnCameraDeviceSession {
             if (good) {
                 Cut c(hardware.about(), o.to->width, o.to->height);
                 if (o.to->format == HAL_PIXEL_FORMAT_YCbCr_420_888) to_yuv(picture, hardware.about().width, c, o.to->at, o.to->stride, o.to->height);
-                else to_rgba(picture, hardware.about().width, hardware.about().height, c, o.to->at, o.to->stride, settings.get<int32_t>(OWN_PEAKING, 0));
+                else to_rgba(picture, hardware.about().width, hardware.about().height, c, o.to->at, o.to->stride, settings.get<int32_t>(OWN_PEAKING, 0), settings.get<int32_t>(OWN_ZEBRA, 0));
                 o.to->written();
             } else {
                 error(w.number, o.stream, ErrorCode::ERROR_BUFFER);

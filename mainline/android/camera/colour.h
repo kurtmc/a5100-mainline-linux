@@ -43,3 +43,16 @@ static void peak_line(uint32_t* out, const uint32_t* row, int width, int n, uint
         if (found >> 16) out[1] = colour;
     }
 }
+
+// Zebra: dark stripes over the points of a line that are at least as bright as the limit, 1 to 255. y: the number of the line, for stripes that lean. The two values of the brightness in a pair are compared at once,
+// and the bytes of its colour with 255, so nothing is left of them.
+static void zebra_line(uint32_t* out, const uint32_t* pairs, int n, uint32_t limit, int y) {
+    const uint32_t below = (limit - 1) << 8 | (limit - 1) << 24 | 0x00ff00ff;
+    for (int x = y; n > 0; n -= 2, out += 2, x += 2) {
+        uint32_t found;
+        __asm__("uqsub8 %0, %1, %2" : "=r"(found) : "r"(*pairs++), "r"(below));
+        if (!found || x & 8) continue;
+        if (found & 0xff00) out[0] = 0xff202020u;
+        if (found >> 24) out[1] = 0xff202020u;
+    }
+}

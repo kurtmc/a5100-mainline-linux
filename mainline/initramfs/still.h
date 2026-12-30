@@ -262,16 +262,20 @@ static void request(void)
 }
 #endif
 
-/* This memory is slow to read a word at a time. */
+/* This memory is slow to read a word at a time. bytes: a multiple of 4. */
 static void copy_lines(unsigned int *to, const volatile unsigned int *from, unsigned int bytes)
 {
 #ifdef __arm__
-	for (; bytes; bytes -= 32)
+	for (; bytes >= 32; bytes -= 32)
 		asm volatile("pld [%0, #128]\n\tldmia %0!, {r3-r6, r8-r10, r12}\n\tstmia %1!, {r3-r6, r8-r10, r12}" : "+r"(from), "+r"(to) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "memory");
+	for (; bytes; bytes -= 4)
+		*to++ = *from++;
 #else
 	memcpy(to, (const void *)from, bytes);
 #endif
 }
+
+#include "hdr.h"
 
 enum { HALF_ROW = (WIDTH / 2 + 15) & ~15 };
 
@@ -312,6 +316,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
 	p += (HEIGHT - lines) / 2 * (WIDTH / 2);
+	finish_picture(p, lines);
 	if (e) {
 		with = *e;
 		exif_small(&with, small, picture_small(p, lines, small, sizeof(small)));
@@ -330,6 +335,7 @@ static unsigned int picture_jpeg(unsigned char *out, unsigned int size, unsigned
 		j.size = 0;
 		for (unsigned int y = n * each; y < (n + 1) * each && y < high; y += 8) {
 			copy_lines(band, p + (y << !!half) * (WIDTH / 2), BAND << !!half);
+			finish_band(band, p, y << !!half, 8 << !!half, lines);
 			if (half)
 				half_lines(halves, band);
 			jpeg_lines(&j, (unsigned char *)(half ? halves : band), row, 8, last);
