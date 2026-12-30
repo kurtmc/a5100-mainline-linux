@@ -5,6 +5,7 @@ A Gallium driver for the graphics chip of Sony's CXD90014 cameras. `docs/graphic
 - `sugilite/`: the driver. `sug_compile.c` makes programs for the chip from NIR, `sug_draw.c` writes the lists, `sug_resource.c` goes between lines and tiles.
 - `winsys/`, `mesa.patch`: how it is tied into Mesa 26.3.3. `apply.sh MESA` does it all.
 - `video.patch`: Android's pictures that the chip cannot read, YUV or outside its memory, become a copy that it can.
+- `start.patch`: less work for each program that starts to use OpenGL ES. Only the functions of OpenGL ES 2 shaders are made (`SUG_ALL_FUNCTIONS=1` makes all), and tables of names take memory when they are used.
 - `chip/`: the chip as a program. It runs whole lists and complains about everything that was never seen.
 - `shim/`: a pretended kernel driver with that program behind it, so that the driver runs on a PC (Mesa's drm-shim).
 
