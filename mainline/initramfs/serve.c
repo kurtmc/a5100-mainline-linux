@@ -185,9 +185,11 @@ static int deliver(unsigned int number, const struct exif *e, const struct live_
 	unsigned char *file = room(JPEG_ROOM);
 	const unsigned int *raw = w->raw ? raw_keep() : 0;
 	unsigned int begin = now_us(), size, at = 0, lines = w->lines == LINES_16_9 ? w->lines : HEIGHT;
+	static struct style style;
 	char name[40];
 	int fd;
 
+	photo_style = style_make(&style, w) ? &style : 0;
 	use_cores(7);
 	snprintf(name, sizeof(name), FOLDER "/raw/%u.dng", number % LIVE_PHOTOS);
 	unlink(name);

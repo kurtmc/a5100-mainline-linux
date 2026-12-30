@@ -67,6 +67,7 @@ final class Settings {
     private static final int[] ISOS = {100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600};
 
     final Setting mode, time, aperture, iso, brighter, drive, focus, area, distance, metering, white, kelvin, flash, info, grid, shape, peaking, peakingColour, assist, size, quality;
+    final Looks looks;
     final Setting early, faces, lockOn;
     int subject, subjectX, subjectY; // what the camera follows: another number for each subject, 0 for none, and where it was at first
     final Setting scene;
@@ -184,6 +185,7 @@ final class Settings {
         n = new String[75];
         for (int i = 0; i < 75; i++) n[i] = (v[i] = 2500 + 100 * i) + " K";
         kelvin = add("kelvin", "Colour temperature", v, n, 5500);
+        looks = new Looks(this, saved);
         flash = add("flash", "Flash", new int[] {FLASH_OFF, FLASH_AUTO, FLASH_ON}, new String[] {"Off", "Auto", "On"}, FLASH_OFF);
         info = add("info", "Display", new int[] {GRAPHIC, DETAILS, PLAIN, HISTOGRAM}, new String[] {"Graphic Display", "All Info.", "No Disp. Info.", "Histogram"}, DETAILS);
         grid = add("grid", "Grid Line", new int[] {0, 1, 2, 3}, new String[] {"Off", "Rule of 3rds Grid", "Square Grid", "Diag. + Square Grid"}, 0);
@@ -267,6 +269,7 @@ final class Settings {
     void preset() {
         Scene.preset(scene(), this);
         range.hold(raw() != 0 && range.own() >= HDR ? 0 : Setting.FREE); // three raw pictures do not make one
+        looks.effect.hold(raw() != 0 && looks.effect.own() != 0 ? 0 : Setting.FREE); // Sony's software has no effects with RAW
         if (counts(range) && range.value() >= HDR && (drive.own() == Drive.MANY || drive.own() >= Drive.BRACKET)) drive.hold(Drive.ONE); // each photo is made of three
     }
 
@@ -302,6 +305,7 @@ final class Settings {
     /** Back to what everything was in the beginning, or only what the menu has under Camera Settings. */
     void reset(boolean everything) {
         for (Setting s : all) if (everything || s.group == CAMERA) s.reset();
+        looks.reset();
         recognised = null;
         balance.reset();
         place.x = place.y = 500;
@@ -319,6 +323,7 @@ final class Settings {
     void save() {
         SharedPreferences.Editor e = saved.edit();
         for (Setting s : all) e.putInt(s.key, s.own());
+        looks.save(e);
         e.putInt("spotX", place.x).putInt("spotY", place.y).putInt("zone", place.zone).apply();
     }
 
@@ -338,6 +343,7 @@ final class Settings {
         if (s == aperture) return canAperture && (m == A || m == M);
         if (s == noise || s == range) return m != AUTO;
         if (s == iso || s == metering || s == white) return m != AUTO;
+        if (looks.has(s)) return looks.counts(s);
         if (s == isoLeast || s == isoMost) return m != AUTO && iso.value() == 0;
         if (s == brighter) return m == P || m == A || m == S || m == M && iso.value() == 0;
         if (s == amber || s == green) return m != AUTO;
@@ -408,6 +414,7 @@ final class Settings {
         b.set(KELVIN, counts(kelvin) ? kelvin.value() : 0);
         balance.into(b, used(white));
         b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faces.value() == 1 ? CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE : CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF);
+        looks.into(b);
         if (!canFocus) return;
         int f = focus.value();
         b.set(CaptureRequest.CONTROL_AF_MODE, f == FOCUS_BY_HAND ? CaptureRequest.CONTROL_AF_MODE_OFF : f == FOCUS_FOLLOW ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_AUTO);

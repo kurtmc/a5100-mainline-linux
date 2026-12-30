@@ -317,6 +317,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             opening = false;
             Log.e(TAG, "cannot open the camera", e);
             column.say("no camera");
+            main.postDelayed(this::start, 1500); // the camera service may still be starting
         }
     }
 
@@ -785,6 +786,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         settings.preset();
         single = 0;
         settings.balance.follow();
+        settings.looks.follow();
         if (dial.of() == settings.distance) lookForAWhile();
         saveSoon();
         awake(); // the time for that may be what changed
@@ -857,6 +859,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     /** It has a value, but the camera chooses it. */
     private void refuse(Setting s) {
+        if (settings.looks.has(s) && settings.looks.on()) {
+            column.say(settings.looks.why());
+            return;
+        }
         column.say(s == settings.scene ? "set mode SCN" : s == settings.timer ? "set timer" : s == settings.series || s == settings.step || s == settings.order || s == settings.whiteStep ? "set bracket" : s == settings.drive && s.isHeld() && settings.mode.value() != Settings.SCENE ? "not with HDR"
                 : s == settings.time ? "set mode S" : s == settings.aperture ? "set mode A" : s == settings.distance ? "set focus MF" : s == settings.area ? "not in MF" : "not in " + settings.mode.name());
     }
