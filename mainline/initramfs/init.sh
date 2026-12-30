@@ -15,11 +15,16 @@ grep -q 'ILCE-5100' /proc/device-tree/model 2>/dev/null && while left=$(cat /tmp
 	sleep 20
 done &
 # With "g_serial.enable=0" on its command line the kernel leaves the USB cable to usb.sh. The console is there from now on, so the command prompt moves to it.
-[ "$own" = N ] && /usb.sh start && [ -c /dev/ttyGS0 ] && exec < /dev/ttyGS0 > /dev/ttyGS0 2>&1
+[ "$own" = N ] && /usb.sh start
+prompt() {
+	[ "$own" = N ] && [ -c /dev/ttyGS0 ] && exec < /dev/ttyGS0 > /dev/ttyGS0 2>&1	# each time: the end of a shell cuts off everything that has its port open. /dev/console is spared
+	stty -echo -onlcr
+}
+prompt
 echo "A5100-INIT: mainline userspace is running"
 dmesg -n 1
-stty -echo -onlcr
 while :; do
 	setsid -c sh /proc/self/fd/0
 	sleep 1
+	prompt
 done
