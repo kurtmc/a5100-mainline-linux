@@ -54,6 +54,7 @@ import java.util.concurrent.Executors;
  *   zoom lever            larger, and smaller as far as the image index, first 12 images and then 30. Left of them is a bar: with it, up and down go from day to day
  *   up                    the facts, the histogram with what is lost in light and dark blinking, or only the picture
  *   centre                plays a movie, leaves an enlarged photo, opens one of the index
+ *   up, down in a movie   louder and quieter
  *   ?                     deletes, after a question
  *   Menu                  the menu, or leaves an enlarged photo
  *   shutter, playback     back to taking photos
@@ -177,12 +178,14 @@ public class PhotosActivity extends Activity {
         private boolean keeping, turning, running; // turning: the centre button rotates. running: the slide show
         private int left, waited; // the slide show: photos to come, and how often it has waited for this one
         private Player player;
+        private final Sounds sounds;
         private volatile Quarters held; // the file of the enlarged photo, because it is looked at in several places
         private volatile Uri heldOf;
 
         Photos(Context c) {
             super(c);
             files = c.getContentResolver();
+            sounds = Sounds.of(c);
             set = new Viewing(c);
             fling = new OverScroller(c);
             choice = new Choice(c);
@@ -982,6 +985,7 @@ public class PhotosActivity extends Activity {
             if (x == 0 && y == 0 && wheel == 0 && zoom == 0 && !centre && !menu && !help) return false;
             if (busy || !first && (x == 0 && y == 0 || !drawn)) return true; // a held arrow goes on when its last step is on the screen
             drawn = false;
+            if (player == null) sounds.play(x + y + wheel < 0 ? Sounds.Tone.UP : x + y + wheel > 0 ? Sounds.Tone.DOWN : menu && !choice.isOpen() ? Sounds.Tone.MENU : menu || help ? Sounds.Tone.BACK : Sounds.Tone.SELECT);
             if (player != null) {
                 if (menu || help) {
                     endPlayer();
@@ -990,6 +994,7 @@ public class PhotosActivity extends Activity {
                 } else if (centre) player.toggle();
                 else if (x != 0) player.jump(x);
                 else if (wheel != 0) player.step(wheel);
+                else if (y != 0) player.louder(-y);
             } else if (choice.isOpen()) {
                 if (menu || help) choice.close();
                 else if (centre) choice.press();

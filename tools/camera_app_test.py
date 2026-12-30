@@ -74,6 +74,8 @@ ORDER = [
     ("showAll", "Auto P A S M"),
     ("showNothing", "Auto P A S M"),
     ("showHistogram", "Auto P A S M"),
+    ("volume", "Auto P A S M"),
+    ("signals", "Auto P A S M"),
     ("powerSave", "Auto P A S M"),
     ("key1", "Auto P A S M"),  # the custom keys: down, left, right, centre, ?
     ("key2", "Auto P A S M"),
@@ -663,10 +665,11 @@ class Machine:
 
     def custom(self):
         """Measures the middle of the picture with the centre button, then takes a photo with that. The lamp of the stand-in has 5200 K."""
-        before, stop = len(self.printed()), until(25)
+        before = len(self.printed())
         self.start(WHITE + ["DPAD_RIGHT"] * 12 + ["DPAD_CENTER", "DPAD_CENTER"])
         time.sleep(4)
         self.shell("input keyevent KEYCODE_CAMERA")
+        stop = until(25)
         while time.time() < stop and len(self.printed()) == before:
             time.sleep(0.3)
         got = self.printed()[before:]
@@ -726,7 +729,7 @@ class Machine:
         self.let_go()
         got = self.printed()[before:]
         good = arrived and len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and closer in (None, self.closers()[looks:]) and hold in (None, self.holds()[-1])
-        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got} {self.closers()[looks:]} {self.holds()[-1:]} half press {arrived}\n   want {want} {closer} {hold}", flush=True)
+        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got} {self.closers()[looks:]} {self.holds()[-1:]} half press {arrived}\n   want {want} {closer} {hold}\n   the app: {self.look()}", flush=True)
         return good
 
     def focused(self, case):

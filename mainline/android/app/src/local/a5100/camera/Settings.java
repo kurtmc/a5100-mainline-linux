@@ -77,6 +77,7 @@ final class Settings {
     final WhiteBalance balance;
     final Setting isoLeast, isoMost, noise, range;
     final Setting review, zebra, assistTime, touch, showGraphic, showAll, showNothing, showHistogram, powerSave;
+    final Setting signals, volume;
     final Setting[] keys = new Setting[Keys.MENU]; // what each button does, UP is empty
     final List<Setting> all = new ArrayList<>();
     final boolean canFocus, canZoom, canFlash, canAperture;
@@ -218,6 +219,10 @@ final class Settings {
         showHistogram.on(CUSTOM, 3, 4);
         powerSave = add("powerSave", "Pwr Save Start Time", new int[] {0, 10, 60, 120, 300, 1800}, new String[] {"Off", "10 Sec", "1 Min", "2 Min", "5 Min", "30 Min"}, 60);
         powerSave.on(SETUP, 1, 1);
+        volume = add("volume", "Volume Settings", new int[] {0, 1, 2, 3, 4, 5, 6, 7}, new String[] {"0", "1", "2", "3", "4", "5", "6", "7"}, 4); // Android's volume for media, see ro.config.media_vol_steps in android.prop
+        volume.on(SETUP, 1, 0);
+        signals = add("signals", "Audio signals", new int[] {0, 1}, new String[] {"Off", "On"}, 1);
+        signals.on(SETUP, 1, 0);
         // Where the menu has what comes from above
         mode.on(CAMERA, 1, 1);
         scene.on(CAMERA, 1, 1);
