@@ -1,4 +1,5 @@
 @ Functions with instructions under a condition, for neon_registers_test.py: clang --target=armv7a-linux-androideabi33 -shared -nostdlib -o c.so tools/neon_conditions.s; neon_translate.py c.so d.so; neon_registers_test.py c.so d.so 600
+@ And with neon_translate.py c.so d.so --seeds FILE, where FILE has each instruction for NEON ("OFFSET t", offsets in hexadecimal): the camera's profile names places in the middle of IT blocks, too.
 .syntax unified
 .fpu neon-vfpv4
 .arch armv7-a
@@ -19,6 +20,17 @@ vldrhi d16, [r0, #8]
 vaddhi.f32 s0, s0, s2
 vstrhi d16, [r0, #16]
 vstr s0, [r0, #24]
+bx lr
+fn copies	@ what is copied without a condition is needed if the condition is not true
+vldr d16, [r0]
+vldr d19, [r0, #8]
+cmp r1, r2
+vmov.f64 d17, d19
+itt mi
+vmovmi.f64 d17, d16
+vmovmi.f64 d16, d19
+vstr d17, [r0, #24]
+vstr d16, [r0, #32]
 bx lr
 fn half	@ s1 comes from outside, s0 does not
 vldr s1, [r0]

@@ -247,6 +247,18 @@ class Code:
                     at += step
         return found
 
+    def behind_it(self, pc):
+        """Can pc be inside an IT block that the walk did not find?"""
+        for at in range(pc - 2, pc - 16, -2):
+            h = self.half(at) if self.elf.in_text(at) else 0
+            if at not in self.insns and h & 0xff00 == 0xbf00 and h & 15:
+                p = at + 2
+                for _ in range(4 - ((h & -h).bit_length() - 1)):
+                    if p == pc:
+                        return True
+                    p += 2 if self.half(p) >> 11 < 0b11101 else 4
+        return False
+
     def table_size(self, pc, r):
         """How many entries the table of the branch at pc has: the instructions before it make sure that register r is small enough."""
         at = pc
@@ -278,16 +290,17 @@ class Code:
     def literal(self, va, size):
         self.literals.update(range(va & ~1, va + size, 2))
 
-    def follow(self, seeds):
-        """Always goes on at the lowest address: the data of a function lies behind its code, so that the instructions that read it are known before the walk could run into it behind a call
+    def follow(self, seeds, jumps=True):
+        """jumps=False: these places are code, but nothing need jump there. Always goes on at the lowest address: the data of a function lies behind its code, so that the instructions that read it are known before the walk could run into it behind a call
         that does not return."""
         todo = [(a, t) for a, t in seeds]
         heapq.heapify(todo)
-        self.leaders.update(a for a, _ in todo)
+        self.leaders.update(a for a, _ in todo if jumps)
         while todo:
             pc, thumb = heapq.heappop(todo)
             conditional = 0
-            while self.elf.in_text(pc) and pc not in self.insns and pc not in self.literals:
+            # A place that the kernel named can lie in the middle of an IT block. Who began there took its instruction for one without a condition, and that is put right when the walk comes from the front.
+            while self.elf.in_text(pc) and (pc not in self.insns or conditional and pc not in self.conditions) and pc not in self.literals:
                 before = self.insns.get(pc - 2)
                 if before and (before[1] is not None or not before[0]):
                     self.inside.append(pc)
@@ -792,10 +805,10 @@ def translate(data, extra=(), report=print, move=True):
         return None
     code = Code(elf)
     seeds = elf.seeds()
-    code.follow([(elf.address(off), t) for off, t in extra if elf.address(off) is not None])
+    code.follow([(elf.address(off), t) for off, t in extra if elf.address(off) is not None], jumps=False)
     code.follow(seeds)
     wrong = code.overlaps()
-    doubtful = code.around(wrong)
+    doubtful = code.around(wrong + [pc for off, t in extra if t and (pc := elf.address(off)) is not None and pc not in code.conditions and code.behind_it(pc)])
     words = {}  # all instructions of the VFP unit and NEON
     for pc, (thumb, w, _) in code.insns.items():
         i = 0 if w is None else from_thumb(w) if thumb else w

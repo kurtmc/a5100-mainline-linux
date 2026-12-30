@@ -43,9 +43,13 @@ def reads_writes(code, thumb):
     except capstone.CsError:
         return ALL, 0
     name = i.mnemonic
-    if name.startswith(("vpop", "vldm", "vldr", "vld1", "vld2", "vld3", "vld4")):
-        loaded = functools.reduce(lambda m, r: m | OF.get(decoder.names.get(r.strip("[] ")), 0), i.op_str.partition("{")[2].partition("}")[0].split(","), 0)
-        read, written = read & CORE(0, 12), written | loaded  # capstone says that they are read, or nothing
+    if name.startswith(("vpop", "vldm", "vld1", "vld2", "vld3", "vld4")):
+        loaded = 0
+        for r in i.op_str.partition("{")[2].partition("}")[0].split(","):
+            r, part, lane = r.strip().partition("[")
+            whole = OF.get(decoder.names.get(r), 0)
+            loaded |= whole if not part or lane == "]" else whole & 0x55555555 << S0 << (lane[0] == "1") if name.endswith("32") else 0  # one of the two halves, or a smaller part, which leaves the rest
+        read, written = read & CORE(0, 12), written & CORE(0, 12) | loaded  # capstone says that they are read, or nothing
     if name.startswith(("veor", "eor", "sub")) and len({o.strip() for o in i.op_str.split(",")}) == 1:
         read = 0
     if name[0] == "v":
@@ -55,8 +59,8 @@ def reads_writes(code, thumb):
             read |= VFP
             if "nzcv" in i.op_str:
                 written |= FLAGS
-        elif name.startswith(("vld1", "vld2", "vld3", "vld4", "vmov.8", "vmov.16", "vmov.32")) and "[" in i.op_str.split("}")[0].split("r")[0]:  # a part of a register
-            written &= CORE(0, 12)
+        elif name.startswith(("vmov.8", "vmov.16", "vmov.32")) and "[" in i.op_str.split(",")[0]:  # a part of a register
+            read, written = read & CORE(0, 12), written & 0x55555555 << S0 << (i.op_str.split("[")[1][0] == "1") if name.endswith("32") else 0  # the rest stays, which is no use of it
     else:
         if i.id in ARITHMETIC and (i.update_flags or i.id in (A.ARM_INS_CMP, A.ARM_INS_CMN)):
             written |= FLAGS
@@ -99,7 +103,8 @@ class Needed:
 
     def __init__(self, code, seeds, careful=False):
         self.code, insns = code, code.insns
-        by_compiler = compiled(code.elf, {a for a, _ in seeds} | {t for pc in code.jumps if nr.kind(code, pc) == "call" for t in code.jumps[pc][0]})
+        starts = {a for a, _ in seeds} | {t for pc in code.jumps if nr.kind(code, pc) == "call" for t in code.jumps[pc][0]}
+        by_compiler, starts = compiled(code.elf, starts), sorted(starts)
         plt = range(code.elf.plt, code.elf.plt + 32 + 16 * (code.elf.dynamic.get(2, 0) // 8)) if code.elf.plt else ()
         unknown = (ALL, KEPT | CORE(0, 3) | SPOILT & ~(1 << 12)) if careful else (CORE(0, 3), KEPT)
         outside = (unknown[0] & ~(1 << 12), unknown[1] & ~(1 << 12))  # the table of the linker writes r12 itself
@@ -142,8 +147,9 @@ class Needed:
                     read |= unknown[0]
                     passes |= KEPT
                     self.away.add(pc)
-                elif kind == "lost":
-                    read = ALL
+                elif kind == "lost":  # inside the function, to a place that nobody knows
+                    k = bisect.bisect(starts, pc)
+                    read = ALL if careful or not k else self.used(starts[k - 1], min(starts[k] if k < len(starts) else pc + 4096, pc + 0x10000), thumb) | KEPT | CORE(0, 3)
                 elif kind == "return":
                     passes |= ALL & ~written
             self.step[pc], self.next[pc] = (read, ~written & ALL, passes), goes
@@ -208,6 +214,17 @@ class Needed:
                     give(pc, self.convention)
             if not todo:
                 give(left, self.convention)
+
+    def used(self, first, last, thumb):
+        """The registers that something between two addresses names, also what the walk did not find."""
+        out, at, elf = 0, first, self.code.elf
+        while at < last and elf.offset(at) is not None:
+            raw = self.code.d[elf.offset(at):elf.offset(at) + 4]
+            size = 2 if thumb and raw[1] >> 3 < 0b11101 else 4
+            read, written = reads_writes(raw[:size], thumb)
+            out |= written | (read if read != ALL else 0)
+            at += size
+        return out
 
     def at(self, pc, wanted=None):
         return self.reads[pc] | self.stays[pc] & (self.wanted[pc] if wanted is None else wanted)
