@@ -619,23 +619,28 @@ class Machine:
     def holds(self):
         return [int(h) for h in re.findall(r"live view holds (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())]
 
-    def half(self, ms):
-        """Holds the shutter button half way for so long, and returns when Android knows."""
-        self.press(f"half:{ms} > /dev/null 2>&1 & sleep 2.5")
+    def half(self):
+        """Holds the shutter button half way until let_go(), and returns when the app knows it. No fixed time: a busy machine needs seconds for each key."""
+        self.press("half:90000 > /dev/null 2>&1 &")
+        return not self.after([], dict(half="true"), 30)
 
-    def held(self, case, keys, ms, then, want, closer=None, hold=None):
-        """The keys, then half a press for so long, more keys meanwhile, and the photo while it is still held. closer: what the magnifier has to do. hold: whether live view keeps the exposure."""
+    def let_go(self):
+        a.shell(self.name, "kill $(pidof press)")
+
+    def held(self, case, keys, rest, then, want, closer=None, hold=None):
+        """The keys, then half a press, so many seconds for the focus, more keys, and the photo while the button is still held. closer: what the magnifier has to do. hold: whether live view keeps the exposure."""
         before, looks = len(self.printed()), len(self.closers())
         self.start(keys)
-        time.sleep(1)
-        self.half(ms)
-        self.shell(f"sleep 1; input keyevent {' '.join('KEYCODE_' + k for k in then)}; sleep 3; input keyevent KEYCODE_CAMERA", 60)
-        stop = time.time() + 15
+        arrived = self.half()
+        time.sleep(rest)
+        self.shell(f"input keyevent {' '.join('KEYCODE_' + k for k in then)}; sleep 3; input keyevent KEYCODE_CAMERA", 60)
+        stop = time.time() + 40
         while time.time() < stop and len(self.printed()) <= before:
             time.sleep(0.3)
+        self.let_go()
         got = self.printed()[before:]
-        good = len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and closer in (None, self.closers()[looks:]) and hold in (None, self.holds()[-1])
-        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got} {self.closers()[looks:]} {self.holds()[-1:]}\n   want {want} {closer} {hold}", flush=True)
+        good = arrived and len(got) == 1 and all(near(got[0][k], v) for k, v in want.items() if k != "off") and closer in (None, self.closers()[looks:]) and hold in (None, self.holds()[-1])
+        print("good" if good else "BAD ", case, "" if good else f"\n   got  {got} {self.closers()[looks:]} {self.holds()[-1:]} half press {arrived}\n   want {want} {closer} {hold}", flush=True)
         return good
 
     def focused(self, case):
@@ -644,7 +649,7 @@ class Machine:
         before = len(look())
         self.start(keys)
         self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA", 60)
-        stop = time.time() + 20
+        stop = time.time() + 60  # a slow machine is still busy with the keys
         while time.time() < stop and len(look()) <= before:
             time.sleep(0.3)
         got = [dict(zip("x y mode size high on early by hold".split(), map(int, m))) for m in look()[before:]]
@@ -654,10 +659,10 @@ class Machine:
 
     def af_s(self):
         """Half a press holds the exposure, and in AF-A no longer once the subject has moved and the camera follows it."""
-        return self.held("af-s", pick("P"), 14000, ["WAKEUP"], photo(20005, 510, 350), hold=1)
+        return self.held("af-s", pick("P"), 6, ["WAKEUP"], photo(20005, 510, 350), hold=1)
 
     def af_a(self):
-        return self.held("af-a", pick("P", focus=AF_A), 14000, ["WAKEUP"], photo(20005, 510, 350), hold=0)
+        return self.held("af-a", pick("P", focus=AF_A), 14, ["WAKEUP"], photo(20005, 510, 350), hold=0)
 
     def log(self):
         return open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
@@ -688,8 +693,9 @@ class Machine:
         self.drawn_face(420, 190, 45)
         self.start(pick("P"))
         found = self.wait(r"face 1 of 1 at (\d+) (\d+), size (\d+)", 20, begin)
-        self.half(25000)
+        self.half()
         framed = self.green(420, 190, 75)
+        self.let_go()
         self.drawn_face()
         gone = self.wait(r"face 0 of 0", 20, begin)
         good = bool(found and gone and framed) and abs(int(found[1]) - 656) < 30 and abs(int(found[2]) - 528) < 50
@@ -716,7 +722,7 @@ class Machine:
         return good
 
     def dmf(self):
-        return self.held("dmf", pick("P", focus=DMF), 12000, ["NAVIGATE_NEXT"] * 8 + ["NAVIGATE_PREVIOUS"] * 2, photo(20005, 510, 350, distance=1120), ["2 at 500 500", "0 at 0 0"])
+        return self.held("dmf", pick("P", focus=DMF), 6, ["NAVIGATE_NEXT"] * 8 + ["NAVIGATE_PREVIOUS"] * 2, photo(20005, 510, 350, distance=1120), ["2 at 500 500", "0 at 0 0"])
 
     def run(self, case):
         keys, want, *more = CASES[case]
