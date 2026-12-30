@@ -10,6 +10,8 @@ cp "$p"/build/k-virt/drivers/gpu/drm/{scheduler/gpu-sched,drm_dma_helper,sugilit
 cc -O2 -w "$p"/tools/fake_gpu_host.c "$p"/mainline/mesa/chip/chip.c -o "$p/build/gpu/fake_gpu_host" -lm
 cat > "$o/cpio/gpu/start.sh" <<I
 #!/bin/busybox sh
+# Linux takes this disk for one that turns, and the loop devices on it then read 2.5 MB ahead instead of the 128 KB of a memory card.
+echo 0 > /sys/block/vda/queue/rotational; echo 128 > /sys/block/vda/queue/read_ahead_kb
 /gpu/fake_gpu 0x$at 0x08000000 132 &
 sleep 1; insmod /gpu/gpu-sched.ko; insmod /gpu/drm_dma_helper.ko; insmod /gpu/sugilite.ko ${CHIP_WORDS:-}
 I
