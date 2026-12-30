@@ -2,11 +2,11 @@
 """Translate every ARM program and library in an Android image (ext4) with neon_translate.py: neon_patch_image.py IN.img OUT.img [PREFIX PROFILE...]
 
 PROFILE is what the kernel shows in /sys/kernel/debug/neon/profile, PREFIX is where the image is mounted in the paths there ("" for the system image, "/vendor" for the vendor image).
-Works without root: debugfs reads the files from the image and puts the new ones in with the same owner, mode and labels. Compiled Java code (.odex, .oat) stays as it is."""
+Works without root: debugfs reads the files from the image and puts the new ones in with the same owner, mode and labels. Compiled Java code (.odex, .oat) goes through neon_oat.py."""
 import collections, hashlib, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_fixes, android_hooks, android_memory, neon_translate
+import android_fixes, android_hooks, android_memory, neon_oat, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
@@ -28,6 +28,13 @@ def work(job):
     """Translate one file, or take the result from the last time."""
     path, source, target, seeds = job
     notes, data = [], open(source, "rb").read()
+    if path.endswith((".odex", ".oat")):
+        result, count = neon_oat.changed(data)
+        if not count["instructions"]:
+            return path, None, ""
+        with open(target, "wb") as f:
+            f.write(result)
+        return path, target, ""
     neon_translate.THREADS = 3
     kept = f"{CACHE}/{hashlib.sha256(TOOL + repr(seeds).encode() + data).hexdigest()}"
     if os.path.exists(f"{kept}.note"):
@@ -86,11 +93,11 @@ def main():
         for d, _, files in os.walk(f"{folder}/tree"):
             for name in files:
                 p = os.path.join(d, name)
-                if os.path.islink(p) or name.endswith((".odex", ".oat", ".art", ".vdex")):
+                if os.path.islink(p) or name.endswith((".art", ".vdex")):
                     continue
                 with open(p, "rb") as f:
                     head = f.read(20)
-                if head[:6] == b"\x7fELF\x01\x01" and head[18:20] == b"\x28\x00" and head[16] in (2, 3):
+                if head[:6] == b"\x7fELF\x01\x01" and head[18:20] == b"\x28\x00" and head[16] in (2, 3) or name.endswith((".odex", ".oat")):
                     path = p[len(f"{folder}/tree"):]
                     # Where the system image has a link to the directory of an APEX, the profile has another name for the same file.
                     jobs.append((path, p, f"{folder}/new/{len(jobs)}", sorted(seeds.get(path.removeprefix("/system") if path.startswith("/system/apex/") else path, ()))))

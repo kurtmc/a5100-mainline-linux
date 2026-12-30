@@ -3,11 +3,11 @@
 
 Needs the Python package unicorn, an emulator for single functions. The original runs on a processor with NEON. Both get the same registers and random memory:
 addresses, small numbers, floating point numbers. A call writes random values into the registers that it may change, at the same calls the same ones. In every second run only calls of other libraries do that, and those
-inside of the library are followed. Compared are the arguments of all calls, the registers that count at the end, and the memory. Only functions whose code the translation changed are taken.
+inside of the library are followed. Compared are the arguments of all calls, the registers that count at the end, and the memory. Only functions whose code the translation changed are taken. Works for the files of neon_oat.py too.
 Where a run finds no memory, both start again with some there. A run counts if both came to an end; the last line says how many of the changed places the good runs came past."""
 import bisect, functools, os, random, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import neon_translate as nt, neon_registers as nr
+import neon_oat, neon_translate as nt, neon_registers as nr
 from unicorn import *
 from unicorn.arm_const import *
 
@@ -84,7 +84,8 @@ class Machine:
 
     def unmapped(self, uc, access, at, size, value, _):
         self.why = "wild address"
-        self.more = set() if access == UC_MEM_FETCH_UNMAPPED else {at & ~0xfff, at + size - 1 & ~0xfff}
+        there = list(uc.mem_regions())
+        self.more = {p for p in (at & ~0xfff, at + size - 1 & 0xfffff000) if access != UC_MEM_FETCH_UNMAPPED and not any(a <= p <= b for a, b, _ in there)}
         return False
 
     def called(self, uc, number, _):
@@ -160,6 +161,8 @@ def main():
     elf = nt.Elf(original)
     code = nt.Code(elf)
     seeds = elf.seeds()
+    if sys.argv[1].endswith((".oat", ".odex")):  # Java code, changed by neon_oat.py
+        seeds = {(start, 1) for start, size, shift in neon_oat.methods(original) if original[start - shift:start - shift + size] != translated[start - shift:start - shift + size]}
     code.follow(seeds)
     calls = []
     for pc, (thumb, w, _) in code.insns.items():
