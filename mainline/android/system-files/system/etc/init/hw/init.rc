@@ -1,0 +1,566 @@
+# What Android's init does at the start of the camera, in the place of the image's own file. Made from it:
+# Copyright (C) 2012 The Android Open Source Project, Apache License 2.0
+#
+# Android's file starts one thing after the other, and zygote near the end. On this processor 24 s had passed then. Here zygote starts as soon as its folders are there, and everything that it does not
+# need starts beside it. Left out: what this image never does (updates of its parts, encryption, SELinux, 64 bit, a restart of the user space), what the kernel does not have, and what
+# only collects numbers for its makers.
+
+import /init.environ.rc
+import /system/etc/init/hw/init.usb.rc
+import /system/etc/init/hw/init.usb.configfs.rc
+import /system/etc/init/hw/init.${ro.a5100.zygote:-zygote32}.rc
+# The services of Android's parts. They are in /apex later, but nothing is there yet when this is read.
+import /system/apex/com.android.adbd/etc/init.rc
+import /system/apex/com.android.art/etc/init.rc
+import /system/apex/com.android.media/etc/mediatranscoding.32rc
+import /system/apex/com.android.media.swcodec/etc/mediaswcodec.32rc
+import /system/apex/com.android.sdkext/etc/derive_classpath.rc
+
+# Cgroups are mounted right before this, from /etc/cgroups.json
+on early-init
+    write /proc/sys/kernel/sysrq 0
+    write /proc/sys/kernel/modprobe \n
+    mkdir /dev/memcg/apps/ 0755 system system
+    mkdir /dev/memcg/system 0550 system system
+    mkdir /dev/net 0755 root root
+    symlink ../tun /dev/net/tun
+    setrlimit nice 40 40
+    setrlimit nofile 32768 32768
+
+    # What derive_sdk works out for this image.
+    setprop build.version.extensions.r 3
+    setprop build.version.extensions.s 3
+    setprop build.version.extensions.t 3
+
+    # boot.sh makes the files in /dev, and /sys is read only here: ueventd finds nothing to do for what is there already, and this tells it not to look. It starts later, for what is plugged in.
+    setprop ro.cold_boot_done true
+
+# Where programs find their shared libraries (/linkerconfig), and where Java finds its classes: Android works both out at each start, 3 programs one after the other. They stay the same as long as the image does, so
+# a start that got to the home screen keeps them in /data/a5100/image (a5100-image.sh), and the next ones take them from there. boot.sh looks after them and says which start this is.
+on early-init && property:ro.a5100.image=known
+    mount none /data/a5100/image /linkerconfig bind
+
+on early-init && property:ro.a5100.image=new
+    mkdir /linkerconfig/bootstrap 0755
+    mkdir /linkerconfig/default 0755
+    exec -- /system/bin/bootstrap/linkerconfig --target /linkerconfig/bootstrap
+    chmod 644 /linkerconfig/bootstrap/ld.config.txt
+    copy /linkerconfig/bootstrap/ld.config.txt /linkerconfig/default/ld.config.txt
+    chmod 644 /linkerconfig/default/ld.config.txt
+    mount none /linkerconfig/bootstrap /linkerconfig bind rec
+
+# Shows Android's parts (/system/apex) as /apex. All other programs need their linker from there.
+on early-init
+    exec_start apexd-bootstrap
+
+on early-init && property:ro.a5100.image=new
+    update_linker_config
+
+on init
+    sysclktz 0
+    symlink /proc/self/fd/0 /dev/stdin
+    symlink /proc/self/fd/1 /dev/stdout
+    symlink /proc/self/fd/2 /dev/stderr
+    symlink /proc/self/fd /dev/fd
+
+    # Groups of programs that share the processor. What nobody looks at gets a small share while something else wants it.
+    mkdir /dev/cpuctl/foreground
+    mkdir /dev/cpuctl/background
+    mkdir /dev/cpuctl/top-app
+    mkdir /dev/cpuctl/rt
+    mkdir /dev/cpuctl/system
+    mkdir /dev/cpuctl/system-background
+    mkdir /dev/cpuctl/dex2oat
+    chown system system /dev/cpuctl
+    chown system system /dev/cpuctl/foreground
+    chown system system /dev/cpuctl/background
+    chown system system /dev/cpuctl/top-app
+    chown system system /dev/cpuctl/rt
+    chown system system /dev/cpuctl/system
+    chown system system /dev/cpuctl/system-background
+    chown system system /dev/cpuctl/dex2oat
+    chown system system /dev/cpuctl/tasks
+    chown system system /dev/cpuctl/foreground/tasks
+    chown system system /dev/cpuctl/background/tasks
+    chown system system /dev/cpuctl/top-app/tasks
+    chown system system /dev/cpuctl/rt/tasks
+    chown system system /dev/cpuctl/system/tasks
+    chown system system /dev/cpuctl/system-background/tasks
+    chown system system /dev/cpuctl/dex2oat/tasks
+    chown system system /dev/cpuctl/cgroup.procs
+    chown system system /dev/cpuctl/foreground/cgroup.procs
+    chown system system /dev/cpuctl/background/cgroup.procs
+    chown system system /dev/cpuctl/top-app/cgroup.procs
+    chown system system /dev/cpuctl/rt/cgroup.procs
+    chown system system /dev/cpuctl/system/cgroup.procs
+    chown system system /dev/cpuctl/system-background/cgroup.procs
+    chown system system /dev/cpuctl/dex2oat/cgroup.procs
+    chmod 0664 /dev/cpuctl/tasks
+    chmod 0664 /dev/cpuctl/foreground/tasks
+    chmod 0664 /dev/cpuctl/background/tasks
+    chmod 0664 /dev/cpuctl/top-app/tasks
+    chmod 0664 /dev/cpuctl/rt/tasks
+    chmod 0664 /dev/cpuctl/system/tasks
+    chmod 0664 /dev/cpuctl/system-background/tasks
+    chmod 0664 /dev/cpuctl/dex2oat/tasks
+    chmod 0664 /dev/cpuctl/cgroup.procs
+    chmod 0664 /dev/cpuctl/foreground/cgroup.procs
+    chmod 0664 /dev/cpuctl/background/cgroup.procs
+    chmod 0664 /dev/cpuctl/top-app/cgroup.procs
+    chmod 0664 /dev/cpuctl/rt/cgroup.procs
+    chmod 0664 /dev/cpuctl/system/cgroup.procs
+    chmod 0664 /dev/cpuctl/system-background/cgroup.procs
+    chmod 0664 /dev/cpuctl/dex2oat/cgroup.procs
+
+    mkdir /dev/blkio/background
+    chown system system /dev/blkio
+    chown system system /dev/blkio/background
+    chown system system /dev/blkio/tasks
+    chown system system /dev/blkio/background/tasks
+    chown system system /dev/blkio/cgroup.procs
+    chown system system /dev/blkio/background/cgroup.procs
+    chmod 0664 /dev/blkio/tasks
+    chmod 0664 /dev/blkio/background/tasks
+    chmod 0664 /dev/blkio/cgroup.procs
+    chmod 0664 /dev/blkio/background/cgroup.procs
+
+    mount configfs none /config nodev noexec nosuid
+    mount fusectl none /sys/fs/fuse/connections
+
+    mkdir /mnt/secure 0700 root root
+    mkdir /mnt/secure/asec 0700 root root
+    mkdir /mnt/asec 0755 root system
+    mkdir /mnt/obb 0755 root system
+    mkdir /mnt/media_rw 0750 root external_storage
+    mkdir /mnt/user 0755 root root
+    mkdir /mnt/user/0 0755 root root
+    mkdir /mnt/user/0/self 0755 root root
+    mkdir /mnt/user/0/emulated 0755 root root
+    mkdir /mnt/user/0/emulated/0 0755 root root
+    mkdir /mnt/pass_through 0700 root root
+    mkdir /mnt/pass_through/0 0710 root media_rw
+    mkdir /mnt/pass_through/0/self 0710 root media_rw
+    mkdir /mnt/pass_through/0/emulated 0710 root media_rw
+    mkdir /mnt/pass_through/0/emulated/0 0710 root media_rw
+    mkdir /mnt/expand 0771 system system
+    mkdir /mnt/appfuse 0711 root root
+    mkdir /mnt/runtime 0700 root root
+    mkdir /mnt/runtime/default 0755 root root
+    mkdir /mnt/runtime/default/self 0755 root root
+    mkdir /mnt/runtime/read 0755 root root
+    mkdir /mnt/runtime/read/self 0755 root root
+    mkdir /mnt/runtime/write 0755 root root
+    mkdir /mnt/runtime/write/self 0755 root root
+    mkdir /mnt/runtime/full 0755 root root
+    mkdir /mnt/runtime/full/self 0755 root root
+    symlink /storage/self/primary /mnt/sdcard
+    symlink /mnt/user/0/primary /mnt/runtime/default/self/primary
+
+    write /proc/sys/kernel/panic_on_oops 1
+    write /proc/sys/kernel/hung_task_timeout_secs 0
+    write /proc/cpu/alignment 4
+    write /proc/sys/kernel/randomize_va_space 2
+    write /proc/sys/vm/mmap_min_addr 32768
+    write /proc/sys/net/ipv4/ping_group_range "0 2147483647"
+    write /proc/sys/net/unix/max_dgram_qlen 600
+    write /proc/sys/net/core/rmem_max  262144
+    write /proc/sys/net/core/wmem_max  262144
+    write /proc/sys/net/ipv4/fwmark_reflect 1
+    write /proc/sys/net/ipv6/fwmark_reflect 1
+    write /proc/sys/net/ipv4/tcp_fwmark_accept 1
+    write /proc/sys/net/ipv4/conf/all/accept_redirects 0
+    write /proc/sys/net/ipv6/conf/all/accept_redirects 0
+    chmod 0400 /proc/net/fib_trie
+
+    mkdir /dev/cpuset/foreground
+    copy /dev/cpuset/cpus /dev/cpuset/foreground/cpus
+    copy /dev/cpuset/mems /dev/cpuset/foreground/mems
+    mkdir /dev/cpuset/background
+    copy /dev/cpuset/cpus /dev/cpuset/background/cpus
+    copy /dev/cpuset/mems /dev/cpuset/background/mems
+    mkdir /dev/cpuset/system-background
+    copy /dev/cpuset/cpus /dev/cpuset/system-background/cpus
+    copy /dev/cpuset/mems /dev/cpuset/system-background/mems
+    mkdir /dev/cpuset/restricted
+    copy /dev/cpuset/cpus /dev/cpuset/restricted/cpus
+    copy /dev/cpuset/mems /dev/cpuset/restricted/mems
+    mkdir /dev/cpuset/top-app
+    copy /dev/cpuset/cpus /dev/cpuset/top-app/cpus
+    copy /dev/cpuset/mems /dev/cpuset/top-app/mems
+    mkdir /dev/cpuset/camera-daemon
+    copy /dev/cpuset/cpus /dev/cpuset/camera-daemon/cpus
+    copy /dev/cpuset/mems /dev/cpuset/camera-daemon/mems
+    chown system system /dev/cpuset
+    chown system system /dev/cpuset/foreground
+    chown system system /dev/cpuset/background
+    chown system system /dev/cpuset/system-background
+    chown system system /dev/cpuset/top-app
+    chown system system /dev/cpuset/restricted
+    chown system system /dev/cpuset/camera-daemon
+    chown system system /dev/cpuset/tasks
+    chown system system /dev/cpuset/foreground/tasks
+    chown system system /dev/cpuset/background/tasks
+    chown system system /dev/cpuset/system-background/tasks
+    chown system system /dev/cpuset/top-app/tasks
+    chown system system /dev/cpuset/restricted/tasks
+    chown system system /dev/cpuset/camera-daemon/tasks
+    chown system system /dev/cpuset/cgroup.procs
+    chown system system /dev/cpuset/foreground/cgroup.procs
+    chown system system /dev/cpuset/background/cgroup.procs
+    chown system system /dev/cpuset/system-background/cgroup.procs
+    chown system system /dev/cpuset/top-app/cgroup.procs
+    chown system system /dev/cpuset/restricted/cgroup.procs
+    chown system system /dev/cpuset/camera-daemon/cgroup.procs
+    chmod 0775 /dev/cpuset/system-background
+    chmod 0664 /dev/cpuset/foreground/tasks
+    chmod 0664 /dev/cpuset/background/tasks
+    chmod 0664 /dev/cpuset/system-background/tasks
+    chmod 0664 /dev/cpuset/top-app/tasks
+    chmod 0664 /dev/cpuset/restricted/tasks
+    chmod 0664 /dev/cpuset/tasks
+    chmod 0664 /dev/cpuset/camera-daemon/tasks
+    chmod 0664 /dev/cpuset/foreground/cgroup.procs
+    chmod 0664 /dev/cpuset/background/cgroup.procs
+    chmod 0664 /dev/cpuset/system-background/cgroup.procs
+    chmod 0664 /dev/cpuset/top-app/cgroup.procs
+    chmod 0664 /dev/cpuset/restricted/cgroup.procs
+    chmod 0664 /dev/cpuset/cgroup.procs
+    chmod 0664 /dev/cpuset/camera-daemon/cgroup.procs
+    chown system system /proc/pressure/memory
+    chmod 0664 /proc/pressure/memory
+
+    mount bpf bpf /sys/fs/bpf nodev noexec nosuid
+    mkdir /dev/fscklogs 0770 root system
+    export DOWNLOAD_CACHE /data/cache
+    write /dev/cpu_variant:${ro.bionic.arch} ${ro.bionic.cpu_variant}
+    chmod 0444 /dev/cpu_variant:${ro.bionic.arch}
+
+    start logd
+    write /proc/sys/vm/watermark_boost_factor 0
+    start servicemanager
+    start hwservicemanager
+    start vndservicemanager
+    start lmkd
+
+on late-init
+    trigger early-fs
+    trigger fs
+    trigger post-fs
+    trigger late-fs
+    trigger post-fs-data
+    trigger zygote-start
+    trigger load_bpf_programs
+    trigger firmware_mounts_complete
+    trigger early-boot
+    trigger boot
+
+on firmware_mounts_complete
+    rm /dev/.booting
+
+on fs
+    # Mounts nothing. It says that nothing is encrypted, and that is what starts the classes main and late_start.
+    mount_all /dev/null
+
+on early-fs
+    start vold
+
+on post-fs
+    # The bind+remount combination allows this to work in containers.
+    mount rootfs rootfs / remount bind ro nodev
+    mount none /mnt/user/0 /storage bind rec
+    mount none none /storage slave rec
+    chown root log /proc/vmallocinfo
+    chmod 0440 /proc/vmallocinfo
+    chown root log /proc/slabinfo
+    chmod 0440 /proc/slabinfo
+    chown root log /proc/pagetypeinfo
+    chmod 0440 /proc/pagetypeinfo
+    chown root system /proc/kmsg
+    chmod 0440 /proc/kmsg
+    chown root system /proc/sysrq-trigger
+    chmod 0220 /proc/sysrq-trigger
+
+on post-fs-data
+    mark_post_data
+    chown system system /data
+    chmod 0771 /data
+    mkdir /data/bootchart 0755 shell shell encryption=Require
+    bootchart start
+
+    mkdir /data/vendor 0771 root root encryption=Require
+    mkdir /data/vendor_ce 0771 root root encryption=None
+    mkdir /data/vendor_de 0771 root root encryption=None
+    mkdir /data/vendor/hardware 0771 root root
+    mkdir /data/anr 0775 system system encryption=Require
+    mkdir /data/tombstones 0771 system system encryption=Require
+    mkdir /data/vendor/tombstones 0771 root root
+    mkdir /data/vendor/tombstones/wifi 0771 wifi wifi
+    start tombstoned
+    enter_default_mount_ns
+
+    mkdir /data/misc 01771 system misc encryption=Require
+    mkdir /data/misc/keystore 0700 keystore keystore
+    setprop keystore.boot_level 1000000000
+
+    mkdir /data/property 0700 root root encryption=Require
+    load_persist_props
+    trigger load_persist_props_action
+
+    mkdir /data/apex 0755 root system encryption=None
+    mkdir /data/apex/active 0755 root system
+    mkdir /data/apex/backup 0700 root system
+    mkdir /data/apex/decompressed 0755 root system encryption=Require
+    mkdir /data/apex/hashtree 0700 root system
+    mkdir /data/apex/sessions 0700 root system
+    mkdir /data/app-staging 0751 system system encryption=DeleteIfNecessary
+    mkdir /data/apex/ota_reserved 0700 root system encryption=Require
+
+    mkdir /data/misc/recovery 0770 system log
+    mkdir /data/misc/recovery/proc 0770 system log
+    mkdir /data/misc/bluedroid 02770 bluetooth bluetooth
+    mkdir /data/misc/bluetooth 0770 bluetooth bluetooth
+    mkdir /data/misc/bluetooth/logs 0770 bluetooth bluetooth
+    mkdir /data/misc/nfc 0770 nfc nfc
+    mkdir /data/misc/nfc/logs 0770 nfc nfc
+    mkdir /data/misc/credstore 0700 credstore credstore
+    mkdir /data/misc/gatekeeper 0700 system system
+    mkdir /data/misc/keychain 0771 system system
+    mkdir /data/misc/net 0750 root shell
+    mkdir /data/misc/radio 0770 system radio
+    mkdir /data/misc/sms 0770 system radio
+    mkdir /data/misc/carrierid 0770 system radio
+    mkdir /data/misc/apns 0770 system radio
+    mkdir /data/misc/emergencynumberdb 0770 system radio
+    mkdir /data/misc/zoneinfo 0775 system system
+    mkdir /data/misc/network_watchlist 0774 system system
+    mkdir /data/misc/textclassifier 0771 system system
+    mkdir /data/misc/vpn 0770 system vpn
+    mkdir /data/misc/shared_relro 0771 shared_relro shared_relro
+    mkdir /data/misc/systemkeys 0700 system system
+    mkdir /data/misc/wifi 0770 wifi wifi
+    mkdir /data/misc/wifi/sockets 0770 wifi wifi
+    mkdir /data/misc/wifi/wpa_supplicant 0770 wifi wifi
+    mkdir /data/misc/ethernet 0770 system system
+    mkdir /data/misc/dhcp 0770 dhcp dhcp
+    mkdir /data/misc/user 0771 root root
+    mkdir /data/local 0751 root root encryption=Require
+    mkdir /data/misc/media 0700 media media
+    mkdir /data/misc/audioserver 0700 audioserver audioserver
+    mkdir /data/misc/cameraserver 0700 cameraserver cameraserver
+    mkdir /data/misc/vold 0700 root root
+    mkdir /data/misc/boottrace 0771 system shell
+    mkdir /data/misc/update_engine 0700 root root
+    mkdir /data/misc/update_engine_log 02750 root log
+    mkdir /data/misc/trace 0700 root root
+    mkdir /data/misc/wmtrace 0700 system system
+    mkdir /data/misc/a11ytrace 0700 system system
+    mkdir /data/misc/profiles 0771 system system
+    mkdir /data/misc/profiles/cur 0771 system system
+    mkdir /data/misc/profiles/ref 0771 system system
+    mkdir /data/misc/profman 0770 system shell
+    mkdir /data/misc/gcov 0770 root root
+    mkdir /data/misc/installd 0700 root root
+    mkdir /data/misc/apexdata 0711 root root
+    mkdir /data/misc/apexrollback 0700 root root
+    mkdir /data/misc/appcompat/ 0700 system system
+    mkdir /data/misc/snapshotctl_log 0755 root root
+    mkdir /data/misc/prereboot 0700 system system
+    mkdir /data/misc/odrefresh 0777 system system
+    mkdir /data/misc/odsign 0710 root system
+    mkdir /data/misc/odsign/metrics 0770 root system
+    mkdir /data/misc/virtualizationservice 0770 system system
+    mkdir /data/preloads 0775 system system encryption=None
+    mkdir /data/local/tmp 0771 shell shell
+    mkdir /data/local/traces 0777 shell shell
+    mkdir /data/data 0771 system system encryption=None
+    mkdir /data/app-private 0771 system system encryption=Require
+    mkdir /data/app-ephemeral 0771 system system encryption=Require
+    mkdir /data/app-asec 0700 root root encryption=Require
+    mkdir /data/app-lib 0771 system system encryption=Require
+    mkdir /data/app 0771 system system encryption=Require
+    mkdir /data/fonts/ 0771 root root encryption=Require
+    mkdir /data/fonts/files 0771 system system
+    mkdir /data/fonts/config 0770 system system
+    mkdir /data/dalvik-cache 0771 root root encryption=Require
+    mkdir /data/ota 0771 root root encryption=Require
+    mkdir /data/ota_package 0770 system cache encryption=Require
+    mkdir /data/resource-cache 0771 system system encryption=Require
+    chown system system /data/resource-cache
+    chmod 0771 /data/resource-cache
+    mkdir /data/lost+found 0770 root root encryption=None
+    mkdir /data/drm 0770 drm drm encryption=Require
+    mkdir /data/mediadrm 0770 mediadrm mediadrm encryption=Require
+    mkdir /data/nfc 0770 nfc nfc encryption=Require
+    mkdir /data/nfc/param 0770 nfc nfc
+    mkdir /data/backup 0700 system system encryption=Require
+    mkdir /data/ss 0700 system system encryption=Require
+    mkdir /data/system 0775 system system encryption=Require
+    # Avoid predictable entropy pool. Carry over entropy from previous boot.
+    copy /data/system/entropy.dat /dev/urandom
+    copy /proc/cmdline /dev/urandom
+    mkdir /data/system/environ 0700 system system
+    mkdir /data/system/dropbox 0700 system system
+    mkdir /data/system/heapdump 0700 system system
+    mkdir /data/system/users 0775 system system
+    mkdir /data/system_de 0770 system system encryption=None
+    mkdir /data/system_ce 0770 system system encryption=None
+    mkdir /data/misc_de 01771 system misc encryption=None
+    mkdir /data/misc_ce 01771 system misc encryption=None
+    mkdir /data/user 0711 system system encryption=None
+    mkdir /data/user_de 0711 system system encryption=None
+    rm /data/user/0
+    mkdir /data/user/0 0700 system system encryption=None
+    mount none /data/data /data/user/0 bind rec
+
+    # A mirror of the folders of all apps, from which each app sees its own only.
+    mount tmpfs tmpfs /data_mirror nodev noexec nosuid mode=0700,uid=0,gid=1000
+    mkdir /data_mirror/data_ce 0700 root root
+    mkdir /data_mirror/data_de 0700 root root
+    mkdir /data_mirror/misc_ce 0700 root root
+    mkdir /data_mirror/misc_de 0700 root root
+    mkdir /data_mirror/data_ce/null 0700 root root
+    mkdir /data_mirror/data_de/null 0700 root root
+    mkdir /data_mirror/misc_ce/null 0700 root root
+    mkdir /data_mirror/misc_de/null 0700 root root
+    mount none /data/user /data_mirror/data_ce/null bind rec
+    mount none /data/user_de /data_mirror/data_de/null bind rec
+    mount none /data/misc_ce /data_mirror/misc_ce/null bind rec
+    mount none /data/misc_de /data_mirror/misc_de/null bind rec
+    mkdir /data_mirror/cur_profiles 0700 root root
+    mount none /data/misc/profiles/cur /data_mirror/cur_profiles bind rec
+    mkdir /data_mirror/ref_profiles 0700 root root
+    mount none /data/misc/profiles/ref /data_mirror/ref_profiles bind rec
+
+    mkdir /data/cache 0770 system cache encryption=Require
+    mkdir /data/cache/recovery 0770 system cache
+    mkdir /data/cache/backup_stage 0700 system system
+    mkdir /data/cache/backup 0700 system system
+    mkdir /data/rollback 0700 system system encryption=DeleteIfNecessary
+    mkdir /data/rollback-observer 0700 system system encryption=DeleteIfNecessary
+    mkdir /data/rollback-history 0700 system system encryption=DeleteIfNecessary
+    mkdir /data/incremental 0771 system system encryption=Require
+    mkdir /data/misc/stats-active-metric/ 0770 statsd system
+    mkdir /data/misc/stats-data/ 0770 statsd system
+    mkdir /data/misc/stats-metadata/ 0770 statsd system
+    mkdir /data/misc/stats-service/ 0770 statsd system
+    mkdir /data/misc/train-info/ 0770 statsd system
+    mkdir /data/media 0770 media_rw media_rw encryption=None
+    mkdir /data/media/obb 0770 media_rw media_rw encryption=Attempt
+    mkdir /data/bootanim 0755 system system encryption=DeleteIfNecessary
+
+    setprop apexd.status ready
+    setprop odsign.key.done 1
+    setprop odsign.verification.success 0
+    setprop odsign.verification.done 1
+    setprop persist.sys.fuse true
+    setprop sys.use_memfd ${sys.use_memfd:-false}
+
+on zygote-start && property:ro.a5100.image=new
+    init_user0
+    perform_apex_config
+    exec_start derive_classpath
+    load_exports /data/system/environ/classpath
+
+on zygote-start && property:ro.a5100.image=known
+    load_exports /data/a5100/image/classpath
+
+on zygote-start
+    start zygote
+    class_start early_hal
+
+# Makes the folders of user 0. A data disk that has started before has them, so nothing waits here for vold.
+on zygote-start && property:ro.a5100.image=known
+    exec_background - root root -- /system/bin/vdc --wait cryptfs init_user0
+
+# From here on nobody gets a key that is only for the first part of the start. keystore2 has to hear that, and it starts beside this: vold asks for it only once and for a few seconds.
+on load_bpf_programs
+    exec_background - system system -- /system/bin/sh -c "until service check android.security.maintenance | grep -q ': found'; do sleep 0.5; done; exec vdc --wait keymaster earlyBootEnded"
+
+on boot
+    start ueventd
+    ifup lo
+    hostname localhost
+    domainname localdomain
+    write /proc/sys/net/core/xfrm_acq_expires 3600
+    write /proc/sys/vm/overcommit_memory 1
+    write /proc/sys/vm/min_free_order_shift 4
+    write /proc/sys/vm/dirty_expire_centisecs 200
+    write /proc/sys/vm/dirty_background_ratio  5
+    chown root radio /proc/cmdline
+    setprop net.tcp_def_init_rwnd 60
+    class_start hal
+    class_start core
+
+on nonencrypted
+    class_start main
+    class_start late_start
+
+service ueventd /system/bin/ueventd
+    class core
+    critical
+    seclabel u:r:ueventd:s0
+    shutdown critical
+
+on property:sys.init_log_level=*
+    loglevel ${sys.init_log_level}
+
+on property:sys.boot_completed=1
+    bootchart stop
+    exec_background - system system -- /bin/rm -rf /data/per_boot
+    # This start was a good one, see boot.sh.
+    rm /data/a5100/trying
+    start boringssl_self_test32
+    start boringssl_self_test32_vendor
+
+on property:sys.boot_completed=1 && property:ro.a5100.image=known
+    rm /data/a5100/failed
+
+on property:sys.boot_completed=1 && property:ro.a5100.image=new
+    exec_background - root root -- /system/bin/sh /system/etc/a5100-image.sh
+
+# Do the two libraries for cryptography still calculate right? Android asks before anything else starts (1.8 s of this processor's time). Here it is asked when the camera is ready, with what nobody else wants of
+# the processor. The answer is in init's log: status 0 is good.
+service boringssl_self_test32 /system/bin/boringssl_self_test32
+    disabled
+    oneshot
+    priority 19
+    ioprio idle 7
+
+service boringssl_self_test32_vendor /vendor/bin/boringssl_self_test32
+    disabled
+    oneshot
+    priority 19
+    ioprio idle 7
+
+on property:sys.sysctl.extra_free_kbytes=*
+    exec_background -- /system/bin/extra_free_kbytes.sh ${sys.sysctl.extra_free_kbytes}
+
+on property:perf.drop_caches=3
+    write /proc/sys/vm/drop_caches 3
+    setprop perf.drop_caches 0
+
+on property:net.tcp_def_init_rwnd=*
+    write /proc/sys/net/ipv4/tcp_default_init_rwnd ${net.tcp_def_init_rwnd}
+
+on property:security.perf_harden=0
+    write /proc/sys/kernel/perf_event_paranoid 1
+    write /proc/sys/kernel/perf_event_max_sample_rate ${debug.perf_event_max_sample_rate:-100000}
+    write /proc/sys/kernel/perf_cpu_time_max_percent ${debug.perf_cpu_time_max_percent:-25}
+    write /proc/sys/kernel/perf_event_mlock_kb ${debug.perf_event_mlock_kb:-516}
+
+on property:security.perf_harden=1
+    write /proc/sys/kernel/perf_event_paranoid 3
+    write /proc/sys/kernel/perf_event_max_sample_rate 100000
+    write /proc/sys/kernel/perf_cpu_time_max_percent 25
+    write /proc/sys/kernel/perf_event_mlock_kb 516
+
+on property:security.lower_kptr_restrict=1
+    write /proc/sys/kernel/kptr_restrict 0
+
+on property:security.lower_kptr_restrict=0
+    write /proc/sys/kernel/kptr_restrict 2
+
+on property:ro.debuggable=1
+    chmod 0773 /data/misc/trace
+    chmod 0777 /data/misc/wmtrace
+    chmod 0775 /data/misc/a11ytrace

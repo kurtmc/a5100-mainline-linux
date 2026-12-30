@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # First program of the small Alpine system that LineageOS runs in. It puts Android's file systems together and starts Android's init as the first process of its own namespace, as Waydroid does it, but without LXC and Python.
-# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android)
+# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android) a.start=long (nothing from the start before) a.zygote=two (see init.zygote_two.rc) a.lock=1 (a lock screen without a PIN too)
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH; export WORDS="$*"
 bb=/bin/busybox; [ -e /bin/ls ] || { $bb mount -o remount,rw /; $bb --install -s; }
 [ -e /proc/self ] || mount -t proc proc /proc; mount -t sysfs sysfs /sys; [ -c /dev/null ] || mount -t devtmpfs dev /dev
@@ -23,7 +23,7 @@ for n in null zero full tty fuse; do [ -e /dev/$n ] && { touch $r/dev/$n; mount 
 for n in binder hwbinder vndbinder; do chmod 666 /dev/binderfs/$n; touch $r/dev/$n; mount --bind /dev/binderfs/$n $r/dev/$n; done
 for n in /dev/video*; do [ -e "$n" ] && { touch $r$n; mount --bind $n $r$n; }; done
 # The camera program and Android's camera service meet in this folder (mainline/android/camera/shared.h).
-mkdir -p /dev/a5100 $r/dev/a5100; mount --bind /dev/a5100 $r/dev/a5100
+mkdir -p /dev/a5100 $r/dev/a5100; rm -f /dev/a5100/up; mount --bind /dev/a5100 $r/dev/a5100
 [ "$(arg camera)" = test ] && { /usr/share/camera/stand_in /usr/share/camera/test.jpg 6000 4000 & }
 # Android's first random numbers come from this device. Its reader waits forever without one, and so does every program that asks it.
 grep -q none /sys/class/misc/hw_random/rng_current && { touch $r/dev/hw_random; mount --bind /dev/urandom $r/dev/hw_random; }
@@ -36,9 +36,23 @@ for n in dri input; do [ -d /dev/$n ] && { mkdir $r/dev/$n; mount --bind /dev/$n
 # removing the folder with the driver: Android would not see the new one.
 mkdir -p /dev/snd $r/dev/snd; touch /dev/snd/stays; mount --bind /dev/snd $r/dev/snd; chown 0:1005 /dev/snd/* 2> /dev/null; chmod 660 /dev/snd/* 2> /dev/null
 chmod 666 /dev/dri/card0; chown 0:1004 /dev/input/event*; chmod 660 /dev/input/event*
-# Android remembers what is in each app and looks only whether a file is newer, but all files of the image have the same date. So it has to forget everything when the image is a new one (it has another UUID).
-id=$(dd if="$(arg system)" bs=16 skip=67 count=1 2> /dev/null | od -An -tx1 | tr -d ' ')
-[ "$id" = "$(cat /data/image-id 2> /dev/null)" ] || { rm -rf /data/system/package_cache; echo "$id" > /data/image-id; }
+# Android remembers what is in each app and looks only whether a file is newer, but all files of the image have the same date. So it has to forget everything when the image is a new one. Each image has an ID of its own
+# (bytes 1072 to 1087), and Android's updatable parts (/system/apex) are all inside of the system image.
+uuid() { dd if="$(arg $1)" bs=16 skip=67 count=1 2> /dev/null | od -An -tx1 | tr -d ' '; }
+system=$(uuid system); id="$system $( { uuid vendor; cat /etc/android.prop; } | md5sum | cut -c1-32)"; old=$(cat /data/image-id 2> /dev/null)
+d=/data/a5100; mkdir -p $d
+# Java code that Android made for an older system image goes too: it would win over the compiled code in the new one. Not if the old mark can't be read, then nobody knows that it is another image.
+case "$old" in "" | "$system"*) ;; *) rm -rf /data/dalvik-cache/arm/*;; esac
+[ "$id" = "$old" ] || { rm -rf /data/system/package_cache $d/image $d/trying $d/failed; echo "$id" > /data/image-id; }
+# The short start: init.rc leaves out what it knows from a start before (/data/a5100/image, made by a5100-image.sh). Only if that is whole, belongs to these images, and the last short start got to the home screen:
+# init.rc then takes "trying" away. If it is still there, this is a long start, which makes all of it again. Also counted, with an x: 1 for a start that ended in the middle (mostly somebody switched the camera off),
+# 3 for one that got stuck (watch.sh writes xx into "trying"). From 6 on, with no good short start between them, it is always the long start with this image.
+image=new
+if [ -f $d/trying ]; then echo "x$(cat $d/trying)" >> $d/failed; rm -rf $d/image $d/trying; say "the last short start did not get to its end, so this is a long one"
+elif [ -f $d/image/sum ] && [ "$(cat $d/image/id)" = "$id" ] && [ "$(cat $d/failed 2> /dev/null | tr -dc x | wc -c)" -lt 6 ]; then
+	if (cd $d/image && md5sum -c -s sum); then image=known; : > $d/trying; fsync $d/trying; else rm -rf $d/image; say "what is kept from the last start is damaged, so this is a long one"; fi
+fi
+[ "$(arg start)" = long ] && { image=new; rm -f $d/trying; }
 mount --rbind /data $r/data  # with the card's photo folder (card.sh)
 # Android opens its end of MTP when it starts, so it has to be there. The camera's other USB functions are made before (mainline/initramfs/usb.sh), and without them there is no MTP.
 mount -t configfs none /sys/kernel/config 2> /dev/null; usb=/sys/kernel/config/usb_gadget/a5100/functions
@@ -64,6 +78,14 @@ elif [ -n "$gpu" ]; then
 	chmod 600 /dev/dri/$gpu  # gralloc.c would take the chip's memory
 fi
 [ -n "$(arg sound)" ] && echo "ro.a5100.sound=$(arg sound)" >> /run/waydroid.prop  # a.sound=N: so many blocks of 20 ms are ready for the speaker, see sound.c
+
+# Android waits for its lock screen at the start and whenever the camera comes on, even if nothing is locked. Without a PIN (no such file, or 4 bytes of ones at its start) it gets the settings that know no lock screen
+# (framework-open.txt). A new PIN locks the camera from the next start on. a.lock=1: always with a lock screen.
+lock=$(arg lock); for p in /data/system_de/0/spblob/*.pwd; do [ -f "$p" ] && [ "$(head -c 4 "$p" | od -An -tx1 | tr -d ' ')" != ffffffff ] && lock=1; done
+open=$r/system/etc/framework-res-open.apk; [ "$lock" != 1 ] && [ -f $open ] && mount --bind $open $r/system/framework/framework-res.apk
+
+[ "$(arg zygote)" = two ] && echo "ro.a5100.zygote=zygote_two" >> /run/waydroid.prop  # an experiment, see init.zygote_two.rc
+echo "ro.a5100.image=$image" >> /run/waydroid.prop  # for init.rc
 
 [ -n "$(arg hold)" ] && { say "holding"; exec sleep 100000; }
 say "starting Android"

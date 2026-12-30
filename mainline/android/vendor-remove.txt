@@ -1,1 +1,22 @@
-# Nothing yet
+# init.rc does this later.
+/etc/init/boringssl_self_test.rc
+# Looks for a file of Waydroid that is never there.
+/etc/init/init.waydroid.vendor.rc
+# Stand-ins for hardware: each is a process that says that there is nothing. Without them and without their lines in etc/vintf/manifest.xml Android finds that out itself.
+/etc/init/android.hardware.configstore@1.1-service.rc
+/etc/init/android.hardware.light@2.0-service.waydroid.rc
+/etc/init/android.hardware.memtrack@1.0-service.rc
+/etc/init/android.hardware.power@1.0-service.waydroid.rc
+/etc/init/android.hardware.sensors@1.0-service.waydroid.rc
+/etc/init/android.hardware.vibrator@1.0-service.waydroid.rc
+# Pay television:
+/etc/init/android.hardware.cas@1.2-service.rc
+/etc/vintf/manifest/android.hardware.cas@1.2-service.xml
+# Sensors that are not there. Apps would wait for their values.
+/etc/permissions/android.hardware.location.gps.xml
+/etc/permissions/android.hardware.sensor.ambient_temperature.xml
+/etc/permissions/android.hardware.sensor.barometer.xml
+/etc/permissions/android.hardware.sensor.gyroscope.xml
+/etc/permissions/android.hardware.sensor.light.xml
+/etc/permissions/android.hardware.sensor.proximity.xml
+/etc/permissions/android.hardware.sensor.relative_humidity.xml
