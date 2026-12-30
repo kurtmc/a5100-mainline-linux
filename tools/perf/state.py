@@ -53,6 +53,7 @@ def save(name, to, end):
         sys.exit(f"{name} does not run")
     ask = qmp(name)
     ran = ask("query-status")["running"]  # else it stands still because other machines have their turn
+    json.dump(words, open(f"{to}.words", "w"))
     ask("stop")
     try:
         ask("migrate", uri=f"file:{to}.memory")
@@ -69,10 +70,10 @@ def save(name, to, end):
     if end:
         ask("quit")
         time.sleep(2)
-        os.rename(f"{AT}/{name}.img", f"{to}.disk")
+        copy(f"{AT}/{name}.img", f"{to}.disk")  # not renamed: FILE may be on another disk
+        os.remove(f"{AT}/{name}.img")
     elif ran:
         ask("cont")
-    json.dump(words, open(f"{to}.words", "w"))
 
 
 def load(name, of, plugin, keep):
