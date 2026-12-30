@@ -465,6 +465,7 @@ class Machine:
         lines = "".join(f'<int name="{k}" value="{v}" />' for k, v in settings.items())
         d = f"/data/data/{APP}"
         self.android(f"mkdir -p {d}/shared_prefs; echo '<?xml version=\"1.0\" encoding=\"utf-8\"?><map>{lines}</map>' > {d}/shared_prefs/{file}.xml; chown -R $(stat -c %u:%g {d}) {d}/shared_prefs; chmod 771 {d}/shared_prefs; chmod 660 {d}/shared_prefs/{file}.xml")
+        a.shell(self.name, f"pkill -9 -f '^{APP}( |$)'; true")  # Android starts the app again at once, because it is the home screen, and that process has read the old file. Another one takes its place
 
     def saved_settings(self):
         """The app starts with every value of every setting saved: in start number n each one has its value number n, and begins again after its last. Playback opens and closes each time. The app itself says what there is to set.
