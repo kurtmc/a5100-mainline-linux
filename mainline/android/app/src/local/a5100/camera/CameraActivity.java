@@ -440,6 +440,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
                         tellNow();
                         ready();
                         main.post(CameraActivity.this::prepareStill);
+                        main.postDelayed(CameraActivity.this::listPhotos, 5000);
                     } catch (CameraAccessException | IllegalStateException e) {
                         Log.e(TAG, "no live view", e);
                     }
@@ -1136,13 +1137,24 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         rest();
         settings.save();
         status.stop();
-        if (playback == null) {
-            playback = new PhotosActivity.Photos(this);
-            all.addView(playback, all.indexOfChild(dark), new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-            PhotosActivity.askRights(this, PLAYBACK);
-        }
+        preparePlayback();
+        PhotosActivity.askRights(this, PLAYBACK);
         playback.setVisibility(View.VISIBLE);
         playback.open(lastPhoto, lastSmall);
+    }
+
+    /** Some time after the start, when nobody waits for anything, so that the list of photos is there when the button is pressed. */
+    private void listPhotos() {
+        if (playback != null || !resumed) return;
+        preparePlayback();
+        playback.load();
+    }
+
+    private void preparePlayback() {
+        if (playback != null) return;
+        playback = new PhotosActivity.Photos(this);
+        playback.setVisibility(View.INVISIBLE);
+        all.addView(playback, all.indexOfChild(dark), new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
     private void endPlayback() {

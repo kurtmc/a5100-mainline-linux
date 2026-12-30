@@ -318,6 +318,7 @@ public class PhotosActivity extends Activity {
             endPlayer();
             endShow();
             choice.close();
+            later.clear();
             turning = false;
             marked = null;
             invalidate();
@@ -695,9 +696,10 @@ public class PhotosActivity extends Activity {
         /** Another thread has got something of this photo. Only the part of the screen where that is seen is painted again, and nothing if it is there for later. */
         private void came(Shot s, boolean words) {
             post(() -> {
-                int i = open < 0 ? all.indexOf(s) : open;
-                if (open >= 0 && (dragged != 0 || s == now() && !(words && larger > 1))) invalidate();
-                if (open >= 0 || i < from || i > to) return;
+                if (open >= 0 && words && s == now() && set.shown.value() != Viewing.TONES) invalidate(0, getHeight() - FOOT, getWidth(), getHeight());
+                else if (open >= 0 && (s == now() || dragged != 0)) invalidate();
+                int i = open < 0 ? all.indexOf(s) : -1;
+                if (i < from || i > to || i < 0) return;
                 int row = rowOf(i), x = BAR + (i - rows[row]) * cellWidth(), y = row * cellHeight() - scroll;
                 invalidate(x, y, x + cellWidth(), y + cellHeight());
             });
