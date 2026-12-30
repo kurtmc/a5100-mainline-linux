@@ -189,7 +189,16 @@ class Machine:
     def start(self, keys):
         self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
         self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
-        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; input keyevent {' '.join('KEYCODE_' + k for k in keys)}")
+        self.begin()
+        if keys:
+            self.shell(f"input {keys[0].lower()}" if keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}")
+
+    def begin(self):
+        """Starts the app, and waits until it hears the buttons and has live view."""
+        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null")
+        stop = time.time() + 40
+        while time.time() < stop and self.look().get("ready") != "true":
+            time.sleep(0.3)
 
     def look(self):
         """What the app says is open and set."""
@@ -217,7 +226,7 @@ class Machine:
         lines = "".join(f'<int name="{k}" value="{v}" />' for k, v in settings.items())
         d = f"/data/data/{APP}"
         self.android(f"mkdir -p {d}/shared_prefs; echo '<?xml version=\"1.0\" encoding=\"utf-8\"?><map>{lines}</map>' > {d}/shared_prefs/settings.xml; chown -R $(stat -c %u:%g {d}) {d}/shared_prefs; chmod 771 {d}/shared_prefs; chmod 660 {d}/shared_prefs/settings.xml")
-        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5")
+        self.begin()
 
     def menu(self):
         self.start([])
@@ -416,10 +425,9 @@ class Machine:
 
     def run(self, case):
         keys, want = CASES[case]
-        self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
-        self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
         before = len(self.printed())
-        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; " + (f"input {keys[0].lower()}; " if keys and keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}; " if keys else "") + "sleep 1.2; input keyevent KEYCODE_CAMERA", 60)
+        self.start(keys)
+        self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA")
         stop = time.time() + 12 + 6 * len(want)
         while time.time() < stop and len(self.printed()) < before + len(want):
             time.sleep(0.3)

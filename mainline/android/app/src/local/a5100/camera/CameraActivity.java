@@ -415,6 +415,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (settings == null) return;
         Keys.Where where = where();
         out.println("a5100 open: " + where + (where == Keys.Where.DIAL ? " " + dial.of().key : where == Keys.Where.FN ? " " + strip.of().key : menu.isOpen() ? " " + menu.where() : ""));
+        out.println("a5100 ready: " + (hasWindowFocus() && session != null));
         out.println("a5100 held: " + held);
         out.println("a5100 dark: " + isDark());
         out.println("a5100 reviewing: " + (reviewed.getVisibility() == View.VISIBLE));
