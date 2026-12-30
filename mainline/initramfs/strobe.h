@@ -340,6 +340,12 @@ static const unsigned int *strobe_picture(const volatile struct live_shared *s, 
 
 static unsigned int strobe_us(const struct live *l) { return l->c.synced == 1 ? (ticks() - l->c.sync_at) / 2 : ~0u; }	/* after the last sync */
 
+/* Is a photo with these wishes one with the flash? x: its exposure without. */
+static int strobe_would(const struct live *l, const struct live_wish *w, struct exposure x)
+{
+	return strobe->allowed >= STROBE_LOW && !strobe->broken && strobe->up && w->range < RANGE_HDR && strobe_asked(w, x, l->meter.scene.backlit);
+}
+
 /* Before the lens gets the photo's aperture. The photo in the queue has its own wish. */
 static void strobe_plan(struct live *l, const struct live_wish *w, const volatile struct live_shared *s)
 {
@@ -347,7 +353,7 @@ static void strobe_plan(struct live *l, const struct live_wish *w, const volatil
 	int off;
 
 	*p = (struct strobe_photo){ 0 };
-	if (strobe->allowed < STROBE_LOW || strobe->broken || !strobe->up || w->range >= RANGE_HDR || !strobe_asked(w, live_decide(l, w, &off), l->meter.scene.backlit))
+	if (strobe->allowed < STROBE_LOW || !strobe_would(l, w, live_decide(l, w, &off)))
 		return;
 	p->planned = 1;
 	p->x = strobe_exposure(w, l->meter.need, s, &p->off);

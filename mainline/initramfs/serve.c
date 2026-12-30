@@ -256,6 +256,7 @@ static void tell(struct live *l)
 	struct exposure e = live_decide(l, &l->wish, &l->meter.off);
 	int dark = light_of(e) + l->aperture - l->meter.light, lighter = l->copy[1];
 	unsigned int bars[LIVE_BARS] = { 0 };
+	int off;
 
 	aperture_follow(e, 0);
 	dark = dark < THIRD ? 0 : dark > LIVE_LIGHTER ? LIVE_LIGHTER : dark;
@@ -264,6 +265,10 @@ static void tell(struct live *l)
 	s->exposure_us = l->meter.sensor.time;
 	s->iso = ISO(l->meter.light - stops(l->meter.sensor.time) + lighter);
 	s->aperture = aperture_name(l->aperture);
+	if (strobe_would(l, &l->wish, e)) {	/* the subject gets what it needs from the flash */
+		e = strobe_exposure(&l->wish, l->meter.need, shared, &off);
+		l->meter.off = l->wish.brighter * THIRD;
+	}
 	s->photo_us = amount(e.time);
 	s->photo_iso = ISO(e.gain);
 	s->photo_aperture = aperture_name(e.aperture);
