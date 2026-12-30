@@ -89,6 +89,8 @@ class Test:
             stop = time.time() + 120
             while len(self.saved()[1]) == before and time.time() < stop:
                 time.sleep(0.5)
+            if len(self.saved()[1]) == before:
+                self.check("a press makes a photo within two minutes", False, f"{self.m.look()}\n{self.m.android('logcat -d -v time -s a5100 a5100-camera MediaProvider ModernMediaScanner ActivityManager | tail -60')}")
 
     def collection(self):
         """Android's photo collection: name -> address"""
