@@ -254,7 +254,16 @@ class Machine:
     def start(self, keys):
         self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
         self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
-        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; input keyevent {' '.join('KEYCODE_' + k for k in keys)}")
+        self.begin()
+        if keys:
+            self.shell(f"input {keys[0].lower()}" if keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}")
+
+    def begin(self):
+        """Starts the app, and waits until it hears the buttons and has live view."""
+        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null")
+        stop = time.time() + 40
+        while time.time() < stop and self.look().get("ready") != "true":
+            time.sleep(0.3)
 
     def scene(self, words):
         a.shell(self.name, f"echo {words} > /dev/a5100/new-scene; mv /dev/a5100/new-scene /dev/a5100/scene")
@@ -358,7 +367,7 @@ class Machine:
         lines = "".join(f'<int name="{k}" value="{v}" />' for k, v in settings.items())
         d = f"/data/data/{APP}"
         self.android(f"mkdir -p {d}/shared_prefs; echo '<?xml version=\"1.0\" encoding=\"utf-8\"?><map>{lines}</map>' > {d}/shared_prefs/settings.xml; chown -R $(stat -c %u:%g {d}) {d}/shared_prefs; chmod 771 {d}/shared_prefs; chmod 660 {d}/shared_prefs/settings.xml")
-        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5")
+        self.begin()
 
     def menu(self):
         self.start([])
@@ -410,13 +419,13 @@ class Machine:
         return self.say("disp", faults)
 
     def zebra(self):
-        """The bright end of the grey ramp gets stripes, which are darker than all but a few points of it."""
-        faults, stripes = [], (0x20, 0x20, 0x20)
-        for by, good in (0, lambda n: n < 1000), (1, lambda n: n > 3000):
+        """The bright end of the grey ramp gets dark stripes. The machine's screen has only 16 steps for each colour, so they are not exactly as dark as in colour.h."""
+        faults = []
+        for by, good in (0, lambda n: n < 100), (1, lambda n: n > 3000):
             self.start(pick("P", zebra=by))
             stop, n = time.time() + 20, None
             while time.time() < stop and (n is None or not good(n)):
-                n = self.red(stripes)
+                n = self.red(lambda p: max(p) < 64, 440)
             if not good(n):
                 faults.append(f"{n} dark points with step {by}")
         return self.say("zebra", faults)
@@ -545,12 +554,12 @@ class Machine:
             print(f"{key:12} {len(all):5} ", *(f"{min(x):7}" for x in zip(*all)))
         return True
 
-    def red(self, colour=(255, 0, 0)):
+    def red(self, good=lambda p: p == (255, 0, 0), left=0):
         """How many points of live view have the colour of peaking, in the grey half of the picture. The other half has a red bar."""
         time.sleep(1.5)
         with tempfile.TemporaryDirectory() as t:
             subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30, check=True, stdout=subprocess.DEVNULL)
-            return sum(p == colour for p in Image.open(f"{t}/s.png").convert("RGB").crop((0, 60, 540, 175)).get_flattened_data())
+            return sum(good(p) for p in Image.open(f"{t}/s.png").convert("RGB").crop((left, 60, 540, 175)).get_flattened_data())
 
     def peaking(self):
         """The screen of the emulator is up to ten seconds late, so this waits for what has to come. The bar whose edges count is not always in sight, so nothing marked has to be seen three times."""
@@ -713,10 +722,9 @@ class Machine:
         presses, scene = more + [1, None][len(more):]
         if scene:
             self.scene(scene)
-        self.shell(f"am force-stop {APP}")  # as root this does nothing, and says nothing
-        self.android(f"rm -f /data/data/{APP}/shared_prefs/settings.xml")
         before = len(self.printed())
-        self.shell(f"input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.CameraActivity > /dev/null; sleep 2.5; " + (f"input {keys[0].lower()}; " if keys and keys[0].startswith("TAP") else f"input keyevent {' '.join('KEYCODE_' + k for k in keys)}; " if keys else "") + ("sleep 4; " if scene else "sleep 1.2; ") + "; sleep 0.8; ".join(["input keyevent KEYCODE_CAMERA"] * presses), 60)
+        self.start(keys)
+        self.shell(("sleep 4; " if scene else "sleep 1.2; ") + "; sleep 0.8; ".join(["input keyevent KEYCODE_CAMERA"] * presses), 60)
         stop = time.time() + 12 + 6 * len(want)
         while time.time() < stop and len(self.printed()) < before + len(want):
             time.sleep(0.3)

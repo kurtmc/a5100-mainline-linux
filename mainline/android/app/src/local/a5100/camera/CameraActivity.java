@@ -119,6 +119,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
     private Keys.Where pressedIn; // what was open when the button went down
     private final Runnable telling = this::tellNow;
     private boolean toTell;
+    private boolean lives; // live view has begun
     private Meter meter;
 
     @Override
@@ -338,6 +339,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
 
     private void shut() {
         session = null;
+        lives = false;
         preview = null;
         if (camera != null) camera.close();
         camera = null;
@@ -430,6 +432,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
                     proceed();
                 }
             }
+            lives = true;
             Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
             if (request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_IDLE) asked = false;
             else if (!asked) { // else this picture is from before the camera heard about the focus
@@ -497,6 +500,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
         if (settings == null) return;
         Keys.Where where = where();
         out.println("a5100 open: " + where + (where == Keys.Where.DIAL ? " " + dial.of().key : where == Keys.Where.FN ? " " + strip.of().key : menu.isOpen() ? " " + menu.where() : ""));
+        out.println("a5100 ready: " + (hasWindowFocus() && lives));
         out.println("a5100 held: " + held);
         out.println("a5100 unsaved: " + unsaved);
         out.println("a5100 dark: " + isDark());
@@ -639,15 +643,24 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback {
             getContentResolver().update(uri, done, null, null);
             Log.i(TAG, "saved " + bytes.length + " bytes as " + uri);
             lastPhoto = uri;
-            column.last(small(bytes));
-            status.saved(bytes.length);
-            if (settings.review.value() > 0) review(bytes);
+            saved(bytes);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "not saved", e);
             if (uri != null) getContentResolver().delete(uri, null, null);
             column.say("not saved");
         }
         main.post(this::finished);
+    }
+
+    /** Shows it. If that fails, the photo stays: save() deletes only what is not complete. */
+    private void saved(byte[] jpeg) {
+        try {
+            column.last(small(jpeg));
+            status.saved(jpeg.length);
+            if (settings.review.value() > 0) review(jpeg);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "saved, but it cannot be shown", e);
+        }
     }
 
     /** The photo's own small picture. Without one, all of the photo has to be read, which takes seconds. */
