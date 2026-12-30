@@ -5,6 +5,7 @@ android_camera.py memory         is the memory of Sony's own Linux free? Takes p
 android_camera.py touch [SECONDS]  start the touch panel and print what it reports
 android_camera.py kernel         replace the kernel with the one for Android, 768 MB. PAYLOAD=FILE takes another one
 android_camera.py gpu            load the driver of the graphics chip. Android draws with it if gpu.erofs is on the card (tools/android_gpu_files.py)
+                                 SUGILITE="hurry=0" before the command passes settings to that module (any other module: its name in capitals, - as _)
 android_camera.py check          what the new kernel found
 android_camera.py front            load the driver of the control wheel, the centre and playback buttons, the lens supply and the battery
 android_camera.py lens             start the camera program and the lens. files and start do it first, too, if it does not run
@@ -122,7 +123,10 @@ class Session:
                 continue
             with open(f"{folder}{module}.ko", "rb") as f:
                 verdict(self.cam.push(f.read(), f"/tmp/{name}.ko"), f"{name} arrived whole")
-            say(self.run(f"insmod /tmp/{name}.ko; rm /tmp/{name}.ko"))
+            words = os.environ.get(name.replace("-", "_").upper(), "")  # SUGILITE="hurry=0" for example
+            if not re.fullmatch(r"(\w+=\w+( |$))*", words):
+                raise SystemExit(f"these are no settings of a module: {words}")
+            say(self.run(f"insmod /tmp/{name}.ko {words}; rm /tmp/{name}.ko"))
 
     def clock(self):
         """Android refuses secure connections if the date is wrong."""
