@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- What the camera has, in the place of the image's list for telephones. Android starts a service for some of the lines, and apps look here for what they can do.
-     Left out: compass, accelerometer, Bluetooth and location hardware (there is none), printing, backup, helpers for paired devices, controls for the home, several users, filling in of forms (its helper, Ext Services, would run from the start), a list of apps that keep their state.
-     Widgets stay, though no home screen shows any: without the line there is no such service, and apps ask it without looking whether it is there. -->
+     Left out: compass, accelerometer and location hardware (there is none), printing, backup, helpers for paired devices, controls for the home, several users, filling in of forms (its helper, Ext Services, would run from the start), a list of apps that keep their state.
+     Widgets stay, though no home screen shows any: without the line there is no such service, and apps ask it without looking whether it is there. Bluetooth stays too, though the camera has none: without the line there is no such service either, and two pages of Settings (Connected devices, Accessibility) crash. -->
 <permissions>
     <feature name="android.hardware.audio.output" />
+    <feature name="android.hardware.bluetooth" />
     <feature name="android.hardware.camera" />
     <feature name="android.hardware.location" />
     <feature name="android.hardware.location.network" />
