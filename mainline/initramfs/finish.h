@@ -217,6 +217,7 @@ static void finish_prepare(const volatile unsigned int *p, unsigned int lines)
 	unsigned int down = finish_down = lines / 8;
 
 	small_finish = finish.light || finish.lift ? finish_small : 0;
+	unbend_forget();	/* another photo */
 	if (!finish.grain && !finish.lift && !finish.around)
 		return;
 	finish_colours = mmap(0, 3 * DOWN * sizeof(*finish_colours), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -317,7 +318,7 @@ static void finish_between(unsigned int *to, const unsigned int *above, const un
 /* These lines of the picture, of so many. "band" has a copy of them. Calls for the next lines have to follow. */
 static void finish_lines(unsigned int *band, const volatile unsigned int *p, int first, int count, int lines)
 {
-	static unsigned int across[8][WIDTH / 2], other[WIDTH / 2], colours[ACROSS + 2], brights[ACROSS + 2], arounds[ACROSS + 2];
+	static unsigned int across[8][WIDTH / 2], colours[ACROSS + 2], brights[ACROSS + 2], arounds[ACROSS + 2];
 	static int next = -10;
 
 	if (!finish.grain && !finish.lift) {
@@ -334,9 +335,7 @@ static void finish_lines(unsigned int *band, const volatile unsigned int *p, int
 		for (; finish.grain && next <= y + 2; next++) {
 			int from = next < 0 ? 0 : next < lines ? next : lines - 1;
 
-			if (from < y || from >= first + count)
-				unbend_lines(other, p, from, 1, lines);
-			finish_across(across[next & 7], from < y || from >= first + count ? other : band + (from - y) * (WIDTH / 2));
+			finish_across(across[next & 7], from < y || from >= first + count ? unbend_ahead(p, from, lines) : band + (from - y) * (WIDTH / 2));
 		}
 		for (int i = 0; i < 5; i++)
 			five[i] = across[(y - 2 + i) & 7];

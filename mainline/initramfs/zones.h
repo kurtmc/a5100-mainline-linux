@@ -4,6 +4,8 @@
  * What the photographer means is where the focus is, or in the middle. The other zones have less to say, and the less the more they differ from that: a sky, a window behind somebody, the dark around a stage.
  * A dark middle can be somebody before a bright sky or a black cat on a grey floor, and a bright one somebody on a stage or a white plate on a table. The light around it decides: if it is as bright as daylight, or as dark as the night, it is
  * taken for the first.
+ * Sony's software hardly follows any of this in a room: 46 pictures of its live view, most with something dark in the middle and a white table in front, fit best to an eighth of the way from the average to what the zones say
+ * (zones_test.c with these pictures as arguments). So it is an eighth here, too. Out in the sun and at night, where nothing was recorded, it is more, but never more than a stop.
  * Everything is in stops (light.h), and nothing here has a threshold: a little change of the picture is a little change of the result, so the exposure does not swing. An even picture gives the same as its average.
  * The includer has decide.h. tools/zones_test.c tries it with scenes.
  */
@@ -12,6 +14,8 @@ enum { ZONE = 5, ZONES_W = WEIGHT_W / ZONE, ZONES_H = WEIGHT_H / ZONE, ZONES = Z
 #define ZONE_DARK	(7 * STOP / 2)
 #define DAYLIGHT	(10 * STOP)	/* what is lit by lamps needs more light than this: 1/1000 s at f/1 and ISO 100. From two stops less on it is certainly daylight */
 #define NIGHT		(13 * STOP)	/* what needs more than this is in the dark, certainly from two stops more on */
+#define ZONES_ROOM	32		/* how much the zones count, of 256 */
+#define ZONES_SURE	192		/* the same where it is certain what the dark or the bright middle is */
 
 struct zones {
 	unsigned char place[ZONES];	/* how much a zone belongs to the subject, 0 to 16 */
@@ -67,7 +71,7 @@ static int zones_brighter(struct zones *z, int all, int light)
 		sum += (more * weight) >> 6;
 		weights += weight;
 	}
-	return all + subject + ratio(sum, weights >> 6);
+	return all + up_to((subject + ratio(sum, weights >> 6)) * (ZONES_ROOM + sure * (ZONES_SURE - ZONES_ROOM) / (2 * STOP)) / 256, -STOP, STOP);
 }
 
 /* How far the exposure goes at once if it is so far off: a small way in halves, because a hand always shakes a little and moves edges from one zone to another. */
