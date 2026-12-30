@@ -395,6 +395,9 @@ on post-fs-data
     mkdir /data/backup 0700 system system encryption=Require
     mkdir /data/ss 0700 system system encryption=Require
     mkdir /data/system 0775 system system encryption=Require
+    # Avoid predictable entropy pool. Carry over entropy from previous boot.
+    copy /data/system/entropy.dat /dev/urandom
+    copy /proc/cmdline /dev/urandom
     mkdir /data/system/environ 0700 system system
     mkdir /data/system/dropbox 0700 system system
     mkdir /data/system/heapdump 0700 system system
