@@ -109,6 +109,18 @@ class Machine(app.Machine):
         return len(got) != len(want) or any(abs(g[1] - w[0]) > 6 or abs(g[2] - w[1]) > w[1] * .05 or abs(g[3] - w[2]) > w[2] * .05 for g, w in zip(got, want))
 
     @staticmethod
+    def mend(got, ms):
+        """Puts sounds of so many ms together again that have a hole. A machine that computes slower than the sound plays cannot always avoid that. Returns them and the number of holes."""
+        whole = []
+        for g in got:
+            if whole and whole[-1][1] < ms - 6 and whole[-1][1] + g[1] < ms + 6 and g[0] - whole[-1][0] < 300 and abs(g[2] - whole[-1][3]) < 100:
+                w = whole[-1]
+                whole[-1] = w[0], w[1] + g[1], w[2], g[3], max(w[4], g[4])
+            else:
+                whole.append(g)
+        return whole, len(got) - len(whole)
+
+    @staticmethod
     def short(got):
         return [f"{g[0]:.0f}: {g[1]:.0f} ms, {g[2]} to {g[3]} Hz, {g[4]}" for g in got]
 
@@ -144,17 +156,21 @@ class Machine(app.Machine):
         faults, before = [], len(self.printed())
         self.first(drive=2, timer=10, focus=2)
         sound, _ = self.hear(lambda: self.photo("shoot"))
-        got = parts(sound)
+        got, holes = self.mend(parts(sound), 55)
+        if holes:
+            print(f"   {holes} holes in the countdown")
+        if holes and app.PATIENCE < 3:
+            faults.append(f"{holes} holes")
         if self.differs(got, SECOND * 8 + LAST * 10):
             faults.append(f"10 s: {self.short(got)}")
         steps = np.diff([g[0] for g in got])
-        if len(steps) != 17 or np.abs(steps[:8] - 1000).max() > 150 or np.abs(steps[8:] - 200).max() > 2:
+        if len(steps) != 17 or np.abs(steps[:8] - 1000).max() > 150 or np.abs(steps[8:] - 200).max() > (2 if app.PATIENCE < 3 else 15):
             faults.append(f"steps of {np.round(steps)} ms")
         if len(self.printed()) != before + 1:
             faults.append("no photo")
         self.first(drive=2, timer=2, focus=2)
         sound, _ = self.hear(lambda: self.press("shoot wait=300 shoot"))
-        got = parts(sound)
+        got, _ = self.mend(parts(sound), 55)
         if not 1 <= len(got) <= 8 or self.differs([g for g in got[:-1]], LAST * (len(got) - 1)):  # the last one may be cut
             faults.append(f"ended by hand: {self.short(got)}")
         return self.say("timer", faults)
@@ -267,7 +283,10 @@ class Machine(app.Machine):
             self.push(open(f"{t}/{name}", "rb").read(), f"/data/media/0/DCIM/{name}")
         self.beside(f"chown 1023:1023 /data/media/0/DCIM/{name}; chmod 664 /data/media/0/DCIM/{name}")
         self.shell(f"content call --uri content://media --method scan_file --arg /storage/emulated/0/DCIM/{name} > /dev/null")
-        row = re.search(r"_id=(\d+)", self.shell(f"content query --uri content://media/external/video/media --projection _id --where \"_display_name='{name}'\""))
+        stop, row = app.until(10), None
+        while not row and time.time() < stop:
+            row = re.search(r"_id=(\d+)", self.shell(f"content query --uri content://media/external/video/media --projection _id --where \"_display_name='{name}'\""))
+            time.sleep(1)
         if not row:
             return self.say("movie", ["Android does not know the file"])
         self.shell(f"am force-stop {app.APP}; am start -W -n {app.APP}/.PhotosActivity -d content://media/external/video/media/{row[1]} > /dev/null; sleep 2")

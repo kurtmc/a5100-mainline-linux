@@ -236,7 +236,7 @@ WAYS = [
     ("DPAD_CENTER", dict(open="MENU Camera Settings 1, Scene Selection")),
     ("DPAD_UP DPAD_UP", dict(open="MENU Camera Settings 1, Quality")),
     ("NAVIGATE_NEXT", dict(open="MENU Camera Settings 1, Shoot Mode")),
-    ("DPAD_RIGHT", dict(open="MENU Camera Settings 2, Drive Mode")),
+    ("DPAD_RIGHT", dict(open="MENU Camera Settings 2, Record Setting")),
     ("DPAD_LEFT DPAD_LEFT", dict(open="MENU Setup 2, Wi-Fi")),
     ("DPAD_RIGHT DPAD_CENTER", dict(open="VALUES Camera Settings 1, Shoot Mode, P")),
     ("DPAD_DOWN DPAD_DOWN", dict(open="VALUES Camera Settings 1, Shoot Mode, S", mode="P")),
@@ -468,7 +468,7 @@ class Machine:
         rest = [w for w in self.words() if (w in DOES or w in known) and w not in held]
         while rest or held:
             some = {b: (held if b > 3 and held else rest).pop(0) for b in (5, 4, 3, 2, 1) if rest or b > 3 and held}
-            self.first(**{f"key{b}": self.words().index(w) for b, w in some.items()})
+            self.first(**{f"key{b}": self.words().index(w) for b, w in some.items()}, **(dict(flash=2) if "flashMore" in some.values() else {}))  # without the flash there is no Flash Comp.
             for b, w in some.items():
                 want = DOES.get(w, dict(open=f"DIAL {w}"))
                 if wrong := self.after([KEYS[b]], want):
@@ -729,7 +729,9 @@ class Machine:
         self.start(keys)
         arrived = self.half()
         time.sleep(rest)
-        self.shell(f"input keyevent {' '.join('KEYCODE_' + k for k in then)}; sleep 3; input keyevent KEYCODE_CAMERA", 60)
+        if then:  # none that Android handles itself, as WAKEUP: then it lets go of the held button
+            self.shell(f"input keyevent {' '.join('KEYCODE_' + k for k in then)}; sleep 3", 60)
+        self.shell("input keyevent KEYCODE_CAMERA", 60)
         stop = until(40)
         while time.time() < stop and len(self.printed()) <= before:
             time.sleep(0.3)
@@ -755,10 +757,10 @@ class Machine:
 
     def af_s(self):
         """Half a press holds the exposure, and in AF-A no longer once the subject has moved and the camera follows it."""
-        return self.held("af-s", pick("P"), 6, ["WAKEUP"], photo(20005, 510, 350), hold=1)
+        return self.held("af-s", pick("P"), 6, [], photo(20005, 510, 350), hold=1)
 
     def af_a(self):
-        return self.held("af-a", pick("P", focus=AF_A), 14, ["WAKEUP"], photo(20005, 510, 350), hold=0)
+        return self.held("af-a", pick("P", focus=AF_A), 14, [], photo(20005, 510, 350), hold=0)
 
     def log(self):
         return open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
