@@ -76,7 +76,7 @@ class Machine:
     def put(self, *names):
         """Only these files are there afterwards. The entries come first and name the app as the owner, as if it had saved them: Android asks before an app deletes what is not its own."""
         self.user(f"am force-stop {APP}; content delete --uri content://media/external/file --where \"{MINE}\"")
-        self.host(f"mkdir -p {FOLDER}; rm -rf {FOLDER}/*; rm -f {OUTSIDE} {MOVIE}")
+        self.host(f"mkdir -p {FOLDER}; chown 1023:1023 {FOLDER}; chmod 770 {FOLDER}; rm -rf {FOLDER}/*; rm -f {OUTSIDE} {MOVIE}")  # as Android makes it. In a folder of root's it forgets a photo, but its file stays
         self.user("; ".join(insert(name) for name in names))  # not at once: with six Java programs more, the machine's Android fell over
         for name in names:
             self.fill(name, MOVIE if name.endswith("mp4") else f"{FOLDER}/{name}")
