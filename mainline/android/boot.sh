@@ -59,6 +59,7 @@ if [ -n "$gpu" ] && [ -f "$files" ]; then
 elif [ -n "$gpu" ]; then
 	chmod 600 /dev/dri/$gpu  # gralloc.c would take the chip's memory
 fi
+[ -n "$(arg sound)" ] && echo "ro.a5100.sound=$(arg sound)" >> /run/waydroid.prop  # a.sound=N: so many blocks of 20 ms are ready for the speaker, see sound.c
 
 [ -n "$(arg hold)" ] && { say "holding"; exec sleep 100000; }
 say "starting Android"

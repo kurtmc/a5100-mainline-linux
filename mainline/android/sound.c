@@ -7,13 +7,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <android/log.h>
+#include <sys/system_properties.h>
 #include <hardware/audio.h>
 #include "pcm.h"
 
 #define SAY(...) __android_log_print(ANDROID_LOG_INFO, "a5100-sound", __VA_ARGS__)
 
 enum {
-	OUT_BLOCKS = 2,	/* while something plays, the next sound is heard after so many blocks */
 	IN_BLOCKS = 8,	/* a photo may keep the processors busy for a while */
 	MOST = 8	/* channels of a card */
 };
@@ -37,6 +37,7 @@ struct stream {
 };
 
 static int calm;	/* Wind Noise Reduct. */
+static int out_blocks = 2;	/* while something plays, the next sound is heard after so many blocks. a.sound=N of boot.sh makes it longer, if there are gaps */
 
 static struct stream *of(const void *s)
 {
@@ -46,7 +47,7 @@ static struct stream *of(const void *s)
 static void wake(struct stream *s)
 {
 	s->due = nanoseconds();
-	int e = pcm_open(&s->card, s->play ? "/dev/snd/pcmC0D0p" : "/dev/snd/pcmC0D0c", s->play, s->channels, s->play ? OUT_BLOCKS : IN_BLOCKS);
+	int e = pcm_open(&s->card, s->play ? "/dev/snd/pcmC0D0p" : "/dev/snd/pcmC0D0c", s->play, s->channels, s->play ? out_blocks : IN_BLOCKS);
 
 	if (!e && s->card.channels > MOST) {
 		pcm_close(&s->card);
@@ -229,7 +230,7 @@ static uint32_t rate(const struct audio_stream *s) { return RATE; }
 static size_t size(const struct audio_stream *s) { return BLOCK * 2 * of(s)->channels; }
 static audio_format_t format(const struct audio_stream *s) { return AUDIO_FORMAT_PCM_16_BIT; }
 static audio_devices_t device(const struct audio_stream *s) { return of(s)->play ? AUDIO_DEVICE_OUT_SPEAKER : AUDIO_DEVICE_IN_BUILTIN_MIC; }
-static uint32_t latency(const struct audio_stream_out *s) { return OUT_BLOCKS * BLOCK / (RATE / 1000); }
+static uint32_t latency(const struct audio_stream_out *s) { return out_blocks * BLOCK / (RATE / 1000); }
 static int set_rate(struct audio_stream *s, uint32_t r) { return -ENOSYS; }
 static int set_format(struct audio_stream *s, audio_format_t f) { return -ENOSYS; }
 static int set_device(struct audio_stream *s, audio_devices_t d) { return 0; }
@@ -266,6 +267,8 @@ static int open_out(struct audio_hw_device *d, audio_io_handle_t handle, audio_d
 		c->channel_mask = AUDIO_CHANNEL_OUT_STEREO;
 		return -EINVAL;
 	}
+	char n[PROP_VALUE_MAX] = "";
+	if (__system_property_get("ro.a5100.sound", n) > 0 && atoi(n) > 1) out_blocks = atoi(n);
 	s = stream(1, 2);
 	if (!s) return -ENOMEM;
 	s->out.get_latency = latency;
