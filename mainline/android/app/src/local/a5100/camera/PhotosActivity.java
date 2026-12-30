@@ -616,7 +616,7 @@ public class PhotosActivity extends Activity {
                     Log.i(CameraActivity.TAG, "no details of " + shot.name + ": " + e);
                 }
                 shot.facts = s;
-                postInvalidate();
+                came(shot, true);
             });
         }
 
@@ -677,9 +677,20 @@ public class PhotosActivity extends Activity {
                     }
                 }
                 asked.remove(s.uri);
-                postInvalidate();
+                came(s, false);
             });
             return b;
+        }
+
+        /** Another thread has got something of this photo. Only the part of the screen where that is seen is painted again, and nothing if it is there for later. */
+        private void came(Shot s, boolean words) {
+            post(() -> {
+                int i = open < 0 ? all.indexOf(s) : open;
+                if (open >= 0 && (dragged != 0 || s == now() && !(words && larger > 1))) invalidate();
+                if (open >= 0 || i < from || i > to) return;
+                int row = rowOf(i), x = BAR + (i - rows[row]) * cellWidth(), y = row * cellHeight() - scroll;
+                invalidate(x, y, x + cellWidth(), y + cellHeight());
+            });
         }
 
         private static Uri sharp(Uri uri) {
@@ -698,7 +709,7 @@ public class PhotosActivity extends Activity {
                     else if (turned == s.turned) big.put(uri, got);
                 }
                 asked.remove(key);
-                postInvalidate();
+                came(s, false);
             });
         }
 
@@ -748,18 +759,21 @@ public class PhotosActivity extends Activity {
         }
 
         /** The whole file, if our camera has written it. Null for others. */
-        private static Quarters quarters(Shot s, ParcelFileDescriptor f) throws IOException {
+        private Quarters quarters(Shot s, ParcelFileDescriptor f) throws IOException {
             FileInputStream in = new FileInputStream(f.getFileDescriptor());
             if (s.isRaw()) {
                 byte[] inside = Dng.jpeg(in.getChannel());
                 in.getChannel().position(0);
-                return inside == null ? null : Quarters.of(inside);
+                return inside == null ? null : Quarters.of(inside, cores);
             }
             if (!s.type.equals("image/jpeg")) return null;
             byte[] b = new byte[(int) f.getStatSize()];
-            for (int at = 0, n; at < b.length; at += n) if ((n = in.read(b, at, b.length - at)) <= 0) throw new IOException("the file ends early");
-            in.getChannel().position(0);
-            return Quarters.of(b);
+            try { // Java's own streams would copy all of it once more
+                for (int at = 0, n; at < b.length; at += n) if ((n = Os.pread(f.getFileDescriptor(), b, at, b.length - at, at)) <= 0) throw new IOException("the file ends early");
+            } catch (ErrnoException e) {
+                throw new IOException(e);
+            }
+            return Quarters.of(b, cores);
         }
 
         private void askTones(Shot s, Bitmap b) {
@@ -767,7 +781,7 @@ public class PhotosActivity extends Activity {
             smallWork.execute(() -> {
                 s.tones = new Tones(b);
                 asked.remove(s.uri.buildUpon().fragment("tones").build());
-                postInvalidate();
+                came(s, false);
             });
         }
 
