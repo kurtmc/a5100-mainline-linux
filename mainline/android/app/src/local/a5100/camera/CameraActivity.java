@@ -395,12 +395,26 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    column.say("no live view");
+                    renew(device);
                 }
             }, main);
         } catch (CameraAccessException | IllegalStateException e) {
             Log.e(TAG, "no live view", e);
+            renew(device);
         }
+    }
+
+    /** The camera does not take live view's surface. If the camera service has ended before, the surface still belongs to the dead one, and never gets free. A new one calls start() by itself. */
+    private void renew(CameraDevice device) {
+        if (camera != device) return;
+        column.say("no live view");
+        shut(); // no photo is lost: without live view none was asked for, and a file that is being saved needs no camera
+        main.postDelayed(() -> {
+            if (!resumed || camera != null || opening) return;
+            live.setVisibility(View.GONE);
+            column.say("");
+            main.post(() -> live.setVisibility(View.VISIBLE));
+        }, 1500);
     }
 
     /** Live view follows the settings from now on. The camera hears it after the screen was drawn, because Android takes some ms for it, and only once if more presses wait. */
