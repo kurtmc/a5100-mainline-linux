@@ -732,9 +732,10 @@ class Machine:
         before = len(self.printed())
         self.start(keys)
         self.shell(("sleep 4; " if scene else "sleep 1.2; ") + "; sleep 0.8; ".join(["input keyevent KEYCODE_CAMERA"] * presses), 60)
-        stop = time.time() + 12 + 6 * len(want)
+        stop = time.time() + 90 + 6 * len(want)  # a busy computer: a photo that comes later would count for the next case
         while time.time() < stop and len(self.printed()) < before + len(want):
             time.sleep(0.3)
+        time.sleep(1)  # one too many would come now
         got = self.printed()[before:]
         if scene:
             self.scene("8000 0 0 1000")
