@@ -6,7 +6,7 @@ Works without root: debugfs reads the files from the image and puts the new ones
 import collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_crypto, android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_places, neon_translate
+import android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_places, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
@@ -22,21 +22,16 @@ def debugfs(image, commands, write=False):
 
 
 MADE_BY = ("tools/neon_translate.py", "tools/neon_direct.py", "mainline/neon/neon.h", "mainline/neon/uses.cc",
-           "tools/android_hooks.py", "tools/android_crypto.py", "tools/android_layer.py", "mainline/android/layer.c", "tools/android_jpeg.py", "mainline/android/jpeg.cc")
+           "tools/android_hooks.py", "tools/android_layer.py", "mainline/android/layer.c", "tools/android_jpeg.py", "mainline/android/jpeg.cc")
 TOOL = hashlib.sha256(b"".join(open(f"{neon_translate.PROJECT}/{f}", "rb").read() for f in MADE_BY)).digest()
 CACHE = f"{neon_translate.PROJECT}/build/neon/cache"
 
 
 def improved(path, data):
     """The file with the changes that come before the translation"""
-    new = android_layer.patched(data, lambda _: None) if path == "/system/bin/surfaceflinger" else android_jpeg.plain(data, lambda _: None) if path == android_jpeg.PATH else data
-    new = bytearray(android_crypto.patched(new, lambda _: None) or new)
-    if new != data and b"FIPS integrity test\0" in data:
-        elf = neon_translate.Elf(data)
-        code = neon_translate.Code(elf)
-        code.follow(elf.seeds())
-        neon_translate.resealed(elf, code, new)
-    return bytes(new)
+    if path == "/system/bin/surfaceflinger":
+        return android_layer.patched(data, lambda _: None)
+    return android_jpeg.plain(data, lambda _: None) if path == android_jpeg.PATH else data
 
 
 CHECKED_BY = hashlib.sha256(TOOL + open(f"{neon_translate.PROJECT}/tools/neon_places.py", "rb").read()).digest()
@@ -89,7 +84,7 @@ def translated(job):
         return path, None, "FAILED too big for the reach of a branch"
     try:
         better = improved(path, data)
-        result = neon_translate.translate(better, seeds, notes.append) or (better if better != data else None)
+        result = neon_translate.translate(better, seeds, notes.append)
     except Exception as e:  # one file that cannot be translated must not stop the others: it stays as it was, and the kernel emulates its instructions
         return path, None, f"FAILED {type(e).__name__}: {str(e)[:200]}"
     for name, content in ((kept, result), (target, result), (f"{kept}.note", notes[-1].encode() if notes and result else b"")):
