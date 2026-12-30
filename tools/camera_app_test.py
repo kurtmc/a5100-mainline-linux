@@ -438,12 +438,7 @@ class Machine:
 
     def half(self, ms):
         """Holds the shutter button half way for so long, and returns when Android knows."""
-        if a.shell(self.name, "[ -x /run/press ]")[0]:
-            text = base64.b64encode(open(f"{a.ROOT}/../press", "rb").read()).decode()
-            for i in range(0, len(text), 3000):
-                a.shell(self.name, f"echo {text[i:i + 3000]} >> /run/press.64")
-            a.shell(self.name, "base64 -d /run/press.64 > /run/press; chmod 755 /run/press")
-        a.shell(self.name, f"(/run/press half:{ms} > /dev/null 2>&1 &); sleep 2.5")
+        self.press(f"half:{ms} > /dev/null 2>&1 & sleep 2.5")
 
     def held(self, case, keys, ms, then, want, closer=None, hold=None):
         """The keys, then half a press for so long, more keys meanwhile, and the photo while it is still held. closer: what the magnifier has to do. hold: whether live view keeps the exposure."""
@@ -462,7 +457,7 @@ class Machine:
 
     def focused(self, case):
         keys, want = FOCUS[case]
-        look = lambda: re.findall(r"focus at (\d+) (\d+)\s+photo \d+ focus: mode (\d+), size (\d+) (\d+), on (\d+), early (\d+), by (-?\d+), live view holds (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
+        look = lambda: re.findall(r"focus at (\d+) (\d+)\n(?:photo \d+ light.*\n)?photo \d+ focus: mode (\d+), size (\d+) (\d+), on (\d+), early (\d+), by (-?\d+), live view holds (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())
         before, stop = len(look()), time.time() + 60
         self.start(keys)
         self.shell("sleep 1.2; input keyevent KEYCODE_CAMERA", 60)
