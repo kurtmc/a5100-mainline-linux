@@ -710,18 +710,30 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         if (yes && (countdown > 0 || !waiting.isEmpty() || taken < sent)) column.say("photo first"); // while the file of a photo is being made, a movie only has fewer pictures
         else if (yes && session != null) {
             close();
-            column.say(movie.start(settings.movie.value(), settings.audio.value() != 0) ? "" : "card full");
+            sounds.play(Sounds.Tone.MOVIE_STARTS);
+            sounds.follow(false, settings.volume.value()); // the microphones would hear every other beep
+            boolean began = movie.start(settings.movie.value(), settings.audio.value() != 0);
+            column.say(began ? "" : "card full");
+            if (!began) beepAgain();
         } else if (!yes) {
             movie.stop();
             column.say("");
+            beepAgain();
+            sounds.play(Sounds.Tone.MOVIE_ENDS);
         }
         settings.filming = movie.running();
         tell();
     }
 
+    private void beepAgain() {
+        sounds.follow(settings.signals.value() != 0, settings.volume.value());
+    }
+
     @Override
     public void movieStopped(String why) {
         settings.filming = false;
+        beepAgain();
+        sounds.play(Sounds.Tone.MOVIE_ENDS);
         tell();
         column.say(why);
     }
@@ -805,7 +817,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         settings.preset();
         single = 0;
         settings.balance.follow();
-        sounds.follow(settings.signals.value() != 0, settings.volume.value());
+        sounds.follow(settings.signals.value() != 0 && !settings.filming, settings.volume.value());
         settings.looks.follow();
         if (dial.of() == settings.distance) lookForAWhile();
         saveSoon();

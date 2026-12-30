@@ -106,7 +106,7 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 		off = strobe_photo.off;
 		capture = &p->shutter;
 		play_call = shutter_call;
-	} else if (light.time < PHOTO_LEAST && p->shutter.count && !strobe_photo.electronic && !shutter_set(&shutter, light.time, l->lens && l->lens->able & ABLE_APERTURE ? x.aperture : 4 * STOP)) {
+	} else if (light.time <= SHUTTER_PROVED && p->shutter.count && !strobe_photo.electronic && !shutter_set(&shutter, light.time, l->lens && l->lens->able & ABLE_APERTURE ? x.aperture : 4 * STOP)) {
 		capture = &p->shutter;
 		play_call = shutter_call;
 	} else if (light.time < PHOTO_LEAST) {

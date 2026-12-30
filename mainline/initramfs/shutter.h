@@ -45,6 +45,7 @@
 
 #define SHUTTER_LEAST	244		/* us, 1/4000 s as photographers count it */
 #define SHUTTER_MOST	30000000
+#define SHUTTER_PROVED	62500		/* us, 1/16 s. At 1/2 s the CA asked for CA_STATE before CA_LIGHT_END, which shutter_light does not know: the talk broke off, and a minute later the CA reset this chip */
 #define SHUTTER_TV(tv)	(4096 + 256 * (tv))	/* 1/2^tv s */
 
 /* How long a pin may stay high, in us and without the time of the light. The CA gives up after 29 s by itself. */
