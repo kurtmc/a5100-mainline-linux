@@ -188,7 +188,11 @@ class Session:
         self.lists()
         still = self.run("old=; n=0; for i in $(seq 60); do new=$(cat /sys/class/block/mmcblk*/stat 2>/dev/null | cut -c1-80); [ \"$new\" = \"$old\" ] && n=$((n + 1)) || n=0; old=$new; [ $n = 10 ] && echo still && break; sleep 1; done", 75)
         verdict("still" in still, "nothing has used the memory card for ten seconds")
+        if os.environ.get("LENS_LOG"):  # somebody listens on the second line: the kernel's log goes there, and the last of it is not lost if the camera stands still
+            self.run("stty raw -echo < /dev/ttyGS1; (setsid timeout 90 cat /proc/kmsg > /dev/ttyGS1 2>/dev/null < /dev/null &)")
         self.run("(setsid /tmp/serve /tmp/lists > /tmp/serve.log 2>&1 < /dev/null &); sleep 1")
+        # The first minute of its log goes into the kernel's log, too: mach/recorder.c keeps that for the time after a stop
+        self.run("echo on > /proc/sys/kernel/printk_devkmsg; (setsid sh -c 'timeout 60 tail -f -n +1 /tmp/serve.log | while read -r l; do echo \"serve: $l\"; done > /dev/kmsg' > /dev/null 2>&1 < /dev/null &)")
         say(self.run("cat /tmp/serve.log; ls -la /dev/a5100"))
         verdict(self.run("pidof serve"), "the camera program runs")
         state = self.run("for i in $(seq 30); do grep -qE 'lens: state (0|12|13) ' /tmp/serve.log && break; sleep 0.5; done; sleep 0.5; grep 'lens: state' /tmp/serve.log", 25)

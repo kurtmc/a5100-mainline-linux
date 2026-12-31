@@ -217,6 +217,7 @@ def display(m):
     """The up button: facts, then the histogram with the white part blinking, then only the picture."""
     m.start()
     facts = m.see(every(shows("cyan"), strips), "strips with facts above and below")
+    facts.save(f"{a.ROOT}/playback-facts.png")
     m.keys("up")
     histogram = lambda s: near(s, 100, 60, COLOURS["cyan"]) and near(s, 400, 8, (40, 40, 40)) and near(s, 300, 300, BLACK)
     m.see(every(histogram, lambda s: near(s, 300, 200, WHITE)), "the histogram")
