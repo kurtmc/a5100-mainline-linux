@@ -1,0 +1,21 @@
+# What the camera takes from the GAPPS image of LineageOS, so that Google Photos can work (tools/android_google.py). All native libraries and framework files are the same in that image and in ours, so nothing else is needed from it.
+# Not a single file is changed. Google Photos itself is an APK of its own and comes on top.
+# Play services: the account, the sign-in page, the messages that tell Photos about news
+/system/product/priv-app/GmsCore
+# Play Store. Play services take themselves for broken without it, and it updates all four
+/system/product/priv-app/Phonesky
+# the number of the device, and Google's settings
+/system/system_ext/priv-app/GoogleServicesFramework
+# rights of these apps. Without these lists Android does not start: a privileged app that asks for a right which nobody listed ends the system server
+/system/product/etc/permissions/privapp-permissions-google-product.xml
+/system/product/etc/permissions/split-permissions-google-apps.xml
+/system/system_ext/etc/permissions/privapp-permissions-google-system-ext.xml
+/system/etc/sysconfig/google-hiddenapi-package-allowlist.xml
+# Play services may use the network while the screen is off, and may be told that the check-in is done
+/system/product/etc/sysconfig/google.xml
+# all apps see Play services, and Android asks them for places and passwords
+/system/product/overlay/GmsConfigOverlayCommon.apk
+# the version of this image, so that Android notices the change and hands out permissions again
+/system/build.prop
+/system/product/etc/build.prop
+/system/system_ext/etc/build.prop

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- Google Photos may see photos and movies from the start, with the place where they were taken, and say when something is wrong with the backup. It asks for everything else itself. -->
+<exceptions>
+    <exception package="com.google.android.apps.photos">
+        <permission name="android.permission.READ_MEDIA_IMAGES" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_VIDEO" fixed="false" />
+        <permission name="android.permission.ACCESS_MEDIA_LOCATION" fixed="false" />
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+    </exception>
+</exceptions>

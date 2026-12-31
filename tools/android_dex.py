@@ -17,6 +17,7 @@ P = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".
 B = P + "/build/android"
 TREE = os.path.realpath(P + "/vendor/android/tree2")
 OWN = B + "/system-files"
+GOOGLE = B + "/google-files"  # tools/android_google.py
 PROFILES = P + "/mainline/android/profile"
 KEEP = B + "/dex"
 OUT = os.environ.get("OUT", B + "/compiled")
@@ -34,10 +35,15 @@ def digest(*parts):
     return h.hexdigest()
 
 
+def owner(path):
+    """Whose file of the image it is: the name of that folder in inside(), and its place on this computer"""
+    return next((x for x in (("/own", OWN), ("/google", GOOGLE)) if os.path.exists(x[1] + path)), ("", TREE))
+
+
 def outside(path):
     """Where a file of the image is on this computer."""
     path = "/system" + path if path.startswith("/apex/") else path
-    return OWN + path if os.path.exists(OWN + path) else TREE + path
+    return owner(path)[1] + path
 
 
 sums = {}
@@ -88,6 +94,8 @@ def inside(program, words, work, log, more=()):
     box = ["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent", "--ro-bind", TREE + "/system", "/system", "--ro-bind", TREE + "/system/apex", "/apex", "--ro-bind", f"{KEEP}/libart-compiler.so", ART + "/lib/libart-compiler.so",
            "--ro-bind", shutil.which("qemu-arm-static"), "/qemu", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", work, "/x", "--ro-bind", work + "/linkerconfig", "/linkerconfig", "--bind", work + "/data", "/data",
            "--ro-bind", PROFILES, "/profile", "--ro-bind", OWN, "/own", "--ro-bind", OUT, "/compiled", "--unsetenv", "LD_LIBRARY_PATH", *more]
+    if os.path.isdir(GOOGLE):
+        box += ["--ro-bind", GOOGLE, "/google"]
     if os.path.isdir(work + "/socket"):  # android_dex_test.py reads Android's log there
         box += ["--bind", work + "/socket", "/dev/socket"]
     for k, v in (("ROOT", "/system"), ("DATA", "/data"), ("ART_ROOT", ART), ("I18N_ROOT", "/apex/com.android.i18n"), ("TZDATA_ROOT", "/apex/com.android.tzdata")):
@@ -193,12 +201,13 @@ def all_of(place, work):
             sys.exit(place + ": no profile")
 
 
-def app(job, tool, paths, image_key):
+def app(job, tool, paths, image_key, out=None):
     place, target, libs, shipped = job
-    own = os.path.exists(OWN + place)  # our app changes with each version, and it is small
+    whose = owner(place)[0]
+    own = whose == "/own"  # our app changes with each version, and it is small
     profiles, profile_key = (["--profile-file=/x/all.prof"], None) if own else profile(user(place))
     filter_ = FILTER or ("speed-profile" if profiles else shipped)
-    words = ["--dex-file=" + ("/own" if own else "") + place, "--dex-location=" + place, "--oat-location=" + target + ".odex", "--class-loader-context=" + libs, *paths, "--boot-image=/compiled/system/framework/boot.art",
+    words = ["--dex-file=" + whose + place, "--dex-location=" + place, "--oat-location=" + target + ".odex", "--class-loader-context=" + libs, *paths, "--boot-image=/compiled/system/framework/boot.art",
              "--oat-file=/x/r.odex", "--output-vdex=/x/r.vdex", "--compiler-filter=" + filter_, "--compilation-reason=prebuilt", *profiles] + (["--app-image-file=/x/r.art"] if profiles and FILTER != "verify" and os.path.basename(place) in READY else [])
     needs = [file_sum(x) for x in (place, *re.findall(r"/[^:\[\]*#;]+", libs)) if os.path.exists(outside(x))]
 
@@ -210,7 +219,7 @@ def app(job, tool, paths, image_key):
     folder = keep(lambda t: [n for n in ("r.odex", "r.vdex", "r.art") if os.path.exists(f"{t}/{n}")], digest(tool, COMMON, words, profile_key, needs, image_key), make)
     size = 0
     for n in os.listdir(folder):
-        put(f"{folder}/{n}", OUT + target + n[1:])
+        put(f"{folder}/{n}", (out or OUT) + target + n[1:])
         size += os.path.getsize(f"{folder}/{n}")
     return place, size
 
