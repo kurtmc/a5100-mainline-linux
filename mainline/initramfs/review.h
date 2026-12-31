@@ -98,6 +98,7 @@ static void review_show(volatile struct live_shared *s, unsigned int number, con
 	static struct style style;
 	const volatile unsigned int *p;
 	unsigned int begin = now_us();
+	int before = 20 - (int)syscall(__NR_getpriority, 0 /* this process */, 0);
 	char name[40];
 
 	if (!(s->ready.armed & ARM_REVIEW) || w->range >= RANGE_HDR || s->photo_wanted != number)
@@ -110,9 +111,10 @@ static void review_show(volatile struct live_shared *s, unsigned int number, con
 		return;
 	review_style = style_make(&style, w) ? &style : 0;
 	review_lines = w->lines == LINES_16_9 ? w->lines : HEIGHT;
-	syscall(__NR_setpriority, 0 /* this process */, 0, -10);	/* before the files of older photos and most of Android */
+	syscall(__NR_setpriority, 0, 0, -10);	/* before the files of older photos and most of Android */
 	finish_cores(review_rows, p, REVIEW_HEIGHT);
-	syscall(__NR_setpriority, 0, 0, 0);
+	if (syscall(__NR_getpriority, 0, 0) == 30)	/* else the next photo has just sent this one behind it */
+		syscall(__NR_setpriority, 0, 0, before);
 	review_done(s, review_to, name);
 	munmap((void *)p, PICTURE_SIZE);
 	printf("photo %u: to look at after %u ms\n", number, (now_us() - begin) / 1000);
