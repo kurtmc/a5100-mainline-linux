@@ -13,7 +13,11 @@ A Gallium driver for the graphics chip of Sony's CXD90014 cameras. `docs/graphic
 
 ## Finished programs
 
-`tools/gpu/ready.py` puts finished programs behind the end of `libgallium_dri.so`, so that no app has to translate them. All processes share that memory. With `SUG_KEEP=FILE` (on Android the property `debug.mesa.sug.keep`) the driver writes what it translates into FILE, and also which finished programs it used. `ready.py count` compares the two.
+**Not in use: the library on the card has none.** An app translates its programs when it is used for the first time, later it finds them in its own cache. In the emulated Android the first use of Settings (start, pull the list down and up) needed 4 programs. With finished ones its painting thread worked 253 ms (252 to 263) until the first page stood, without them 352 ms (348 to 364), three runs each. That was too little for a step that has to be repeated after every new build of Mesa or `libhwui.so`. A library without programs costs each process 20,000 instructions once.
+
+`tools/gpu/ready.py` puts finished programs behind the end of `libgallium_dri.so`, so that no app has to translate them. All processes share that memory. `tools/gpu/collect.py NAME LIBRARY OUT` collects them in a running machine of `android_card.sh try`: it starts Android again without any saved program, uses the camera app, Playback, Settings, the notification shade, Files, Gallery and the usual dialogs, and writes OUT after each step. It says which window was in front, and whether an app crashed. Then it does all that again with OUT and counts what still had to be translated. The machine needs the final `gpu.erofs`: another `libhwui.so` asks for other programs. OUT then takes the place of `libgallium_dri.so`.
+
+With `SUG_KEEP=FILE` (on Android the property `debug.mesa.sug.keep`) the driver writes what it translates into FILE, and also which finished programs it used. `ready.py count` compares the two.
 
 The names of the programs contain Mesa's build number. After a new build the old ones are not found, and have to be collected again. `SUG_DEBUG=translate` (property `debug.mesa.sug.debug`) switches them off. `tools/gpu/ready_test.py` tests them, damaged collections too.
 - `chip/`: the chip as a program. It runs whole lists and complains about everything that was never seen.

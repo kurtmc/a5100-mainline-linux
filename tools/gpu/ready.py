@@ -41,8 +41,8 @@ def words(item):
     return [w for w in found if re.match(r'[uv][A-Z]|[uv]\w+_S\d|u\w*[a-z]{3}', w) and not w.startswith(('gl_', 'sk_', 'packed'))]
 
 
-def count(library, paths):
-    _, items = split(open(library, 'rb').read()); every = [r for p in paths for r in records(p)]; used = {r[0] for r in every if r[1] == USED}; new = {r[0]: r for r in every if r[1] in (PROGRAM, CODE)}
+def count(items, paths):
+    every = [r for p in paths for r in records(p)]; used = {r[0] for r in every if r[1] == USED}; new = {r[0]: r for r in every if r[1] in (PROGRAM, CODE)}
     # an item in the library does not say what it is, but only a program has these names in it
     programs = {n for n, item in items.items() if b'sk_' in item or b'gl_' in item}; pieces = {n for n, item in items.items() if item} - programs; missing = [r for r in new.values() if r[1] == PROGRAM]
     for _, kind, who, item in new.values(): print(f'  missing: {who}: ' + (f'a program with {" ".join(words(item)[:12]) or "no names"} ({len(item)} bytes)' if kind == PROGRAM else f'code for the chip ({len(item)} bytes)'))
@@ -58,7 +58,7 @@ def joined(library, items):
 
 if __name__ == '__main__':
     if len(sys.argv) < 3: sys.exit(__doc__)
-    if sys.argv[1] == 'count': sys.exit(count(sys.argv[2], sys.argv[3:]))
+    if sys.argv[1] == 'count': sys.exit(count(split(open(sys.argv[2], 'rb').read())[1], sys.argv[3:]))
     if sys.argv[1] == 'list':
         _, items = split(open(sys.argv[2], 'rb').read())
     else:
