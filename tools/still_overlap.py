@@ -1,0 +1,160 @@
+"""Is everything that goes on at the same time in a photo of ours also at the same time in Sony's software? Run it after each change of photo.h, liveview.h, shutter.h or still_replay.py. Ends with 1 if not.
+
+still_overlap.py STILL1 STILL2 MEMORY [wrong] [all]
+STILL1, STILL2   recordings of tools/live_still.py: three photos, each developed while live view comes back and runs
+MEMORY           Sony's lists for the correction, 0x96100000 and up, as live view finds them
+wrong            lets live view correct pictures while the first pass of the development runs. Sony's software never did, so this has to find it
+all              prints what was compared, not only what is missing
+
+It builds mainline/initramfs/overlap_test.c, which has the camera's real program and a camera that only exists there, and lets it take photos at every moment of live view's cycle, with short and long times and with both shutters. All writes to registers come
+out with their time. In them and in the recordings it finds the same things:
+ the development: the first pass over the raw picture, the three strips, and the pauses before, between and after them, when none of its units works and only the processor writes to them
+ live view's units: the capture of a raw picture, the engine that writes it, the correction, the converter to the small picture. Each is busy from the write that starts it to the one that acknowledges its end
+ the power chip: its messages, counted from the start of the talk, and live view's end, the light, the setup of the picture, the readout
+Then each of these has to be in the recordings:
+ 1. each register that live view or the way back to it writes in a part of the development was written in the same part by something else than the development. The value of a register that has only a few small ones counts, too
+ 2. each unit that is busy in a part of the development was busy in that part, and in the moment when the first pass or a strip begins or ends
+    In a pause it is enough if it was in any part: two units cannot disturb each other when one of them rests
+ 3. each register that both write was written by both in one development
+ 4. each message to the power chip was sent in the same part of the photo, or when live view had stopped, as in all photos of ours so far. The questions while a long light falls were not in the recordings, so photos over 1/16 s do not count here
+Without the development beside live view, and without the talk beside both (photo_together = 0), nothing of this may be at the same time.
+What the hardware copied by itself for Sony's software was not recorded, so another write stands for it: 0xf3886074 for the DMA channel 0xf0103000 of the correction, and the request 0xfc0100fc for the settings of the front end, which come right before it."""
+import collections, os, shutil, subprocess, sys
+sys.path.insert(0, 'tools')
+import numpy as np, still_log
+BUILD = 'build/overlap'
+GO, PASS_END, STRIP = 0xf3100810, (0xf3100048, 0x2000000), 0xf3891200
+UNITS = {  # start, end: (address, value). The capture begins with the setup of its last unit, and Sony's software and ours acknowledge the front end's event
+    'capture': ((0xf3000410, 1), (0xfc01f01c, 0x4000000)), 'raw writer': ((0xf3000410, 1), (0xf3881000, 0xf0)), 'correction': ((0xf3886074, 0x38230247), (0xf3881000, 0xf000)), 'converter': ((0xf3040110, 1), (0xf3040004, 2))}
+def stands_for(a):
+    """The register that was recorded instead of this one"""
+    return 0xf3886074 if a >> 12 == 0xf0103 else 0xfc0100fc if 0xfc010100 <= a < 0xfc011d00 or 0xfc09a400 <= a < 0xfc09a900 else a
+KNOWN = {  # not in the recordings, and why it is good all the same
+    (0xf3002000, 0x10): 'acknowledges an interrupt of the capture together with two others. Sony writes it only when it came',
+    (0xf3441200, 3): 'the reader of the screen. The kernel restarts another layer of it during photos since the first one'}
+STOP, PORT_GO, PIN = (0xfc080108, 0), (0xf2405600, 0x38000000), lambda bank, on: 0xf2910044 + (bank << 8) + (0 if on else 4)
+DEVELOPS = np.array([0xf310, 0xf311, 0xf389])
+
+class Photo:
+    """One development with all that is written meanwhile. us, at, value: arrays. own: writes of the development"""
+    def __init__(self, name, us, at, value, own, begin, end):
+        q = (us >= begin) & (us <= end); self.name, self.us, self.at, self.value, self.own = name, us[q], at[q], value[q], own[q]
+        d = [(t, a, v) for t, a, v, o in zip(self.us, self.at, self.value, self.own) if o]
+        goes = [t for t, a, v in d if a == GO and v == 1]; ends = [t for t, a, v in d if (a, v) == PASS_END and t > goes[0]]; strips = []
+        for e in ends[1:4]: strips.append((min(t for t, a, v in d if a == STRIP and v & 1 and t > (strips[-1][1] if strips else ends[0])), e))
+        assert len(strips) == 3, name
+        self.parts = [('pause', d[0][0], goes[0]), ('first pass', goes[0], ends[0]), ('pause', ends[0], strips[0][0])] + [('strip', *s) for s in strips] + [('pause', strips[i][1], strips[i + 1][0]) for i in (0, 1)]
+        self.busy = {}
+        for unit, (start, stop) in UNITS.items():
+            spans = []; since = None
+            for t, a, v in zip(us, at, value):
+                if (a, v) == start and since is None: since = t
+                elif (a, v) == stop and since is not None: spans.append((since, t)); since = None
+            self.busy[unit] = spans
+    def part(self, t): return next((p for p, a, b in self.parts if a <= t < b), None)
+    def writes(self):
+        """{part: {address: values}} of everything but the development"""
+        r = collections.defaultdict(lambda: collections.defaultdict(set))
+        for t, a, v, o in zip(self.us, self.at, self.value, self.own):
+            if not o and self.part(t): r[self.part(t)][int(a)].add(int(v))
+        return r
+    def states(self):
+        """(part, 'during' or 'at its begin' or 'at its end', unit) for each busy unit"""
+        r = set()
+        for p, a, b in self.parts:
+            for unit, spans in self.busy.items():
+                for f, t in spans:
+                    if f < b and t > a: r.add((p, 'during', unit))
+                    if p in ('first pass', 'strip'):
+                        if f < a < t: r.add((p, 'at its begin', unit))
+                        if f < b < t: r.add((p, 'at its end', unit))
+        return r
+    def shared(self): return set(self.at[self.own].tolist()) & set(self.at[~self.own].tolist())
+
+def recorded(d, name, spans):
+    w, _, _ = still_log.load(d); us, at, value = w['us'], w['at'].astype(np.int64), w['value'].astype(np.int64)
+    own = np.isin(at >> 16, DEVELOPS) & (at != 0xf3100038)  # live view's sync writes that one, too
+    # A task that develops writes to blocks that others use, too: all it does within 0.3 ms of such a write is its own
+    for task in np.unique(w['task'][own]):
+        t = us[own & (w['task'] == task) & (w['irq'] == 0)]; mine = (w['task'] == task) & (w['irq'] == 0)
+        if len(t): i = np.clip(np.searchsorted(t, us), 1, max(len(t) - 1, 1)); near = np.minimum(abs(us - t[np.clip(i - 1, 0, len(t) - 1)]), abs(us - t[np.clip(i, 0, len(t) - 1)])) < 300; own = own | (mine & near)
+    return [Photo('%s, photo %d' % (name, i + 1), us, at, value, own, a * 1000, b * 1000) for i, (a, b) in enumerate(spans)]
+
+def talk(us, at, value):
+    """{(before or after the light, number of the message): parts of the photo} for each talk without the flash"""
+    r = collections.defaultdict(set); n = None; part = None; stopped = -1e9
+    for t, a, v in zip(us, at, value):
+        if (a, v) == STOP: stopped = t
+        if a == PIN(10, True) and v == 8: n, part = 0, 'live view' if t - stopped > 20000 else 'live view has stopped'
+        elif n is None: continue
+        elif (a, v) == STOP and part == 'live view': part = 'live view has stopped'
+        elif a == PIN(7, True) and v == 0x8000: part = 'light'
+        elif a == PIN(10, False) and v == 8 and part == 'light': part = 'setup'
+        elif a == PIN(7, True) and v == 0x2000: n, part = 100, 'readout'
+        elif a == PIN(7, False) and v == 0x2000 and part == 'readout': n = None
+        elif (a, v) == PORT_GO: n += 1; r[n].add(part)
+    return r
+
+def ours(memory, wrong):
+    """Traces of the program itself"""
+    os.makedirs(BUILD, exist_ok=True); lists = BUILD + '/lists'
+    subprocess.run([sys.executable, 'tools/still_replay.py', sys.argv[1], lists], check=True, stdout=subprocess.DEVNULL)
+    if wrong:  # mark 15, the end of the first pass, moves to the first entry
+        o = np.fromfile(lists + '/develop.ops', '<u4').reshape(-1, 4); i = int(np.flatnonzero((o[:, 0] == 10) & (o[:, 3] == 15))[0]); m = o[i].copy(); m[1] = 0; np.concatenate([o[:1], [m], o[1:i], o[i + 1:]]).astype('<u4').tofile(lists + '/develop.ops')
+    with open(BUILD + '/mem', 'wb') as f: f.truncate(1 << 32); f.seek(0x96100000); f.write(open(memory, 'rb').read()); f.seek(0x93022000); f.write(b'\x80\x60' * (640 * 360))
+    subprocess.run(['gcc', '-O2', '-w', '-DSIMULATE', '-DMEM="%s/mem"' % BUILD, '-o', BUILD + '/test', 'mainline/initramfs/overlap_test.c', '-lm'], check=True)
+    cases = [(7, 20000, 0, str(at), str(at + 700)) for at in range(1500, 1540, 3)] + [(7, light, 0, '1500', '%d' % (2300 + light // 1000)) for light in (1000, 5000, 9000, 13000, 100000, 500000)] + [(7, 20000, 400, '1500', '2300'), (7, 20000, 250, '1510', '2300')]
+    cases += [(0, 20000, 0, '1500', '2300')]
+    for n, c in enumerate(cases):
+        trace = BUILD + '/trace'; r = subprocess.run([BUILD + '/test', lists] + [str(x) for x in c], env={**os.environ, 'TRACE': trace, **({'WRONG': '1'} if wrong else {})}, capture_output=True, text=True, errors='replace')
+        said = [l for l in r.stdout.split('\n') if 'times:' in l]
+        if r.returncode: sys.exit('photos %s: the program did something wrong\n%s%s' % (c, r.stdout[-600:], r.stderr[-300:]))
+        t = np.loadtxt(trace, dtype=np.int64, converters={3: lambda x: int(x, 16), 4: lambda x: int(x, 16)}, encoding=None); us, who, at, value = t[:, 0].astype(float), t[:, 1], t[:, 3], t[:, 4]; orders = us[who == 40]
+        photos = []
+        for i, o in enumerate(orders):
+            q = (us >= o) & (us < (orders[i + 1] if i + 1 < len(orders) else 1e12)) & (who < 30); photos.append(Photo('ours', us[q], at[q], value[q], who[q] == 10, us[q][0], us[q][who[q] == 10][-1]))
+        k = np.isin(who, (1, 30)); yield c, said, photos, talk(us[k], at[k], value[k])
+
+if __name__ == '__main__':
+    wrong, everything = 'wrong' in sys.argv[4:], 'all' in sys.argv[4:]
+    sony = recorded(sys.argv[1], 'still1', ((97.1, 380.3), (397.1, 654))) + recorded(sys.argv[2], 'still2', ((257, 546),)); known = collections.defaultdict(lambda: collections.defaultdict(set)); where = collections.defaultdict(set)
+    for p in sony:
+        for part, l in p.writes().items():
+            for a, v in l.items(): known[part][a] |= v; known['pause'][a] |= v
+        for s in p.states(): where[s].add(p.name); where['pause', 'during', s[2]].add(p.name)
+    values = collections.defaultdict(set)
+    for d in sys.argv[1:3]:
+        w, _, _ = still_log.load(d)
+        for a, v in set(zip(w['at'].tolist(), w['value'].tolist())): values[a].add(v)
+    shared = set().union(*(p.shared() for p in sony)); talks = collections.defaultdict(set)
+    for d, a, b in ((sys.argv[1], 0, 104), (sys.argv[1], 300, 404)):
+        w, _, _ = still_log.load(d); w = w[(w['us'] >= a * 1000) & (w['us'] < b * 1000)]
+        for n, parts in talk(w['us'], w['at'].astype(np.int64), w['value'].astype(np.int64)).items(): talks[n] |= parts
+    bad = collections.OrderedDict(); seen = collections.Counter(); took = []; registers = collections.defaultdict(list); excused = set()
+    def miss(what, c): bad.setdefault(what, c)
+    for c, said, photos, said_to in ours(sys.argv[3], wrong):
+        took += [(c, l) for l in said]
+        for p in photos:
+            for part, l in p.writes().items():
+                for a, v in l.items():
+                    if a < 0xf0000000: continue  # a list in memory
+                    seen['registers, ' + part] += 1; new = v & values[a] - known[part][a]
+                    if stands_for(a) not in known[part]: registers[part, a >> 8].append((a, 'any', c))
+                    elif {(a, x) for x in new} <= set(KNOWN): excused.update((a, x) for x in new)
+                    elif len(values[a]) < 5 and max(values[a]) < 0x20000 and new: registers[part, a >> 8].append((a, ' '.join('%x' % x for x in sorted(new)), c))
+            for s in p.states():
+                seen[s] += 1
+                if s not in where: miss('%s: the %s is busy %s' % (s[0], s[2], s[1]), c)
+            for a in p.shared() - shared: miss('%08x is written by both' % a, c)
+        for n, parts in said_to.items():
+            for part in parts if c[1] <= 62500 else ():
+                seen['message %d, %s' % (n, part)] += 1
+                if part not in talks[n] and part != 'live view has stopped': miss('message %d to the power chip: %s, Sony: %s' % (n, part, ' or '.join(sorted(talks[n]))), c)
+    if everything:
+        for s, n in sorted(((str(k), v) for k, v in seen.items())): print('%6d  %s' % (n, s))
+        for c, l in took: print(c, l)
+    for (part, block), l in registers.items(): miss('%s: %s' % (part, ', '.join(sorted({'%08x = %s' % (a, v) for a, v, _ in l})[:6]) + (' and more' if len({x[:2] for x in l}) > 6 else '')), l[0][2])
+    for s in sorted(where, key=str): print('%-10s %-13s %-10s busy: %s' % (*s, ', '.join(sorted(where[s])) + ('' if seen[s] else ' (not in ours)')))
+    for a, v in sorted(excused): print('%08x = %x: %s' % (a, v, KNOWN[a, v]))
+    for what, c in bad.items(): print('NOT IN THE RECORDINGS: %s   (first with %s)' % (what, ' '.join(map(str, c))))
+    print('%d overlaps that Sony\'s software did not have' % len(bad) if bad else 'GOOD: %d photos, each overlap was recorded' % len(took)); sys.exit(bool(bad))
