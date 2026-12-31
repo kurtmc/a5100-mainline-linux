@@ -190,7 +190,7 @@
 	};
 
 	keys-gpio {
-		compatible = "gpio-keys-polled";
+		compatible = "sony,ilce-5100-keys";	/* the shutter button in a hurry. "gpio-keys-polled" does it, too, every poll-interval ms */
 		poll-interval = <10>;
 
 		button-focus {
