@@ -354,11 +354,15 @@ static void taking_begin(void)
 	use_cores(8);
 }
 
-/* A photo waits while the lens looks for the focus, and before that until the lens has heard that it should: the service writes the wish first and then asks for the photo. */
+/* A photo waits while the lens looks for the focus, and before that until the lens has heard that it should: the service writes the wish first and then asks for the photo.
+ * The number first: finder_turn() sets "searching" and then the number, so whoever sees the new number sees the search, too. */
 static int focus_awaited(void)
 {
 	__sync_synchronize();
-	return glass->searching || ((shared->able & ABLE_FOCUS) && shared->state.focus_number != shared->wish.focus_start);
+	if ((shared->able & ABLE_FOCUS) && shared->state.focus_number != shared->wish.focus_start)
+		return 1;
+	__sync_synchronize();
+	return glass->searching;
 }
 
 /*

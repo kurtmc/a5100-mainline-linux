@@ -16,6 +16,7 @@ static int glass_supply(int on);
 #define PICTURE_DELAY	90000		/* us from the first light of a live view picture until its sharpness is known */
 #define CLOSEST		4000		/* thousandths of a dioptre: 0.25 m. What the lens says about it is not traced */
 #define ARRIVES		400000		/* us. A lens that is not where it should be by now does not get there */
+#define RECENT		100000		/* us. An older picture says nothing about what the camera sees now */
 
 enum { ONE = 17 };	/* glass.places: only one thing counts, a face or something that is followed */
 
@@ -62,8 +63,16 @@ static int glass_beside(const struct lens *l, int place, int by, unsigned int cl
 	return to < (int)l->focus_far ? (int)l->focus_far : to > (int)l->focus_near ? (int)l->focus_near : to;
 }
 
+/* How the next photo gets its focus. Each one says so in the log: a photo out of focus without a word is worse than a late one. */
+enum how { NOT_ASKED, BY_HAND, FOUND, WAS_READY, NOT_FOUND, STILL_SEARCHES, BROKEN_OFF };
+static const char *const how_says[] = { "nobody asked for it", "by hand", "found", "ready from before", "not found", "GIVEN UP, the search still runs", "BROKEN OFF before it was found" };
+
 /* The focus. Three things happen to it: the photographer wants something else, the lens arrives, and there is a new picture. */
 struct finder {
+	enum how how;
+	unsigned int how_at;		/* since when. WAS_READY: when it was found */
+	int asked;			/* the photographer wants the focus, and nothing has been done about it yet: that takes a picture of now, and a zoom that rests. 2: what was found before may do */
+	unsigned int picture_at;	/* when the last picture was ready */
 	struct focus_search search;	/* .state: SEARCH_RESTS if there is nothing to find */
 	int goal;			/* where the lens was sent */
 	unsigned int sent, there;	/* when, and since when it is there. 0: it is on its way */
@@ -72,12 +81,19 @@ struct finder {
 	unsigned int other, calm;	/* how many pictures in a row are very different from that, and how many are like the one before */
 	unsigned int last[WINDOWS], many, windows, fresh;	/* the last picture's sharpness, how many windows it has, and a bit for each. fresh: it was taken with the lens at rest and shows what is wanted now */
 	unsigned int changed;		/* when something else was wanted */
+	int zoomed;			/* the zoom ran at the last look */
 	int locked;			/* by the photographer, until focus_stop or another way to focus. With focus_on it follows nevertheless */
 	unsigned int mode;
 	unsigned int started, stopped, distance, picture;
 	int by;				/* the photographer's correction, live_wish.focus_by */
 	unsigned int x, y, size, closer;	/* and the place, live_wish.focus_x and so on */
 };
+
+static void finder_is(struct finder *f, enum how how)
+{
+	f->how = how;
+	f->how_at = now_us();
+}
 
 static void finder_send(struct finder *f, struct lens *l, int to)
 {
@@ -98,6 +114,7 @@ static void finder_step(struct finder *f, struct lens *l, volatile struct live_s
 	f->sharp = search_sum(f->last, f->search.windows);
 	f->all = search_sum(f->last, f->windows);
 	f->other = 0;
+	finder_is(f, is == SEARCH_FOUND ? FOUND : NOT_FOUND);
 	state->focus_windows = f->many == ONE ? FOCUS_ON_ONE : f->search.windows;
 	__sync_synchronize();
 	state->focus = is == SEARCH_FOUND ? FOCUS_SHARP : FOCUS_NOT_FOUND;
@@ -117,6 +134,7 @@ static void finder_search(struct finder *f, struct lens *l, volatile struct live
 
 	search_begin(&f->search, l->focus, l->focus_far, l->focus_near, f->windows, finder_stride(l));
 	f->begun = now_us();
+	finder_is(f, STILL_SEARCHES);
 	state->focus = FOCUS_SEARCHES;
 	if (here)	/* the last picture is already the first one of the search */
 		finder_step(f, l, state);
@@ -129,13 +147,41 @@ static int finder_ready(const struct finder *f, const volatile struct live_state
 {
 	unsigned int now = search_sum(f->last, f->search.windows);
 
-	return state->focus == FOCUS_SEARCHES || (state->focus == FOCUS_SHARP && f->fresh && !f->other && now * 16 > f->sharp * 15 && now * 16 < f->sharp * 17);
+	return f->search.state != SEARCH_RESTS || (state->focus == FOCUS_SHARP && f->fresh && !f->other && now * 16 > f->sharp * 15 && now * 16 < f->sharp * 17);
 }
 
-static void finder_wish(struct finder *f, struct lens *l, volatile struct live_state *state, const struct live_wish *w, unsigned int closest)
+/* What the photographer has asked for, as soon as there is something to go by. */
+static void finder_answer(struct finder *f, struct lens *l, volatile struct live_state *state)
 {
-	if (w->focus != f->mode)
+	if (!f->asked || l->zooms || now_us() - f->picture_at >= RECENT)
+		return;
+	if (f->asked != 2 || !finder_ready(f, state))
+		finder_search(f, l, state);
+	else if (f->how == FOUND)
+		f->how = WAS_READY;
+	f->asked = 0;
+}
+
+/* The search ends before it has found anything. */
+static void finder_ends(struct finder *f, volatile struct live_state *state)
+{
+	if (f->asked || f->search.state != SEARCH_RESTS)
+		finder_is(f, BROKEN_OFF);
+	f->asked = 0;
+	f->search.state = SEARCH_RESTS;
+	if (state->focus == FOCUS_SEARCHES)
+		state->focus = FOCUS_RESTS;
+}
+
+/* photo: one waits for the focus. Then the button may be up again, and the search goes on until it is done. */
+static void finder_wish(struct finder *f, struct lens *l, volatile struct live_state *state, const struct live_wish *w, unsigned int closest, int photo)
+{
+	int later = photo && (f->asked || f->search.state != SEARCH_RESTS) && w->focus_start == f->started && w->focus == f->mode;
+
+	if (w->focus != f->mode) {
 		f->locked = f->other = 0;
+		finder_is(f, NOT_ASKED);
+	}
 	f->mode = w->focus;
 	if (w->closer != f->closer) {	/* everything looks different now, but it is as sharp as it was */
 		f->closer = w->closer;
@@ -148,56 +194,58 @@ static void finder_wish(struct finder *f, struct lens *l, volatile struct live_s
 		if (!f->locked) {
 			f->search.state = SEARCH_RESTS;
 			state->focus = FOCUS_RESTS;
+			finder_is(f, NOT_ASKED);
 		} else if (f->search.state != SEARCH_RESTS) {
 			finder_search(f, l, state);
 		}
 	}
 	if (w->focus == FOCUS_BY_HAND) {
 		f->search.state = SEARCH_RESTS;
+		f->asked = 0;
+		if (f->how != BY_HAND)
+			finder_is(f, BY_HAND);
 		state->focus = FOCUS_RESTS;
 		if (w->distance != f->distance)
 			finder_send(f, l, glass_place(l, w->distance, closest));
 		f->distance = w->distance;
 	} else {
 		f->distance = ~0u;
-		if (w->focus_stop != f->stopped) {
-			f->search.state = SEARCH_RESTS;
+		if (w->focus_stop != f->stopped && !later) {
+			finder_ends(f, state);
 			f->locked = 0;
 			f->other = 0;
-			if (state->focus == FOCUS_SEARCHES)
-				state->focus = FOCUS_RESTS;
 		}
 		if (w->focus_start != f->started) {
-			int ready = !f->locked && (w->focus_early || (w->focus == FOCUS_FOLLOW && w->focus_on)) && finder_ready(f, state);
-
+			f->asked = !f->locked && (w->focus_early || (w->focus == FOCUS_FOLLOW && w->focus_on)) ? 2 : 1;
 			f->locked = 1;
-			if (!ready)
-				finder_search(f, l, state);
 		} else if (w->focus_by != f->by && f->locked && f->search.state == SEARCH_RESTS) {
 			finder_send(f, l, glass_beside(l, f->search.target, w->focus_by, closest));
 		}
 	}
 	f->by = w->focus_by;
 	f->started = w->focus_start;
-	f->stopped = w->focus_stop;
-	__sync_synchronize();
-	state->focus_number = f->started;
+	if (!later)
+		f->stopped = w->focus_stop;
 }
 
 /* The zoom runs: every focal length has its own places for the focus, so a search now would find nothing */
 static void finder_rest(struct finder *f, volatile struct live_state *state)
 {
+	int again = f->locked && f->search.state != SEARCH_RESTS;
+
 	if (f->search.state == SEARCH_RESTS)
 		return;
-	f->search.state = SEARCH_RESTS;
-	state->focus = FOCUS_RESTS;
+	finder_ends(f, state);
+	f->asked = again;
 }
 
 static void finder_zoomed(struct finder *f, struct lens *l, volatile struct live_state *state, unsigned int closest)
 {
 	if (f->mode == FOCUS_BY_HAND)
 		finder_send(f, l, glass_place(l, f->distance, closest));
-	else if (!f->locked)
+	else if (f->locked)
+		f->asked = 1;
+	else
 		state->focus = FOCUS_RESTS;	/* FOCUS_FOLLOW searches again */
 }
 
@@ -213,6 +261,7 @@ static void finder_picture(struct finder *f, struct lens *l, volatile struct liv
 
 	if (just_before(at, f->changed))	/* it was still about another place */
 		return;
+	f->picture_at = at;
 	f->windows = (1u << windows) - 1;
 	for (unsigned int i = 0; i < windows; i++)
 		f->last[i] = sharp[i];
@@ -246,14 +295,54 @@ static void finder_picture(struct finder *f, struct lens *l, volatile struct liv
 		finder_search(f, l, state);
 }
 
+/* The photo that begins now: how it got its focus */
+static void finder_says(const struct finder *f, const struct lens *l, unsigned int photo)
+{
+	if (l->state != LENS_RUNS || !lens_able(l, 0x1d))
+		printf("photo %u focus: THERE IS NO LENS that listens, state %d\n", photo, l->state);
+	else
+		printf("photo %u focus: %s, since %u ms, sharpness %u, then %u, the lens at %u and sent to %d\n", photo, how_says[f->how], (now_us() - f->how_at) / 1000, search_sum(f->last, f->search.windows), f->sharp, l->focus, f->goal);
+}
+
+/* What there is to do for the focus while the lens runs. news: w is another wish than the last time. */
+static void finder_turn(struct finder *f, struct lens *l, struct glass *g, volatile struct live_shared *s, const struct live_wish *w, int news)
+{
+	int photo = s->photo_wanted != s->photo_began;
+
+	if (news || w->focus_stop != f->stopped)
+		finder_wish(f, l, &s->state, w, CLOSEST, photo);
+	lens_zoom(l, g->resting || !(s->able & ABLE_ZOOM) || (f->locked && (f->asked || f->search.state != SEARCH_RESTS)) ? 0 : w->zoom);	/* the focus that was asked for comes first */
+	if (l->zooms) {
+		finder_rest(f, &s->state);
+	} else if (f->zoomed) {
+		printf("zoom: %u.%u mm\n", l->focal / 10, l->focal % 10);
+		finder_zoomed(f, l, &s->state, CLOSEST);
+	}
+	f->zoomed = l->zooms;
+	if (!f->there && (((int)l->focus - f->goal < 3 && f->goal - (int)l->focus < 3) || now_us() - f->sent > ARRIVES))
+		f->there = now_us() | 1;
+	if (g->resting && f->there)
+		f->there = now_us() | 1;
+	if (g->picture != f->picture) {
+		f->picture = g->picture;
+		if (!g->resting && !l->zooms)
+			finder_picture(f, l, &s->state, w, g->picture_at, g->sharp, g->places);
+	}
+	finder_answer(f, l, &s->state);
+	g->searching = f->search.state != SEARCH_RESTS || (f->locked && !f->there);	/* the search ends with an order to go to the best place */
+	__sync_synchronize();
+	if (!f->asked)	/* only now: focus_awaited() must not find the order answered and no search yet */
+		s->state.focus_number = f->started;
+}
+
 /* The process. It never ends. */
 static void glass_work(struct glass *g, volatile struct live_shared *s)
 {
 	static struct lens l;
 	static struct finder f;
 	static struct live_wish wish;
-	unsigned int seen = 0, moved = 0, since = now_us(), now;
-	int priority = 9, state = -1, asked = 0, zoomed = 0;
+	unsigned int seen = 0, moved = 0, since = now_us(), now, photo = s->photo_began;
+	int priority = 9, state = -1, asked = 0;
 
 	use_cores(4);
 	syscall(__NR_sched_setscheduler, 0, 1 /* SCHED_FIFO */, &priority);
@@ -273,6 +362,8 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 			state = l.state;
 			since = now;
 		}
+		if (s->photo_began != photo)
+			finder_says(&f, &l, photo = s->photo_began);
 		if (g->leaving) {
 			while ((g->left = lens_leaves(&l)))
 				usleep(100000);
@@ -284,7 +375,7 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 			f.search.state = SEARCH_RESTS;
 			f.distance = ~0u;
 			s->state.focus = FOCUS_RESTS;
-			asked = zoomed = 0;
+			asked = f.zoomed = 0;
 			if ((l.state == LENS_NONE || l.state == LENS_GONE) && now - since > (l.state == LENS_NONE ? 1000000 : 30000000)) {	/* is there one now? */
 				since = now;
 				if (!pin_get(LENS_IS_THERE))
@@ -318,25 +409,6 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 		}
 		g->steady = now - moved > 80000 ? asked : 0;
 
-		if (wishes_read(s, &wish, &seen))
-			finder_wish(&f, &l, &s->state, &wish, CLOSEST);
-		lens_zoom(&l, g->resting || !(s->able & ABLE_ZOOM) ? 0 : wish.zoom);
-		if (l.zooms)
-			finder_rest(&f, &s->state);
-		else if (zoomed) {
-			printf("zoom: %u.%u mm\n", l.focal / 10, l.focal % 10);
-			finder_zoomed(&f, &l, &s->state, CLOSEST);
-		}
-		zoomed = l.zooms;
-		if (!f.there && (((int)l.focus - f.goal < 3 && f.goal - (int)l.focus < 3) || now - f.sent > ARRIVES))
-			f.there = now | 1;
-		if (g->resting && f.there)
-			f.there = now | 1;
-		if (g->picture != f.picture) {
-			f.picture = g->picture;
-			if (!g->resting && !l.zooms)
-				finder_picture(&f, &l, &s->state, &wish, g->picture_at, g->sharp, g->places);
-		}
-		g->searching = f.search.state != SEARCH_RESTS || (f.locked && !f.there);	/* the search ends with an order to go to the best place */
+		finder_turn(&f, &l, g, s, &wish, wishes_read(s, &wish, &seen));
 	}
 }

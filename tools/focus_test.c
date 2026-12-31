@@ -27,7 +27,8 @@ static double noise(void) { double s = 0; for (int i = 0; i < 12; i++) s += rand
 enum { FAR = 0x3ef4, NEAR = 0x42c6 };
 static struct lens glass;
 static struct finder finder;
-static volatile struct live_state state;
+static struct glass box;	/* what serve.c's processes tell each other */
+static volatile struct live_shared shared;
 static struct live_wish wish;
 static double peak;	/* where the subject is sharp */
 static double behind;	/* 0, or where the background is sharp: then the picture has 15 windows, and the subject is only in the three of "front" */
@@ -45,15 +46,18 @@ static void rig(int focus, double subject)
 	glass = (struct lens){ .state = LENS_RUNS, .focus = FAR + 300, .focus_far = FAR, .focus_near = NEAR };
 	memset(glass.able, 255, sizeof(glass.able));
 	finder = (struct finder){ .distance = ~0u };
-	state = (struct live_state){ 0 };
+	memset((void *)&shared, 0, sizeof(shared));
+	memset(&box, 0, sizeof(box));
+	shared.able = ABLE_APERTURE | ABLE_FOCUS | ABLE_ZOOM;
 	wish = (struct live_wish){ .focus = focus };
 	peak = subject;
 	behind = shake = one = 0;
 	searches = target = begun = 0;
-	finder_wish(&finder, &glass, &state, &wish, CLOSEST);
+	finder_turn(&finder, &glass, &box, &shared, &wish, 1);
 }
 
-static void tell(void) { finder_wish(&finder, &glass, &state, &wish, CLOSEST); }
+static void tell(void) { finder_turn(&finder, &glass, &box, &shared, &wish, 1); }
+static int awaited(void) { return shared.state.focus_number != wish.focus_start || box.searching; }	/* serve.c's focus_awaited() */
 
 static void pass(int ms)
 {
@@ -69,18 +73,21 @@ static void pass(int ms)
 			if (target && (target < FAR || target > NEAR))
 				CHECK(0, "sent outside: %d", target);
 		}
-		if (!finder.there && (abs((int)glass.focus - finder.goal) < 3 || now - finder.sent > ARRIVES))
-			finder.there = now | 1;
-		if (now / 1000 % 40 == 7) {
-			unsigned int sharp[WINDOWS], count = behind && !one ? 15 : 1;
+		if (now / 1000 % 40 == 7 && !box.resting) {
+			unsigned int count = behind && !one ? 15 : 1;
 
 			for (unsigned int i = 0; i < count; i++) {
 				double d = (glass.focus - (count > 1 && !(front >> i & 1) ? behind : peak)) / width;
 
-				sharp[i] = 40000 * (1 + (count > 1 && !(front >> i & 1) ? 5 : 3) / (1 + d * d)) * (1 + 0.005 * noise() + shake * sin(now / 1e5 * 7));
+				box.sharp[i] = 40000 * (1 + (count > 1 && !(front >> i & 1) ? 5 : 3) / (1 + d * d)) * (1 + 0.005 * noise() + shake * sin(now / 1e5 * 7));
 			}
-			finder_picture(&finder, &glass, &state, &wish, now, sharp, one ? ONE : count);
+			box.places = one ? ONE : count;
+			box.picture_at = now;
+			box.picture++;
 		}
+		if (glass.zooms != glass.zoom)	/* the motor's order has gone out */
+			glass.zooms = glass.zoom;
+		finder_turn(&finder, &glass, &box, &shared, &wish, 0);
 		searches += finder.begun && finder.begun != begun;
 		begun = finder.begun;
 	}
@@ -94,7 +101,7 @@ static void by_hand(void)
 
 	rig(FOCUS_ONCE, FAR + 700);
 	wish.focus_start++; tell(); pass(2500);
-	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 1, "state %u, %d away, %d searches", state.focus, off(peak), searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 1, "state %u, %d away, %d searches", shared.state.focus, off(peak), searches);
 	found = glass.focus;
 	wish.focus_by = 200; tell(); pass(300);
 	CHECK(off(found + 49) < 2, "200 thousandths nearer: %d", (int)glass.focus - found);
@@ -103,7 +110,7 @@ static void by_hand(void)
 	wish.focus_by = 4000; tell(); pass(400);
 	CHECK(glass.focus == NEAR, "beyond the end: %d", (int)glass.focus);
 	wish.focus_by = 80; tell(); pass(2000);
-	CHECK(off(found + 20) < 2 && searches == 1 && state.focus == FOCUS_SHARP, "80: %d, %d searches", (int)glass.focus - found, searches);
+	CHECK(off(found + 20) < 2 && searches == 1 && shared.state.focus == FOCUS_SHARP, "80: %d, %d searches", (int)glass.focus - found, searches);
 	wish.focus_stop++; tell();
 	wish.focus_by = 0; tell(); pass(1000);
 	CHECK(off(found + 20) < 2 && searches == 1, "after the button: %d, %d searches", (int)glass.focus - found, searches);
@@ -119,9 +126,9 @@ static void moving(void)
 	pass(2000);
 	CHECK(!searches && glass.focus == FAR + 300, "AF-A begins by itself");
 	wish.focus_start++; tell(); pass(4000);
-	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 1, "AF-A: %d away, %d searches", off(peak), searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 1, "AF-A: %d away, %d searches", off(peak), searches);
 	peak = FAR + 450; pass(4000);
-	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 2, "AF-A, moved: %d away, %d searches", off(peak), searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 2, "AF-A, moved: %d away, %d searches", off(peak), searches);
 	wish.focus_stop++; tell();
 	peak = FAR + 750; pass(4000);
 	CHECK(off(FAR + 450) < 30 && searches == 2, "AF-A, after the button: %d away, %d searches", off(FAR + 450), searches);
@@ -134,11 +141,11 @@ static void moving(void)
 	rig(FOCUS_FOLLOW, FAR + 700);
 	wish.focus_on = 1;
 	pass(4000);
-	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 1, "AF-C: %d away, %d searches", off(peak), searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 1, "AF-C: %d away, %d searches", off(peak), searches);
 	wish.focus_start++; tell(); pass(2000);
-	CHECK(state.focus == FOCUS_SHARP && state.focus_number == wish.focus_start && searches == 1, "AF-C, half pressed: %d searches", searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && shared.state.focus_number == wish.focus_start && searches == 1, "AF-C, half pressed: %d searches", searches);
 	peak = FAR + 450; pass(4000);
-	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 2, "AF-C, moved: %d away, %d searches", off(peak), searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 2, "AF-C, moved: %d away, %d searches", off(peak), searches);
 	/* Other apps: a trigger holds the focus */
 	wish.focus_on = 0;
 	wish.focus_start++; tell(); pass(3000);
@@ -147,7 +154,7 @@ static void moving(void)
 	/* A wall: it looks once and then waits until the picture changes */
 	rig(FOCUS_FOLLOW, -100000);
 	pass(20000);
-	CHECK(state.focus == FOCUS_NOT_FOUND && searches == 1 && glass.focus == FAR + 300, "a wall: state %u, %d searches", state.focus, searches);
+	CHECK(shared.state.focus == FOCUS_NOT_FOUND && searches == 1 && glass.focus == FAR + 300, "a wall: state %u, %d searches", shared.state.focus, searches);
 }
 
 /* now_us() runs round every 71.6 minutes, and half of that is where "before" and "after" change places */
@@ -165,8 +172,83 @@ static void much_later(void)
 				now += minutes * 60000000u;
 			before = searches;
 			wish.focus_start++; tell(); pass(2500);
-			CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == before + 1, "%d minutes after another place, live view %s: state %u, %d away, %d searches", minutes, looks ? "runs" : "rests", state.focus, off(peak), searches - before);
+			CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == before + 1, "%d minutes after another place, live view %s: state %u, %d away, %d searches", minutes, looks ? "runs" : "rests", shared.state.focus, off(peak), searches - before);
 		}
+}
+
+/* The next photo is wanted, and serve.c takes it as soon as it may, at the latest after "most" ms. Returns how long it waited. */
+static int photo(int most)
+{
+	int waited = 0;
+
+	for (shared.photo_wanted++; awaited() && waited < most; waited++)
+		pass(1);
+	shared.photo_began++;
+	finder_says(&finder, &glass, shared.photo_began);
+	return waited;
+}
+
+/* Every way in which a photo gets its focus, or does not */
+static void photos(void)
+{
+	int waited;
+
+	/* Straight through, and the button is up again before anything is found: the search ends nevertheless */
+	rig(FOCUS_ONCE, FAR + 700);
+	pass(300);
+	wish.focus_start++; tell(); pass(70);
+	shared.photo_wanted++; pass(50);
+	wish.focus_stop++; tell();
+	shared.photo_wanted--;
+	waited = photo(3000);
+	CHECK(finder.how == FOUND && off(peak) < 30 && waited > 50, "straight: %s, %d away, after %d ms", how_says[finder.how], off(peak), waited);
+	pass(200);
+	CHECK(!finder.locked && !awaited(), "the button is up after it");
+	/* No photo is wanted: letting go ends the search */
+	peak = FAR + 200;
+	wish.focus_start++; tell(); pass(100); wish.focus_stop++; tell(); pass(20);
+	CHECK(finder.how == BROKEN_OFF && !awaited(), "let go: %s", how_says[finder.how]);
+	/* The zoom still runs when the button goes down: it stops, and then the search begins */
+	rig(FOCUS_ONCE, FAR + 700);
+	pass(300);
+	wish.zoom = 1; tell(); pass(200);
+	CHECK(glass.zooms == 1, "no zoom");
+	wish.focus_start++; tell();
+	CHECK(awaited(), "pressed during the zoom, and nobody waits");
+	waited = photo(3000);
+	CHECK(finder.how == FOUND && off(peak) < 30 && waited < 3000, "during the zoom: %s, %d away, after %d ms", how_says[finder.how], off(peak), waited);
+	/* It was sharp, then live view rested while the camera went somewhere else */
+	rig(FOCUS_ONCE, FAR + 700);
+	wish.focus_early = 1; tell(); pass(2500);
+	CHECK(shared.state.focus == FOCUS_SHARP, "early: state %u", shared.state.focus);
+	waited = photo(3000);
+	CHECK(finder.how == FOUND && waited == 0, "early, without the button: %s", how_says[finder.how]);
+	wish.focus_start++; tell();
+	waited = photo(3000);
+	CHECK(finder.how == WAS_READY && waited < 5, "early: %s, after %d ms", how_says[finder.how], waited);
+	wish.focus_stop++; tell(); pass(100);
+	box.resting = 1; peak = FAR + 200; pass(5000);
+	wish.focus_start++; tell(); pass(10);
+	CHECK(awaited(), "after a rest it takes an old picture for its answer: %s", how_says[finder.how]);
+	box.resting = 0;
+	waited = photo(3000);
+	CHECK(finder.how == FOUND && off(peak) < 30, "after a rest: %s, %d away, after %d ms", how_says[finder.how], off(peak), waited);
+	/* By hand, and without any order */
+	rig(FOCUS_BY_HAND, FAR + 700);
+	waited = photo(3000);
+	CHECK(finder.how == BY_HAND && !waited, "by hand: %s", how_says[finder.how]);
+	rig(FOCUS_ONCE, FAR + 700);
+	pass(300);
+	waited = photo(3000);
+	CHECK(finder.how == NOT_ASKED && !waited, "no order: %s", how_says[finder.how]);
+	rig(FOCUS_ONCE, -100000);
+	pass(300);
+	wish.focus_start++; tell();
+	waited = photo(3000);
+	CHECK(finder.how == NOT_FOUND && waited < 3000, "a wall: %s, after %d ms", how_says[finder.how], waited);
+	wish.focus_start++; tell();
+	photo(60);
+	CHECK(finder.how == STILL_SEARCHES, "given up: %s", how_says[finder.how]);
 }
 
 /* From half a press until it is sharp */
@@ -188,11 +270,11 @@ static void how_long(int focal, int stop, int wide)
 			pass(200 + runs % 40);
 			begin = now;
 			wish.focus_start++; tell();
-			while (state.focus == FOCUS_SEARCHES)
+			while (awaited())
 				pass(5);
 			sum += (now - begin) / 1000;
 			most = fmax(most, (now - begin) / 1000);
-			lost += state.focus != FOCUS_SHARP || off(peak) > wide / 2.5;
+			lost += shared.state.focus != FOCUS_SHARP || off(peak) > wide / 2.5;
 		}
 	width = 110;
 	printf("half pressed, %d mm: sharp after %.0f ms, at most %.0f ms, %.1f%% missed\n", focal / 10, sum / runs, most, 100 * lost / runs);
@@ -210,7 +292,7 @@ static void several(void)
 		glass.focus = from;
 		pass(200);
 		wish.focus_start++; tell(); pass(3000);
-		CHECK(state.focus == FOCUS_SHARP && (off(peak) < 35 ? state.focus_windows == front : off(behind) < 35), "from %d: %d away from the subject, %d from what is behind it, windows %x", from - FAR, off(peak), off(behind), state.focus_windows);
+		CHECK(shared.state.focus == FOCUS_SHARP && (off(peak) < 35 ? shared.state.focus_windows == front : off(behind) < 35), "from %d: %d away from the subject, %d from what is behind it, windows %x", from - FAR, off(peak), off(behind), shared.state.focus_windows);
 		missed += off(peak) >= 35;
 	}
 	printf("a subject before a background: %d of %d missed\n", missed, runs);
@@ -224,14 +306,14 @@ static void early(void)
 
 	rig(FOCUS_ONCE, FAR + 700);
 	wish.focus_early = 1; tell(); pass(2500);
-	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 1, "early: %d away, %d searches", off(peak), searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 1, "early: %d away, %d searches", off(peak), searches);
 	begin = now;
 	wish.focus_start++; tell(); pass(1);
-	CHECK(state.focus == FOCUS_SHARP && state.focus_number == wish.focus_start && searches == 1 && now - begin < 2000, "pressed: state %u, %d searches", state.focus, searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && shared.state.focus_number == wish.focus_start && searches == 1 && now - begin < 2000, "pressed: state %u, %d searches", shared.state.focus, searches);
 	peak = FAR + 300; pass(3000);
 	CHECK(searches == 1, "AF-S keeps it while it is pressed: %d searches", searches);
 	wish.focus_stop++; tell(); pass(2500);
-	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 2, "early again: %d away, %d searches", off(peak), searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 2, "early again: %d away, %d searches", off(peak), searches);
 	pass(60000);
 	CHECK(searches == 2, "nothing happens, but %d searches", searches);
 	peak = FAR + 800; shake = 0.4; pass(5000);
@@ -244,7 +326,7 @@ static void early(void)
 		pass(5);
 	pass(200);
 	wish.focus_start++; tell(); pass(2000);
-	CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 4, "in the middle: %d away, %d searches", off(peak), searches);
+	CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 4, "in the middle: %d away, %d searches", off(peak), searches);
 	wish.focus_stop++; tell(); pass(100);
 	/* A little different, too little to begin by itself: the button wants it exactly */
 	peak += 45; pass(1000);
@@ -257,7 +339,7 @@ static void early(void)
 	CHECK(searches == 6, "another place: %d searches", searches);
 	rig(FOCUS_ONCE, -100000);
 	wish.focus_early = 1; tell(); pass(20000);
-	CHECK(state.focus == FOCUS_NOT_FOUND && searches == 1, "early, a wall: state %u, %d searches", state.focus, searches);
+	CHECK(shared.state.focus == FOCUS_NOT_FOUND && searches == 1, "early, a wall: state %u, %d searches", shared.state.focus, searches);
 }
 
 /* A face comes and goes, in front of something that is nearer to where the lens is */
@@ -267,13 +349,13 @@ static void with_face(void)
 	wish.focus_early = 1; tell();
 	behind = FAR + 280;
 	pass(2500);
-	CHECK(searches == 1 && state.focus == FOCUS_SHARP && state.focus_windows != FOCUS_ON_ONE, "no face: %d searches, windows %x", searches, state.focus_windows);
+	CHECK(searches == 1 && shared.state.focus == FOCUS_SHARP && shared.state.focus_windows != FOCUS_ON_ONE, "no face: %d searches, windows %x", searches, shared.state.focus_windows);
 	one = 1; pass(2500);
-	CHECK(searches == 2 && off(peak) < 30 && state.focus_windows == FOCUS_ON_ONE, "a face: %d searches, %d away, windows %x", searches, off(peak), state.focus_windows);
+	CHECK(searches == 2 && off(peak) < 30 && shared.state.focus_windows == FOCUS_ON_ONE, "a face: %d searches, %d away, windows %x", searches, off(peak), shared.state.focus_windows);
 	one = 0; pass(5000);
 	CHECK(searches == 2, "it is gone: %d searches", searches);
 	wish.focus_start++; tell(); pass(100);
-	CHECK(searches == 2 && state.focus == FOCUS_SHARP, "and the button is pressed: %d searches", searches);
+	CHECK(searches == 2 && shared.state.focus == FOCUS_SHARP, "and the button is pressed: %d searches", searches);
 	one = 1; pass(3000);
 	CHECK(searches == 2, "back again while it is pressed: %d searches", searches);
 }
@@ -364,6 +446,7 @@ int main(void)
 	how_long(160, 4096 + 925, 400);	/* f/3.5 */
 	by_hand();
 	much_later();
+	photos();
 	moving();
 	several();
 	early();
