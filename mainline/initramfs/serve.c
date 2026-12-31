@@ -340,6 +340,26 @@ static void tell(struct live *l)
 		s->bars[i] = bars[i];
 }
 
+/* While the photo waits for the last one's place. A process that ended without leaving it is found by queue_step(). */
+static int place_free(void)
+{
+	queue_step(&queue, shared);
+	return queue_free(&queue);
+}
+
+/* Says when everything of the last photo happened, as soon as all is over. */
+static void times_tell(const struct live *l)
+{
+	if (!times.open)
+		return;
+	if (!times.view && l->corrected != times.since)
+		times.view = now_us() | 1;
+	if (!times.view || photo_develops())
+		return;
+	times.open = 0;
+	printf("times: order %u, light %u, dark %u, live view %u, developed %u\n", times.order / 1000, (photo_times.light - times.order) / 1000, (photo_times.dark - times.order) / 1000, (times.view - times.order) / 1000, (photo_times.developed - times.order) / 1000);
+}
+
 /* Called just before a photo is taken, when all is known about it but the picture. With the flash after it */
 static void taking_begin(void)
 {
@@ -362,26 +382,6 @@ static void taking_begin(void)
 		exit(*photo_file.done != 1 ? 1 : taking.parts ? hdr_deliver() : deliver(taking.number, &taking.details, &taking.photo, place));
 	}
 	use_cores(8);
-}
-
-/* While the photo waits for the last one's place. A process that ended without leaving it is found by queue_step(). */
-static int place_free(void)
-{
-	queue_step(&queue, shared);
-	return queue_free(&queue);
-}
-
-/* Says when everything of the last photo happened, as soon as all is over. */
-static void times_tell(const struct live *l)
-{
-	if (!times.open)
-		return;
-	if (!times.view && l->corrected != times.since)
-		times.view = now_us() | 1;
-	if (!times.view || photo_develops())
-		return;
-	times.open = 0;
-	printf("times: order %u, light %u, dark %u, live view %u, developed %u\n", times.order / 1000, (photo_times.light - times.order) / 1000, (photo_times.dark - times.order) / 1000, (times.view - times.order) / 1000, (photo_times.developed - times.order) / 1000);
 }
 
 /* A photo waits while the lens looks for the focus, and before that until the lens has heard that it should: the service writes the wish first and then asks for the photo. */
