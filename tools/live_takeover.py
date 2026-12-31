@@ -8,7 +8,8 @@ sys.path.insert(0, 'tools')
 import live_check, live_profile, live_snap as ls
 OUT = 'build/live/take'; WV, SNAP = ls.WV, ls.SNAP; say = ls.say
 FILES = {'livesnap': 'build/livesnap', 'regsnap': 'build/regsnap', 'livejump.sh': 'mainline/initramfs/livejump.sh', 'regs.txt': 'build/live/regs.txt', 'regs2.txt': 'build/live/regs2.txt', 'regs3.txt': 'build/live/regs3.txt',
-         'develop': 'build/develop', 'goodnight': 'build/goodnight', 'unplug.ko': 'build/nloader/a5100_unplug.ko', 'payload.bin': 'build/nloader/payload.bin', 'mod.ko': 'build/nloader/a5100_nload.ko'}
+         'develop': 'build/develop', 'unplug.ko': 'build/nloader/a5100_unplug.ko', 'payload.bin': 'build/nloader/payload.bin', 'mod.ko': 'build/nloader/a5100_nload.ko'}
+if os.environ.get('GOODNIGHT'): FILES['goodnight'] = os.environ['GOODNIGHT']  # only for tests: on 31 Dec 2026 it stopped the whole camera (mainline/initramfs/goodnight.c)
 DEVELOP = ['build/live/take20/1-frames-2000-m-raw-a.mem', 'build/live/take22/6-frames-10000-m-raw-a.mem']  # raw pictures taken by mainline. Sony's live view makes colour pictures from them (mainline/initramfs/develop.c)
 SAMPLES = {'regs': 0x90f10000, 'regs2': 0x90f60000, 'regs3': 0x90fb0000}  # where livejump.sh keeps them
 PICTURES = {'live-a': 0x93022000, 'live-b': 0x930ed800}; FRAME = 640 * 360 * 2  # found in the first recording
@@ -42,7 +43,7 @@ def start(cam, sh):
     for name, local in FILES.items():
         try: cam.writeFile(WV + '/' + name, open(local, 'rb').read())
         except Exception: say('the camera refused %s, %d bytes\n%s' % (name, os.path.getsize(local), sh('ls -la %s; cat /proc/meminfo' % WV))); raise
-    sh('chmod 755 %s/livesnap %s/regsnap %s/develop %s/goodnight' % (WV, WV, WV, WV), 1); sizes = sh('ls -l %s' % WV)
+    sh('cd %s && chmod 755 livesnap regsnap develop; [ ! -e goodnight ] || chmod 755 goodnight' % WV, 1); sizes = sh('ls -l %s' % WV)
     for name, local in FILES.items():
         if not any(l.split()[-1] == name and str(os.path.getsize(local)) in l.split() for l in sizes.splitlines() if l.split()): raise SystemExit('%s did not arrive whole, nothing started\n%s' % (name, sizes))
     sh('%s/livesnap %s 21600 600 999999 %s/livejump.sh' % (WV, SNAP, WV), 1); time.sleep(3); log = sh('cat %s/log' % SNAP); print(log)
