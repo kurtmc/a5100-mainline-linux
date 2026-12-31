@@ -98,6 +98,30 @@ static void measure(const char *what)
 		printf("KEYS %s: nothing\n", what);
 }
 
+/* Each button by itself, and all three at once */
+static void each(void)
+{
+	static const struct { unsigned int at, down, up, code; } one[] = { { 0, HALF, REST, 0x210 }, { 0, 0xcd0a, REST, 212 }, { 0xa00 / 4, 0, 0x400, 167 } };
+	unsigned int at, says, wrong = 0, seen = 0;
+	int value;
+
+	for (int i = 0; i < 3; i++) {
+		pins[one[i].at] = one[i].down;
+		wrong += next(&value, &at, &says, 500) != (int)one[i].code || value != 1;
+		pins[one[i].at] = one[i].up;
+		wrong += next(&value, &at, &says, 500) != (int)one[i].code || value;
+	}
+	pins[0] = FULL;
+	pins[one[2].at] = 0;
+	for (int i = 0; i < 3; i++)
+		seen += next(&value, &at, &says, 500);
+	pins[0] = REST;
+	pins[one[2].at] = 0x400;
+	for (int i = 0; i < 3; i++)
+		seen -= next(&value, &at, &says, 500);
+	printf("KEYS each: %u wrong\n", wrong + !!seen);
+}
+
 int main(void)
 {
 	struct { int sched_priority; } p = { 10 };	/* as serve.c */
@@ -115,6 +139,7 @@ int main(void)
 	}
 	ioctl(keys, EVIOCSCLOCKID, &clock);
 	syscall(__NR_sched_setscheduler, 0, 1 /* SCHED_FIFO */, &p);
+	each();
 	measure("quiet");
 	for (int i = 0; i < 8; i++)
 		if (!fork()) {
