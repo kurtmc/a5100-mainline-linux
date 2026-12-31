@@ -21,12 +21,24 @@ look() {
 	read -r load _ _ n _ < /proc/loadavg
 	echo "WATCH ${t}s of $total MB: $free MB free, $swap MB swapped, load $load, ${n#*/} threads"
 }
+# "Power off" or "Restart" in Android. Nobody knows the order that switches the camera off: it was never seen in Sony's software. That software knows it, so the camera starts with it again. There the power switch works as ever,
+# and without the USB cable it switches the camera off by itself when nobody uses it. The lens goes to sleep first, and the card is closed.
+leave() {
+	pause 2; how=; read -r how < /run/ended
+	case $how in 129 | 130) ;; *) return;; esac  # what the kernel tells about a container that called reboot(): SIGHUP to restart, SIGINT to switch off. tools/android_camera.py stop kills it
+	echo "WATCH Android was switched off, the camera starts with Sony's software"
+	killall -q serve; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do pidof serve > /dev/null || break; pause 1; done
+	sync; disk=$(awk '$2 == "/data" { print $1 }' /proc/mounts); mount -o remount,ro /data
+	awk -v d="$disk" '$2 ~ "^/data/a5100/card" || $2 ~ "/data/a5100/card$" || $1 == d { print $2 }' /proc/mounts | tac | while read -r m; do umount "$m" || echo "WATCH in use: $m"; done  # it is there in more than one place. The card can only be closed when nobody holds data.img
+	mount -o remount,ro /card || cat /sys/block/loop*/loop/backing_file; sync
+	reboot -f
+}
 next=0
 while :; do
 	read -r t _ < /proc/uptime; t=${t%.*}
 	# A short start that is stuck, see boot.sh
 	[ -z "$up" ] && [ -f /data/a5100/trying ] && { [ "$t" -gt "$stuck" ] || [ ! -d "/proc/$pid" ]; } && [ ! -s /data/a5100/trying ] && { echo "WATCH the short start is stuck"; echo xx > /data/a5100/trying; fsync /data/a5100/trying; }
-	[ -d "/proc/$pid" ] || { echo "WATCH Android's init has ended"; tail -20 /run/init.log; [ -n "$end" ] || exit; end=0; }  # without a.watch, as on the camera, the machine stays on
+	[ -d "/proc/$pid" ] || { echo "WATCH Android's init has ended"; tail -20 /run/init.log; leave; [ -n "$end" ] || exit; end=0; }  # without a.watch, as on the camera, the machine stays on
 	[ -z "$up" ] && [ -e /dev/a5100/up ] && { up=$t; next=0; echo "WATCH ANDROID IS UP after ${t}s"; }  # from a5100-settings.rc
 	[ "$t" -ge "$next" ] && { look; [ -n "$up" ] && next=$((t + 60)) || next=$((t + 10)); }
 	# The images' battery service is a stand-in that always says 85% and charging. While the camera is on it does not charge

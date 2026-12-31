@@ -72,6 +72,7 @@ The app (`mainline/android/app`) follows Sony's menus and names. "Camera" means 
 | Movies | 640x360 with up to 25 pictures a second and sound, from an H.264 encoder of this repository that runs on the processor. At most 29 minutes | emulator |
 | RAW | DNG files with the sensor's own numbers, alone or together with the JPEG | laptop, app in the emulator |
 | Sounds | two beeps for the focus, the self-timer's countdown, and Audio signals to switch them off. The click of a photo is the shutter itself | emulator |
+| Power off | "Power off" or "Restart" in Android's menu: the lens goes to sleep, the card is closed, and the camera starts with Sony's software, about 20 s later. There the power switch works as ever, and the camera switches itself off when nobody uses it, as long as no USB cable is in. The order that switches the camera off directly was never seen | emulator |
 | Files | Photos, RAW files and movies go into the memory card's DCIM folder, with names like `101MSDCF/DSC01235.JPG`. The numbers go on after the highest one on the card, and no file is ever overwritten. Older photos of this app are inside of `data.img`, and "Photos to Card" in the menu copies them. After a power cut the card keeps a mark until a computer checks it, and at most the photo that was being written is lost | emulator |
 | Playback | Wheel and arrows for the next photo, zoom lever to enlarge or for the index, up for facts and histogram, "?" to delete, Menu for the rest. A photo is only deleted after a question that is on the screen, never if it is protected. Rotating changes 12 bytes of the file and does not write the picture again. Plays movies, also picture by picture. It opens over live view, and keeps the photos before and after the shown one ready | emulator |
 
@@ -114,7 +115,7 @@ tools/build_android_kernel.sh camera && tools/build_reload.sh k-camera
 .venv/bin/python tools/android_camera.py files           # onto the card, into a folder ANDROID
 .venv/bin/python tools/android_camera.py data            # once: an empty data disk. It replaces an older one
 .venv/bin/python tools/android_camera.py start
-.venv/bin/python tools/android_camera.py stop            # before the camera is switched off or restarted
+.venv/bin/python tools/android_camera.py stop            # before a new kernel is started
 .venv/bin/python tools/android_camera.py rest            # ends the camera program, and the lens goes to sleep
 ```
 
