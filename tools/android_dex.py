@@ -204,7 +204,7 @@ def all_of(place, work):
 def app(job, tool, paths, image_key, out=None):
     place, target, libs, shipped = job
     whose = owner(place)[0]
-    own = whose == "/own"  # our app changes with each version, and it is small
+    own = whose == "/own" and not os.path.exists(TREE + place)  # our app changes with each version, and it is small. Android's WebView is there, too, with another library, and it is not small
     profiles, profile_key = (["--profile-file=/x/all.prof"], None) if own else profile(user(place))
     filter_ = FILTER or ("speed-profile" if profiles else shipped)
     words = ["--dex-file=" + whose + place, "--dex-location=" + place, "--oat-location=" + target + ".odex", "--class-loader-context=" + libs, *paths, "--boot-image=/compiled/system/framework/boot.art",
