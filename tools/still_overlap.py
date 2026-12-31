@@ -17,6 +17,7 @@ Then each of these has to be in the recordings:
     In a pause it is enough if it was in any part: two units cannot disturb each other when one of them rests
  3. each register that both write was written by both in one development
  4. each message to the power chip was sent in the same part of the photo, or when live view had stopped, as in all photos of ours so far. The questions while a long light falls were not in the recordings, so photos over 1/16 s do not count here
+ 5. the development and live view never use the same link. Units send pictures to each other through numbered links inside the chip. Two pictures on one link damage both, and nothing says so
 Without the development beside live view, and without the talk beside both (photo_together = 0), nothing of this may be at the same time.
 What the hardware copied by itself for Sony's software was not recorded, so another write stands for it: 0xf3886074 for the DMA channel 0xf0103000 of the correction, and the request 0xfc0100fc for the settings of the front end, which come right before it."""
 import collections, os, shutil, subprocess, sys
@@ -26,6 +27,9 @@ BUILD = 'build/overlap' + '-wrong' * ('wrong' in sys.argv)  # both can run at on
 GO, PASS_END, STRIP = 0xf3100810, (0xf3100048, 0x2000000), 0xf3891200
 UNITS = {  # start, end: (address, value). The capture begins with the setup of its last unit, and Sony's software and ours acknowledge the front end's event
     'capture': ((0xf3000410, 1), (0xfc01f01c, 0x4000000)), 'raw writer': ((0xf3000410, 1), (0xf3881000, 0xf0)), 'correction': ((0xf3886074, 0x38230247), (0xf3881000, 0xf000)), 'converter': ((0xf3040110, 1), (0xf3040004, 2))}
+def link(a, v):
+    """The link that a unit reads from or writes to, or None if this value names none"""
+    return v >> 16 if a >> 24 == 0xf3 and a & 0xfff in (0x200, 0x280, 0x400) and v & 0x800 and not v & 0xfff0d7fc else None
 def stands_for(a):
     """The register that was recorded instead of this one"""
     return 0xf3886074 if a >> 12 == 0xf0103 else 0xfc0100fc if 0xfc010100 <= a < 0xfc011d00 or 0xfc09a400 <= a < 0xfc09a900 else a
@@ -68,6 +72,12 @@ class Photo:
                     if p in ('first pass', 'strip'):
                         if f < a < t: r.add((p, 'at its begin', unit))
                         if f < b < t: r.add((p, 'at its end', unit))
+        return r
+    def links(self, develops):
+        """{link: where it was named} of the units that develop, or of all others meanwhile"""
+        r = {}
+        for t, a, v in zip(self.us, self.at, self.value):
+            if link(a, v) is not None and (a >> 16 in DEVELOPS) == develops and self.part(t): r.setdefault(int(link(a, v)), (int(a), self.part(t)))
         return r
     def shared(self): return set(self.at[self.own].tolist()) & set(self.at[~self.own].tolist())
 
@@ -130,6 +140,7 @@ if __name__ == '__main__':
     for d, a, b in ((sys.argv[1], 0, 104), (sys.argv[1], 300, 404)):
         w, _, _ = still_log.load(d); w = w[(w['us'] >= a * 1000) & (w['us'] < b * 1000)]
         for n, parts in talk(w['us'], w['at'].astype(np.int64), w['value'].astype(np.int64)).items(): talks[n] |= parts
+    for p in sony: assert p.links(True) and p.links(False) and not set(p.links(True)) & set(p.links(False)), p.name
     bad = collections.OrderedDict(); seen = collections.Counter(); took = []; registers = collections.defaultdict(list); excused = set()
     def miss(what, c): bad.setdefault(what, c)
     for c, said, photos, said_to in ours(sys.argv[3], wrong):
@@ -146,6 +157,8 @@ if __name__ == '__main__':
                 seen[s] += 1
                 if s not in where: miss('%s: the %s is busy %s' % (s[0], s[2], s[1]), c)
             for a in p.shared() - shared: miss('%08x is written by both' % a, c)
+            own, others = p.links(True), p.links(False)
+            for n in set(own) & set(others): miss('link %d is used by the development (%08x) and by live view (%08x) in a %s' % (n, own[n][0], *others[n]), c)
         for n, parts in said_to.items():
             for part in parts if c[1] <= 62500 else ():
                 seen['message %d, %s' % (n, part)] += 1

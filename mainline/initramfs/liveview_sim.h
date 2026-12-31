@@ -30,7 +30,7 @@
 #define FIX_US		3300
 #define COLOUR_US	3600
 
-static unsigned int fix_from, fix_until, colour_until, reader_until, reader_frame, fixed_of[2], next_picture = 1, picture_in[2], list_at, starts, colours, scaler_reads, link_out, link_in, photo_step, after_photo, measuring /* 1: the first pass of a development runs, 2: it is over */, no_correction;
+static unsigned int fix_from, fix_until, colour_until, reader_until, reader_frame, fixed_of[2], next_picture = 1, picture_in[2], list_at, starts, colours, scaler_reads, link_out, link_in, link_of[2] /* the output unit's, the scaler's */, photo_step, after_photo, measuring /* 1: the first pass of a development runs, 2: it is over */, no_correction;
 
 static unsigned int *memory(unsigned int a)
 {
@@ -211,6 +211,10 @@ static void wr(unsigned int a, unsigned int v)
 {
 	if (photo_step) FAIL("live view writes %x before it has its settings again", a);
 	sim_trace(0, 4, a, v);
+	if ((a == 0xf3041200 || a == 0xf30b1280) && v >> 16 < 4) {	/* the recorded list has link 1. Any will do, still_overlap.py knows whether it is free */
+		link_of[a == 0xf30b1280] = v >> 16;
+		v = (v & 0xffff) | 0x10000;
+	}
 	if (a >= 0x96100000 && a < 0x96200000) {
 		if (fix_until) FAIL("list changed while it is used");
 		*memory(a) = v;
@@ -251,6 +255,7 @@ static void wr(unsigned int a, unsigned int v)
 		*reg(a) = v;
 		if (a == colour_scale_b[sizeof(colour_scale_b) / 8 - 1][0] && v == colour_scale_b[sizeof(colour_scale_b) / 8 - 1][1]) {
 			if (!link_out || !scaler_reads) FAIL("scaler started without its output or picture");
+			if (link_of[0] != link_of[1]) FAIL("the scaler sends to link %u, the output unit listens to link %u", link_of[1], link_of[0]);
 			colour_until = t + COLOUR_US; colours++; link_out = scaler_reads = 0;
 			fprintf(stderr, "sim: colour picture %u of raw picture %u, on the screen: %u\n", colours, fixed_of[*reg(0xf30b1220) == 0x14e82000], fixed_of[rd(0xf3441220) == 0x94e82000]);
 		}

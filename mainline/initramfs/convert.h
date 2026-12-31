@@ -12,7 +12,7 @@
 #define CONVERT_DONE	2	/* in 0xf3040004 */
 #define CONVERT(list)	convert_set(list, sizeof(list) / sizeof(list[0]), fixed)
 
-static unsigned int convert_link = 1;	/* 0 to 3 */
+static unsigned int convert_link = 2;	/* 0 to 3, one that nothing else uses at the same time: live view's raw pictures take 0, the development of a photo 1. Two pictures on one link damage both */
 
 /*
  * A part of the picture, larger. The scaler takes a point of its 1024x684 picture for each point it makes: the first at "start", the next "step" further, both in 1/4096 of a point.
@@ -45,7 +45,7 @@ static void convert_set(const unsigned int (*list)[2], unsigned int n, unsigned 
 
 		if ((list[i][0] & ~0x10000u) == (0xf30a1220 & ~0x10000u))
 			v = ON_BUS(fixed);
-		else if (list[i][0] == 0xf3041200)
+		else if (list[i][0] == 0xf3041200 || (list[i][0] & ~0x10000u) == 0xf30a1280)
 			v = (v & 0xffff) | convert_link << 16;
 		else if (convert_look.step[0] && list[i][0] >= SCALER(SCALER_B) + 0x200c && list[i][0] <= SCALER(SCALER_B) + 0x2024) {
 			const struct look *l = &convert_look;
