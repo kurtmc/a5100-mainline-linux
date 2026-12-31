@@ -1006,6 +1006,8 @@ class Machine:
 
     def with_raw(self, case, quality, ends, photos=1):
         """Each photo becomes files with these ends. Playback shows them as one photo, enlarges it, and deletes all of them."""
+        # The test's pictures all have one old date, movies have the clock's: one of an earlier case would stay the last in Playback
+        self.shell("content delete --uri content://media/external/file --where \"_display_name like '%.MP4'\"")
         begin, before, faults = len(self.log()), self.pictures(), []
         types = {".DNG": "image/x-adobe-dng", ".JPG": "image/jpeg"}
         fresh = lambda: self.pictures() - before

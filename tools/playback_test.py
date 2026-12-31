@@ -3,7 +3,7 @@
 
 playback_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, as for camera_app_test.py. It deletes the photos of the machine.
 Each photo has a colour of its own in the upper left quarter, white in the lower right one and grey in the others. Three are from one day and three from the next."""
-import base64, functools, http.server, io, os, shutil, subprocess, sys, tempfile, threading, time
+import base64, functools, http.server, io, os, re, shutil, subprocess, sys, tempfile, threading, time
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
@@ -276,6 +276,20 @@ def off(screen, want):
     return sum(ImageStat.Stat(ImageChops.difference(screen.filter(soft), want.point(lambda v: min(255, round(v * 17 / 16 - 1))).filter(soft))).mean) / 3
 
 
+def openings(m):
+    """The photo is made for the whole screen, also when Playback opens while Android's bars are still there."""
+    for _ in range(6):
+        m.host(f"/usr/bin/nsenter -t {a.INIT} -r -m -p -i -u /system/bin/logcat -c")
+        m.start()
+        m.see(shows("cyan"), "the last photo")
+        stop, sizes = time.time() + 60 * PATIENCE, []
+        while not sizes and time.time() < stop:
+            time.sleep(1)
+            sizes = re.findall(r"decoded cyan.jpg.* for (\d+x\d+) in", m.host(f"/usr/bin/nsenter -t {a.INIT} -r -m -p -i -u /system/bin/logcat -d -s a5100"))
+        if set(sizes) != {"540x360"}:
+            raise Wrong(f"the photo was made for {sizes}")
+
+
 def index(m):
     """12 images in rows of days, 30 images, the arrows, and the bar with the days."""
     m.start()
@@ -468,7 +482,7 @@ def camera(m):
     m.left(SIX)
 
 
-CASES = {f.__name__: f for f in (moves, display, enlarged, sharp, index, one, several, day, rotate, slides, movie, camera)}
+CASES = {f.__name__: f for f in (moves, display, enlarged, sharp, openings, index, one, several, day, rotate, slides, movie, camera)}
 
 if __name__ == "__main__":
     m = Machine(sys.argv[1])

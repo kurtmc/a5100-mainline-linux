@@ -15,6 +15,7 @@ import android.graphics.BitmapRegionDecoder;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.media.ExifInterface;
 import android.net.Uri;
@@ -728,7 +729,9 @@ public class PhotosActivity extends Activity {
 
         private void askBig(Shot s) {
             Uri uri = s.uri, key = sharp(uri);
-            int width = getWidth(), height = getHeight();
+            Point whole = new Point(); // not this view's size: it is lower as long as Android's bars are there, and the photo would stay too small
+            getDisplay().getRealSize(whole);
+            int width = whole.x, height = whole.y;
             if (s.movie || big.get(uri) != null || broken.contains(key) || !asked.add(key)) return;
             bigWork.execute(() -> {
                 if (uri.equals(wanted) || uri.equals(soon) || uri.equals(other)) { // not if it is off the screen already
@@ -779,7 +782,7 @@ public class PhotosActivity extends Activity {
                 if (b == null) return null;
                 int w = fit(b.getWidth(), b.getHeight(), across, down);
                 Bitmap sized = Turn.turned(Bitmap.createScaledBitmap(b, w, w * b.getHeight() / b.getWidth(), true), turned);
-                Log.i(CameraActivity.TAG, "decoded " + s.name + (q == null ? "" : " in quarters") + " with 1/" + o.inSampleSize + " in " + (System.nanoTime() - start) / 1000000 + " ms");
+                Log.i(CameraActivity.TAG, "decoded " + s.name + (q == null ? "" : " in quarters") + " with 1/" + o.inSampleSize + " for " + sized.getWidth() + "x" + sized.getHeight() + " in " + (System.nanoTime() - start) / 1000000 + " ms");
                 return sized;
             } catch (IOException | RuntimeException e) {
                 Log.w(CameraActivity.TAG, "cannot read " + s.uri, e);
