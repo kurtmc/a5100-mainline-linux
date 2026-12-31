@@ -24,6 +24,7 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/recorder.h>
 #include <linux/sync_file.h>
 #include <uapi/drm/sugilite_drm.h>
 
@@ -87,7 +88,11 @@ struct sugilite {
 	spinlock_t fence_lock;
 	u64 fence_context;
 	u32 fence_seqno;
-	struct sugilite_job *running;	/* taken with cmpxchg() by the one who ends it */
+	wait_queue_head_t handed_in;	/* a job, see sugilite_file.looked */
+	spinlock_t job_lock;		/* for the next two */
+	struct sugilite_job *running, *between;	/* between two of its steps */
+	struct workqueue_struct *queue;	/* starts jobs and steps */
+	struct work_struct step;
 	struct mutex pool_lock;
 	struct sugilite_pool pools[2];	/* uncached, cached */
 	unsigned int outside, refused;	/* buffers that had no room in the pools, and those that got no memory at all */
@@ -96,9 +101,12 @@ struct sugilite {
 struct sugilite_bo {
 	struct drm_gem_dma_object base;
 	struct drm_mm_node place;	/* in the pool, if it is there */
+	struct mutex lock;		/* the next two */
+	u32 tiles, bytes;		/* see struct drm_sugilite_gem_tiles */
 };
 
 struct sugilite_file {
+	unsigned long looked;		/* when this program saw tiles in a shared picture that its next job may read, or 0 */
 	struct drm_sched_entity entity;
 	struct mutex lock;		/* order of jobs, last */
 	struct dma_fence *last;		/* of the newest job */
@@ -106,10 +114,11 @@ struct sugilite_file {
 
 struct sugilite_job {
 	struct drm_sched_job base;
-	struct drm_sugilite_submit args;
 	struct dma_fence *done;		/* the chip has finished */
 	bool companion;			/* a fill runs next to this drawing */
 	bool drawn;			/* only the companion has to end */
+	u32 at, count;			/* the step that runs, and how many there are */
+	struct drm_sugilite_step steps[] __counted_by(count);
 };
 
 #define to_sugilite(d) container_of(d, struct sugilite, drm)
@@ -175,6 +184,7 @@ static int sugilite_suspend(struct device *dev)
 	struct sugilite *s = dev_get_drvdata(dev);
 
 	disable_irq(s->irq);
+	recorder_note(RECORDER_CHIP_CLOCK, 0, 0);
 	clocks_off(s);
 	return 0;
 }
@@ -183,6 +193,7 @@ static int sugilite_resume(struct device *dev)
 {
 	struct sugilite *s = dev_get_drvdata(dev);
 
+	recorder_note(RECORDER_CHIP_CLOCK, 1, 0);
 	clocks_on(s);
 	core_setup(s);
 	enable_irq(s->irq);
@@ -213,9 +224,12 @@ static void fill_start(struct sugilite *s, u32 start, u32 end, u32 value, u32 co
 
 static void job_start(struct sugilite *s, struct sugilite_job *job)
 {
-	const struct drm_sugilite_submit *a = &job->args;
+	const struct drm_sugilite_step *a = &job->steps[job->at];
 	void __iomem *core = s->core;
 
+	job->drawn = false;
+	job->companion = false;
+	recorder_note(RECORDER_CHIP, job->at << 16 | job->count << 8 | a->kind, a->fill.start);	/* the first address of any kind */
 	switch (a->kind) {
 	case SUGILITE_FILL:
 		fill_start(s, a->fill.start, a->fill.end, a->fill.value, a->fill.control | FILL_RUN);
@@ -253,15 +267,55 @@ static void job_end(struct sugilite *s, struct sugilite_job *job, int error)
 	pm_runtime_put_autosuspend(s->drm.dev);
 }
 
-static irqreturn_t sugilite_irq(int irq, void *data)
+static bool hurry = true;
+module_param(hurry, bool, 0444);
+MODULE_PARM_DESC(hurry, "the program that puts the windows together goes before the others, and the thread that starts jobs before all programs");
+
+/* The next step begins here and not in the interrupt, as a job does: whether the chip can take one so soon has never been tried. */
+static void step_next(struct work_struct *work)
+{
+	struct sugilite *s = container_of(work, struct sugilite, step);
+
+	spin_lock_irq(&s->job_lock);
+	if (s->between) {
+		s->running = s->between;
+		s->between = NULL;
+		job_start(s, s->running);
+	}
+	spin_unlock_irq(&s->job_lock);
+}
+
+/* One part has finished. Returns the job if it was its last step. */
+static struct sugilite_job *step_end(struct sugilite *s, u32 status)
 {
 	static const u32 bit[] = { [SUGILITE_FILL] = STATUS_FILL, [SUGILITE_COPY] = STATUS_COPY, [SUGILITE_DRAW] = STATUS_DRAW };
+	struct sugilite_job *job = s->running;
+
+	if (!job || !(status & (job->drawn ? STATUS_FILL : bit[job->steps[job->at].kind])))
+		return NULL;	/* the companion has reached its end before the drawing */
+	if (job->companion && !job->drawn) {
+		job->drawn = true;
+		fill_start(s, s->companion->start, s->companion->start + COMPANION_END, 0, FILL_FAST);	/* instead of the slow one */
+		return NULL;
+	}
+	s->running = NULL;
+	if (++job->at == job->count)
+		return job;
+	s->between = job;
+	queue_work(s->queue, &s->step);
+	return NULL;
+}
+
+static irqreturn_t sugilite_irq(int irq, void *data)
+{
 	struct sugilite *s = data;
-	u32 status = readl(s->core + STATUS), expected;
+	u32 status = readl(s->core + STATUS);
 	struct sugilite_job *job;
 
 	if (!status)
 		return IRQ_NONE;
+	recorder_note(RECORDER_CHIP | RECORDER_END, status, 0);
+	spin_lock(&s->job_lock);
 	if (status & STATUS_DRAW)
 		writel(0, s->core + DRAW_ACK);
 	if (status & STATUS_COPY)
@@ -272,20 +326,9 @@ static irqreturn_t sugilite_irq(int irq, void *data)
 		writel(1, s->core + 0x3c);
 		writel(1, s->core + 0x44);
 	}
-	job = READ_ONCE(s->running);
-	if (!job)
-		return IRQ_HANDLED;
-	expected = bit[job->args.kind];
-	if (job->args.kind == SUGILITE_DRAW && READ_ONCE(job->drawn))
-		expected = STATUS_FILL;
-	if (!(status & expected))
-		return IRQ_HANDLED;	/* the companion has reached its end before the drawing */
-	if (expected == STATUS_DRAW && job->companion) {
-		WRITE_ONCE(job->drawn, true);
-		fill_start(s, s->companion->start, s->companion->start + COMPANION_END, 0, FILL_FAST);	/* instead of the slow one */
-		return IRQ_HANDLED;
-	}
-	if (cmpxchg(&s->running, job, NULL) == job)
+	job = step_end(s, status);
+	spin_unlock(&s->job_lock);
+	if (job)
 		job_end(s, job, 0);
 	return IRQ_HANDLED;
 }
@@ -295,6 +338,7 @@ static struct dma_fence *sched_run(struct drm_sched_job *base)
 	struct sugilite_job *job = to_job(base);
 	struct sugilite *s = container_of(base->sched, struct sugilite, sched);
 	struct dma_fence *done;
+	unsigned long flags;
 	int ret;
 
 	if (base->s_fence->finished.error)
@@ -309,8 +353,10 @@ static struct dma_fence *sched_run(struct drm_sched_job *base)
 	}
 	dma_fence_init(done, &done_ops, &s->fence_lock, s->fence_context, ++s->fence_seqno);
 	job->done = dma_fence_get(done);
-	WRITE_ONCE(s->running, job);
+	spin_lock_irqsave(&s->job_lock, flags);
+	s->running = job;
 	job_start(s, job);
+	spin_unlock_irqrestore(&s->job_lock, flags);
 	return done;
 }
 
@@ -318,11 +364,19 @@ static enum drm_gpu_sched_stat sched_timedout(struct drm_sched_job *base)
 {
 	struct sugilite_job *job = to_job(base);
 	struct sugilite *s = container_of(base->sched, struct sugilite, sched);
-	const u32 *arg = (const u32 *)&job->args.fill;
+	const struct drm_sugilite_step *step;
+	const u32 *arg;
 
-	if (cmpxchg(&s->running, job, NULL) != job)
+	spin_lock_irq(&s->job_lock);
+	if (s->running != job) {
+		spin_unlock_irq(&s->job_lock);
 		return DRM_GPU_SCHED_STAT_NO_HANG;
-	drm_err(&s->drm, "job of kind %u did not finish, status %08x, job %08x %08x %08x %08x %08x\n", job->args.kind,
+	}
+	s->running = NULL;
+	spin_unlock_irq(&s->job_lock);
+	step = &job->steps[job->at];
+	arg = (const u32 *)&step->fill;
+	drm_err(&s->drm, "job of kind %u did not finish, step %u of %u, status %08x, job %08x %08x %08x %08x %08x\n", step->kind, job->at + 1, job->count,
 		readl(s->core + STATUS), arg[0], arg[1], arg[2], arg[3], arg[4]);
 	drm_sched_stop(&s->sched, base);
 	disable_irq(s->irq);
@@ -377,9 +431,9 @@ static bool copy_valid(const struct drm_sugilite_copy *c)
 	return from && to && !((c->from | c->to) & 7) && in_ram(c->from, from) && in_ram(c->to, to);
 }
 
-static bool submit_valid(const struct drm_sugilite_submit *a)
+static bool step_valid(const struct drm_sugilite_step *a)
 {
-	if (a->flags & ~(SUGILITE_FENCE_IN | SUGILITE_FENCE_OUT) || a->pad)
+	if (a->pad)
 		return false;
 	switch (a->kind) {
 	case SUGILITE_FILL:
@@ -392,33 +446,38 @@ static bool submit_valid(const struct drm_sugilite_submit *a)
 	return false;
 }
 
-static int submit_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+static struct sugilite_job *job_new(u32 count)
+{
+	struct sugilite_job *job = kzalloc_flex(*job, steps, count);
+
+	return job;
+}
+
+/* Takes the job, also if it fails. fence_fd: the one to wait for, and then the one of this job */
+static int submit(struct drm_file *file, struct sugilite_job *job, u32 flags, s32 *fence_fd)
 {
 	struct sugilite_file *f = file->driver_priv;
-	struct drm_sugilite_submit *a = data;
 	struct sync_file *out = NULL;
-	struct sugilite_job *job;
 	struct dma_fence *in;
 	int ret, fd = -1;
 
-	if (!submit_valid(a))
-		return -EINVAL;
-	job = kzalloc(sizeof(*job), GFP_KERNEL);
-	if (!job)
-		return -ENOMEM;
-	job->args = *a;
+	for (u32 i = 0; i < job->count; i++)
+		if (!step_valid(&job->steps[i]) || flags & ~(SUGILITE_FENCE_IN | SUGILITE_FENCE_OUT)) {
+			kfree(job);
+			return -EINVAL;
+		}
 	ret = drm_sched_job_init(&job->base, &f->entity, 1, f, file->client_id);
 	if (ret) {
 		kfree(job);
 		return ret;
 	}
-	if (a->flags & SUGILITE_FENCE_IN) {
-		in = sync_file_get_fence(a->fence_fd);
+	if (flags & SUGILITE_FENCE_IN) {
+		in = sync_file_get_fence(*fence_fd);
 		ret = in ? drm_sched_job_add_dependency(&job->base, in) : -EINVAL;
 		if (ret)
 			goto fail;
 	}
-	if (a->flags & SUGILITE_FENCE_OUT) {
+	if (flags & SUGILITE_FENCE_OUT) {
 		fd = get_unused_fd_flags(O_CLOEXEC);
 		if (fd < 0) {
 			ret = fd;
@@ -440,6 +499,8 @@ static int submit_ioctl(struct drm_device *drm, void *data, struct drm_file *fil
 	f->last = dma_fence_get(&job->base.s_fence->finished);
 	drm_sched_entity_push_job(&job->base);
 	mutex_unlock(&f->lock);
+	WRITE_ONCE(f->looked, 0);
+	wake_up_all(&to_sugilite(file->minor->dev)->handed_in);
 
 	if (fd < 0)
 		return 0;
@@ -448,7 +509,7 @@ static int submit_ioctl(struct drm_device *drm, void *data, struct drm_file *fil
 		return -ENOMEM;
 	}
 	fd_install(fd, out->file);
-	a->fence_fd = fd;
+	*fence_fd = fd;
 	return 0;
 fail:
 	drm_sched_job_cleanup(&job->base);
@@ -456,15 +517,46 @@ fail:
 	return ret;
 }
 
+static int submit_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_sugilite_submit *a = data;
+	struct sugilite_job *job = job_new(1);
+
+	if (!job)
+		return -ENOMEM;
+	job->steps[0].kind = a->kind;
+	job->steps[0].pad = a->pad;
+	job->steps[0].copy = a->copy;	/* the largest one */
+	return submit(file, job, a->flags, &a->fence_fd);
+}
+
+static int submit_steps_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_sugilite_submit_steps *a = data;
+	struct sugilite_job *job;
+
+	if (!a->count || a->count > SUGILITE_STEPS || a->pad)
+		return -EINVAL;
+	job = job_new(a->count);
+	if (!job)
+		return -ENOMEM;
+	if (copy_from_user(job->steps, u64_to_user_ptr(a->steps), array_size(a->count, sizeof(job->steps[0])))) {
+		kfree(job);
+		return -EFAULT;
+	}
+	return submit(file, job, a->flags, &a->fence_fd);
+}
+
 /* Memory */
 
-/*
- * Jobs name addresses, not buffers, so a buffer has to stay until all jobs are done that this program has started. If
- * another program uses it too, then that one has its own handle.
- */
-static void bo_close(struct drm_gem_object *obj, struct drm_file *file)
+/* To compare: programs then use one job for each step, and all shared pictures are lines. */
+static bool version_1_0;
+module_param(version_1_0, bool, 0444);
+MODULE_PARM_DESC(version_1_0, "behave like the first version of this driver");
+
+/* Jobs name addresses, not buffers. So whoever changes or gives back a buffer waits for all jobs that the program has started until now. */
+static void file_wait(struct sugilite_file *f)
 {
-	struct sugilite_file *f = file->driver_priv;
 	struct dma_fence *last;
 
 	mutex_lock(&f->lock);
@@ -473,6 +565,12 @@ static void bo_close(struct drm_gem_object *obj, struct drm_file *file)
 	if (last)
 		dma_fence_wait(last, false);
 	dma_fence_put(last);
+}
+
+/* If another program uses the buffer too, then that one has its own handle. */
+static void bo_close(struct drm_gem_object *obj, struct drm_file *file)
+{
+	file_wait(file->driver_priv);
 }
 
 static void bo_sync(struct drm_gem_dma_object *bo, u32 to, size_t offset, size_t size)
@@ -487,22 +585,88 @@ static void bo_sync(struct drm_gem_dma_object *bo, u32 to, size_t offset, size_t
 		dma_sync_single_range_for_cpu(dev, bo->dma_addr, offset, size, DMA_FROM_DEVICE);
 }
 
+#define to_bo(obj) container_of(to_drm_gem_dma_obj(obj), struct sugilite_bo, base)
+
+/* Eight lines are 8x8 points after 8x8 points in the tiles, and a point's place among its 64 has the bits of x and y in turns: yxyxyx. */
+#define LINES_OF_TILES(type) \
+	for (u32 x = 0; x < width; x++) { \
+		const type *from = (const type *)row + (x & ~7) * 8 + ((x & 1) | (x & 2) << 1 | (x & 4) << 2); \
+		type *to = (type *)at + x; \
+		to[0] = from[0]; to[width] = from[2]; to[2 * width] = from[8]; to[3 * width] = from[10]; \
+		to[4 * width] = from[32]; to[5 * width] = from[34]; to[6 * width] = from[40]; to[7 * width] = from[42]; \
+	}
+
+/* Makes lines of tiles, in the same place. It is not often needed: for a picture of the screen in a file, for instance. A job of any program may still have to read the tiles. */
+static int bo_untile(struct sugilite_bo *bo)
+{
+	u32 width = bo->tiles & 0xffff, height = bo->tiles >> 16;
+	size_t size = width * 8 * bo->bytes;
+	void *row = kvmalloc(size, GFP_KERNEL), *at = bo->base.vaddr;
+	struct drm_device *drm = bo->base.base.dev;
+	struct drm_file *file;
+
+	if (!row)
+		return -ENOMEM;
+	mutex_lock(&drm->filelist_mutex);
+	list_for_each_entry(file, &drm->filelist, lhead) {
+		struct sugilite_file *f = file->driver_priv;
+
+		/* It looks and draws within milliseconds. But perhaps it does not draw at all: 100 ms after its look nobody waits for it any more. */
+		unsigned long looked = READ_ONCE(f->looked);
+		long left = looked + HZ / 10 - jiffies;
+
+		if (looked && left > 0)
+			wait_event_timeout(to_sugilite(drm)->handed_in, !READ_ONCE(f->looked), left);
+		file_wait(f);
+	}
+	mutex_unlock(&drm->filelist_mutex);
+	bo_sync(&bo->base, SUGILITE_SYNC_FOR_CPU, 0, height / 8 * size);
+	for (u32 y = 0; y < height; y += 8, at += size) {
+		memcpy(row, at, size);
+		if (bo->bytes == 4)
+			LINES_OF_TILES(u32)
+		else
+			LINES_OF_TILES(u16)
+		cond_resched();
+	}
+	bo_sync(&bo->base, SUGILITE_SYNC_FOR_CHIP, 0, height / 8 * size);
+	kvfree(row);
+	return 0;
+}
+
+/* The processor is about to use the buffer, or has written it. After that it holds lines. */
+static int bo_lines(struct sugilite_bo *bo, bool begin, bool write)
+{
+	int ret = 0;
+
+	mutex_lock(&bo->lock);
+	if (bo->tiles && bo->tiles != SUGILITE_BLANK && begin)
+		ret = bo_untile(bo);
+	if (!ret && (write || bo->tiles != SUGILITE_BLANK))
+		bo->tiles = 0;
+	mutex_unlock(&bo->lock);
+	return ret;
+}
+
 /* Shared buffers are the usual ones of DRM, and DMA_BUF_IOCTL_SYNC works on them. Programs without this device need it. */
 static int share_begin(struct dma_buf *buf, enum dma_data_direction dir)
 {
 	struct drm_gem_object *obj = buf->priv;
+	int ret = bo_lines(to_bo(obj), true, dir != DMA_FROM_DEVICE);
 
-	if (dir != DMA_TO_DEVICE)
+	if (!ret && dir != DMA_TO_DEVICE)
 		bo_sync(to_drm_gem_dma_obj(obj), SUGILITE_SYNC_FOR_CPU, 0, obj->size);
-	return 0;
+	return ret;
 }
 
 static int share_end(struct dma_buf *buf, enum dma_data_direction dir)
 {
 	struct drm_gem_object *obj = buf->priv;
 
-	if (dir != DMA_FROM_DEVICE)
+	if (dir != DMA_FROM_DEVICE) {
+		bo_lines(to_bo(obj), false, true);
 		bo_sync(to_drm_gem_dma_obj(obj), SUGILITE_SYNC_FOR_CHIP, 0, obj->size);
+	}
 	return 0;
 }
 
@@ -614,7 +778,7 @@ static bool pool_take(struct sugilite *s, struct sugilite_bo *bo, size_t size, b
 
 static void bo_free(struct drm_gem_object *obj)
 {
-	struct sugilite_bo *bo = container_of(to_drm_gem_dma_obj(obj), struct sugilite_bo, base);
+	struct sugilite_bo *bo = to_bo(obj);
 	struct sugilite *s = to_sugilite(obj->dev);
 
 	if (drm_mm_node_allocated(&bo->place)) {
@@ -663,6 +827,8 @@ static struct drm_gem_object *bo_object(struct drm_device *drm, size_t size)
 	if (!bo)
 		return ERR_PTR(-ENOMEM);
 	bo->base.base.funcs = &bo_funcs;
+	mutex_init(&bo->lock);
+	bo->tiles = SUGILITE_BLANK;
 	return &bo->base.base;
 }
 
@@ -685,7 +851,7 @@ static struct drm_gem_dma_object *bo_create(struct drm_device *drm, size_t size,
 	}
 	ret = drm_gem_create_mmap_offset(obj);
 	if (!ret) {
-		if (!pool_take(s, container_of(bo, struct sugilite_bo, base), size, cached))
+		if (!pool_take(s, to_bo(obj), size, cached))
 			for (int i = 0; i < 20 && !(bo->vaddr = memory_new(drm, &bo->dma_addr, size, cached)); i++)
 				msleep(20);	/* until Linux has some free memory again */
 		if (!bo->vaddr) {
@@ -729,23 +895,66 @@ static int gem_info_ioctl(struct drm_device *drm, void *data, struct drm_file *f
 		return -ENOENT;
 	a->address = to_drm_gem_dma_obj(obj)->dma_addr;
 	a->size = obj->size;
+	if (to_drm_gem_dma_obj(obj)->map_noncoherent && !version_1_0) {
+		struct sugilite_file *f = file->driver_priv;
+		struct sugilite_bo *bo = to_bo(obj);
+
+		mutex_lock(&bo->lock);
+		a->tiles = bo->tiles;
+		if (bo->tiles && bo->tiles != SUGILITE_BLANK)
+			WRITE_ONCE(f->looked, jiffies | 1);
+		mutex_unlock(&bo->lock);
+	} else {
+		a->tiles = 0;
+	}
 	a->offset = drm_vma_node_offset_addr(&obj->vma_node);
 	drm_gem_object_put(obj);
 	return 0;
+}
+
+static int gem_tiles_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_sugilite_gem_tiles *a = data;
+	struct drm_gem_object *obj = drm_gem_object_lookup(file, a->handle);
+	u32 width = a->tiles & 0xffff, height = a->tiles >> 16;
+	int ret = 0;
+
+	if (!obj)
+		return -ENOENT;
+	/* An uncached one can be read without asking the kernel, and the display does it. */
+	if (!to_drm_gem_dma_obj(obj)->map_noncoherent || version_1_0 || !width || !height || (width | height) & 7 || (a->bytes != 2 && a->bytes != 4) || a->pad ||
+	    (u64)width * height * a->bytes > obj->size) {
+		ret = -EINVAL;
+	} else {
+		struct sugilite_bo *bo = to_bo(obj);
+
+		mutex_lock(&bo->lock);
+		bo->tiles = a->tiles;
+		bo->bytes = a->bytes;
+		mutex_unlock(&bo->lock);
+	}
+	drm_gem_object_put(obj);
+	return ret;
 }
 
 static int gem_sync_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
 {
 	struct drm_sugilite_gem_sync *a = data;
 	struct drm_gem_object *obj = drm_gem_object_lookup(file, a->handle);
+	struct sugilite_file *f = file->driver_priv;
+	u32 to = a->to & ~SUGILITE_SYNC_AS_IT_IS;
 	int ret = 0;
 
 	if (!obj)
 		return -ENOENT;
-	if (a->to > SUGILITE_SYNC_FOR_CHIP || a->offset > obj->size || a->size > obj->size - a->offset)
+	if (to > SUGILITE_SYNC_FOR_CHIP || a->offset > obj->size || a->size > obj->size - a->offset) {
 		ret = -EINVAL;
-	else
-		bo_sync(to_drm_gem_dma_obj(obj), a->to, a->offset, a->size);
+	} else if (to == a->to) {
+		WRITE_ONCE(f->looked, 0);	/* who asks for lines does not wait for itself */
+		ret = bo_lines(to_bo(obj), to == SUGILITE_SYNC_FOR_CPU, to == SUGILITE_SYNC_FOR_CHIP);
+	}
+	if (!ret)
+		bo_sync(to_drm_gem_dma_obj(obj), to, a->offset, a->size);
 	drm_gem_object_put(obj);
 	return ret;
 }
@@ -762,7 +971,8 @@ static int file_open(struct drm_device *drm, struct drm_file *file)
 	if (!f)
 		return -ENOMEM;
 	mutex_init(&f->lock);
-	ret = drm_sched_entity_init(&f->entity, DRM_SCHED_PRIORITY_NORMAL, &sched, 1, NULL);
+	/* Its picture has to be ready for the next round of the screen, those of the apps can wait for one job. Only fences say what has to come first. */
+	ret = drm_sched_entity_init(&f->entity, hurry && capable_noaudit(CAP_SYS_NICE) ? DRM_SCHED_PRIORITY_HIGH : DRM_SCHED_PRIORITY_NORMAL, &sched, 1, NULL);
 	if (ret) {
 		kfree(f);
 		return ret;
@@ -786,6 +996,8 @@ static const struct drm_ioctl_desc ioctls[] = {
 	DRM_IOCTL_DEF_DRV(SUGILITE_GEM_INFO, gem_info_ioctl, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(SUGILITE_GEM_SYNC, gem_sync_ioctl, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(SUGILITE_SUBMIT, submit_ioctl, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(SUGILITE_GEM_TILES, gem_tiles_ioctl, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(SUGILITE_SUBMIT_STEPS, submit_steps_ioctl, DRM_RENDER_ALLOW),
 };
 
 /* /proc/PID/fdinfo says how much memory a program has */
@@ -806,7 +1018,7 @@ static const struct file_operations fops = {
 	DRM_GEM_DMA_UNMAPPED_AREA_FOPS
 };
 
-static const struct drm_driver driver = {
+static struct drm_driver driver = {
 	.driver_features = DRIVER_GEM | DRIVER_RENDER,
 	.open = file_open,
 	.postclose = file_close,
@@ -820,7 +1032,7 @@ static const struct drm_driver driver = {
 	.name = "sugilite",
 	.desc = "DMP SUGILITE graphics",
 	.major = 1,
-	.minor = 0,
+	.minor = 1,
 };
 
 static int sugilite_probe(struct platform_device *pdev)
@@ -838,11 +1050,14 @@ static int sugilite_probe(struct platform_device *pdev)
 	struct sugilite *s;
 	int ret;
 
+	driver.minor = !version_1_0;
 	s = devm_drm_dev_alloc(dev, &driver, struct sugilite, drm);
 	if (IS_ERR(s))
 		return PTR_ERR(s);
 	platform_set_drvdata(pdev, s);
 	spin_lock_init(&s->fence_lock);
+	spin_lock_init(&s->job_lock);
+	init_waitqueue_head(&s->handed_in);
 	s->fence_context = dma_fence_context_alloc(1);
 
 	s->core = devm_platform_ioremap_resource_byname(pdev, "core");
@@ -868,6 +1083,15 @@ static int sugilite_probe(struct platform_device *pdev)
 	ret = pools_begin(s);
 	if (ret)
 		return ret;
+	INIT_WORK(&s->step, step_next);
+	/*
+	 * 0.1 ms of work for a job, but the chip stands still until it is done. No real-time priority: whoever follows the
+	 * sensor goes first. /sys/bus/workqueue/devices/sugilite/cpumask keeps it off that program's core as well.
+	 */
+	s->queue = devm_alloc_ordered_workqueue(dev, "sugilite", WQ_MEM_RECLAIM | WQ_SYSFS | (hurry ? WQ_HIGHPRI : 0));
+	if (!s->queue)
+		return -ENOMEM;
+	sched.submit_wq = s->queue;
 	s->irq = platform_get_irq(pdev, 0);
 	if (s->irq < 0)
 		return s->irq;
@@ -896,6 +1120,11 @@ static void sugilite_remove(struct platform_device *pdev)
 
 	drm_dev_unplug(&s->drm);
 	drm_sched_fini(&s->sched);
+	spin_lock_irq(&s->job_lock);
+	s->running = NULL;
+	s->between = NULL;	/* no further step: the clock goes off */
+	spin_unlock_irq(&s->job_lock);
+	cancel_work_sync(&s->step);
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 	if (!pm_runtime_status_suspended(&pdev->dev))

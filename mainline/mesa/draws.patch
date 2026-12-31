@@ -1,0 +1,50 @@
+--- a/src/mesa/main/varray.c
++++ b/src/mesa/main/varray.c
+@@ -1157,6 +1157,36 @@
+ }
+ 
+ 
++/* OpenGL ES 2 has no first vertex for glDrawElements, so Android's Skia moves
++ * all its arrays along the same buffer before almost every drawing. Nothing
++ * else has changed then, and nothing has to be checked again.
++ */
++static bool
++move_array(struct gl_context *ctx, unsigned attrib, GLint size, GLenum type,
++           GLboolean normalized, GLsizei stride, const GLvoid *ptr)
++{
++   struct gl_vertex_array_object *vao = ctx->Array.VAO;
++   struct gl_array_attributes *array = &vao->VertexAttrib[attrib];
++   struct gl_vertex_buffer_binding *binding = &vao->BufferBinding[attrib];
++
++   if (!ctx->Const.UseVAOFastPath || !ctx->Array.ArrayBufferObj ||
++       binding->BufferObj != ctx->Array.ArrayBufferObj ||
++       array->BufferBindingIndex != attrib || array->RelativeOffset ||
++       array->Format.User.All != MESA_PACK_VFORMAT(type, size, normalized, false, false).All ||
++       stride <= 0 || array->Stride != stride || binding->Stride != stride ||
++       (int)(GLintptr)ptr < 0)
++      return false;
++
++   array->Ptr = ptr;
++   if (binding->Offset != (GLintptr)ptr) {
++      binding->Offset = (GLintptr)ptr;
++      if (vao->Enabled & binding->_BoundArrays)
++         ST_SET_STATE(ctx->NewDriverState, ST_NEW_VERTEX_ARRAYS);
++   }
++   return true;
++}
++
++
+ /* Helper function for all EXT_direct_state_access glVertexArray* functions */
+ static bool
+ _lookup_vao_and_vbo_dsa(struct gl_context *ctx,
+@@ -1865,6 +1895,10 @@
+ {
+    GET_CURRENT_CONTEXT(ctx);
+ 
++   if (index < ctx->Const.Program[MESA_SHADER_VERTEX].MaxAttribs &&
++       move_array(ctx, VERT_ATTRIB_GENERIC(index), size, type, normalized, stride, ptr))
++      return;
++
+    GLenum format = get_array_format(ctx, BGRA_OR_4, &size);
+    if (index >= ctx->Const.Program[MESA_SHADER_VERTEX].MaxAttribs) {
+       _mesa_error(ctx, GL_INVALID_VALUE, "glVertexAttribPointerARB(idx)");

@@ -1,6 +1,6 @@
 """Run commands on the camera's mainline kernel over USB serial.
 
-camsh.py [-p PORT] run COMMAND | push LOCAL REMOTE | pull REMOTE LOCAL | send LOCAL REMOTE | test [KB]
+camsh.py [-p PORT] run COMMAND [SECONDS] | push LOCAL REMOTE | pull REMOTE LOCAL | send LOCAL REMOTE | test [KB]
 send is the fast way for large files. It needs a kernel with a second serial port (tools/build_android_kernel.sh camera).
 """
 import array
@@ -72,11 +72,16 @@ class Camera:
             port = (ports() or sys.exit('the camera is not running the mainline kernel'))[0]
         self.fd, self.buffer, self.count = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), b'', 0
         tty.setraw(self.fd, termios.TCSANOW)
-        for _ in range(10):  # drop old output, then wait for our own answer
-            termios.tcflush(self.fd, termios.TCIFLUSH)
-            if self.run('echo 4000 > /tmp/left', 2)[0] == 0:
+        for _ in range(10):
+            if self.fresh():
                 return
         sys.exit('no answer from the camera')
+
+    @alone
+    def fresh(self):
+        """Drops old output, then waits for our own answer. Alone, because it would drop another program's answer, too."""
+        termios.tcflush(self.fd, termios.TCIFLUSH)
+        return self.run('echo 4000 > /tmp/left', 2)[0] == 0
 
     def send(self, data, seconds):
         end = time.time() + seconds
@@ -98,7 +103,10 @@ class Camera:
         begin, finish, end = b'<<%s\n' % mark.encode(), b'>>%s ' % mark.encode(), time.time() + seconds
         while time.time() < end:
             if select.select([self.fd], [], [], .2)[0]:
-                self.buffer += os.read(self.fd, 65536)
+                try:
+                    self.buffer += os.read(self.fd, 65536)
+                except BlockingIOError:  # an older version of this program has dropped it
+                    pass
             head, found, tail = self.buffer.partition(finish)
             if found and b'\n' in tail:
                 status, _, self.buffer = tail.partition(b'\n')
@@ -161,7 +169,7 @@ def main(args):
         port, args = args[1], args[2:]
     cam = Camera(port)
     if args[0] == 'run':
-        status, output = cam.run(args[1])
+        status, output = cam.run(args[1], float((args[2:] or [30])[0]))
         sys.stdout.buffer.write(output)
         return 1 if status is None else status
     if args[0] == 'push':

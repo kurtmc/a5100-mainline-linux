@@ -142,9 +142,15 @@ if __name__ == '__main__':
         while '054c:08e7' in h.usb(): time.sleep(1)
     say('waiting for the camera to be switched on')
     if not h.wait_usb('054c:08e7', int(sys.argv[1]) if len(sys.argv) > 1 else 7200): raise SystemExit('not switched on')
-    time.sleep(10)
+    record = os.environ.get('RECORD')  # a file for what mainline/mach/recorder.c wrote before the restart. As early as possible: Sony's Linux uses that memory, too
+    time.sleep(4 if record else 10)
+    def begin(cam, sh):
+        if record and not os.path.exists(record):
+            import live_still as l
+            l.OUT, name = os.path.split(os.path.abspath(record)); l.copy(cam, sh, name, 0xbb800000, 0x100000)
+        return start(cam, sh)
     for left in (3, 2, 1, 0):  # the change to service mode sometimes fails; it can be tried again without a restart
-        try: ls.service(start); break
+        try: ls.service(begin); break
         except (SystemExit, Exception) as e:
             say('service mode failed: %s %s, tries left %d' % (type(e).__name__, e, left))
             if not left: raise

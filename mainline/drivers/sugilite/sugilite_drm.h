@@ -28,8 +28,21 @@ struct drm_sugilite_gem_info {
 	__u32 handle;
 	__u32 address;		/* out */
 	__u32 size;		/* out */
-	__u32 pad;
+	__u32 tiles;		/* out: height << 16 | width if it holds tiles, 0 if lines, SUGILITE_BLANK if nothing has been written yet. Always 0 in version 1.0 */
 	__u64 offset;		/* out */
+};
+
+/*
+ * A shared picture is lines of points for the processor. The chip only draws tiles of 8x8 points and only reads those. So that a picture that goes from one drawing program to the next need not
+ * be copied twice, a cached buffer can hold the tiles themselves. Whoever draws them says so with this, before anybody else gets the picture. When a program wants to read or write it with the
+ * processor (DMA_BUF_IOCTL_SYNC, or DRM_IOCTL_SUGILITE_GEM_SYNC to the processor), the kernel makes lines of it.
+ */
+#define SUGILITE_BLANK	0xffffffff
+struct drm_sugilite_gem_tiles {
+	__u32 handle;
+	__u32 tiles;		/* height << 16 | width, multiples of 8 */
+	__u32 bytes;		/* for a point */
+	__u32 pad;
 };
 
 /* Hands a part of a cached buffer over. It has to be done before the processor reads what the chip wrote, and before the chip uses what the processor wrote. */
@@ -37,6 +50,7 @@ struct drm_sugilite_gem_sync {
 	__u32 handle;
 #define SUGILITE_SYNC_FOR_CPU	0
 #define SUGILITE_SYNC_FOR_CHIP	1
+#define SUGILITE_SYNC_AS_IT_IS	2	/* with one of the others: tiles stay tiles */
 	__u32 to;
 	__u32 offset;
 	__u32 size;
@@ -99,15 +113,39 @@ struct drm_sugilite_submit {
 	};
 };
 
+/* Several jobs that run one after the other, with one fence for all of them. From version 1.1 on. */
+struct drm_sugilite_step {
+	__u32 kind;
+	__u32 pad;
+	union {
+		struct drm_sugilite_fill fill;
+		struct drm_sugilite_copy copy;
+		struct drm_sugilite_draw draw;
+	};
+};
+
+struct drm_sugilite_submit_steps {
+	__u64 steps;		/* address of struct drm_sugilite_step[count] */
+#define SUGILITE_STEPS		64	/* at most */
+	__u32 count;
+	__u32 flags;		/* as in drm_sugilite_submit */
+	__s32 fence_fd;
+	__u32 pad;
+};
+
 #define DRM_SUGILITE_GEM_NEW	0x00
 #define DRM_SUGILITE_GEM_INFO	0x01
 #define DRM_SUGILITE_GEM_SYNC	0x02
 #define DRM_SUGILITE_SUBMIT	0x03
+#define DRM_SUGILITE_GEM_TILES	0x04
+#define DRM_SUGILITE_SUBMIT_STEPS	0x05
 
 #define DRM_IOCTL_SUGILITE_GEM_NEW	DRM_IOWR(DRM_COMMAND_BASE + DRM_SUGILITE_GEM_NEW, struct drm_sugilite_gem_new)
 #define DRM_IOCTL_SUGILITE_GEM_INFO	DRM_IOWR(DRM_COMMAND_BASE + DRM_SUGILITE_GEM_INFO, struct drm_sugilite_gem_info)
 #define DRM_IOCTL_SUGILITE_GEM_SYNC	DRM_IOW(DRM_COMMAND_BASE + DRM_SUGILITE_GEM_SYNC, struct drm_sugilite_gem_sync)
 #define DRM_IOCTL_SUGILITE_SUBMIT	DRM_IOWR(DRM_COMMAND_BASE + DRM_SUGILITE_SUBMIT, struct drm_sugilite_submit)
+#define DRM_IOCTL_SUGILITE_GEM_TILES	DRM_IOW(DRM_COMMAND_BASE + DRM_SUGILITE_GEM_TILES, struct drm_sugilite_gem_tiles)
+#define DRM_IOCTL_SUGILITE_SUBMIT_STEPS	DRM_IOWR(DRM_COMMAND_BASE + DRM_SUGILITE_SUBMIT_STEPS, struct drm_sugilite_submit_steps)
 
 #if defined(__cplusplus)
 }

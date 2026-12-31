@@ -104,7 +104,8 @@ int chip_copy(struct chip *c, uint32_t from, uint32_t to, uint32_t size_to, uint
 		return c->errors;
 	}
 	if (config & ~0x7703u) bad(c, "copy with config %08x", config);
-	if (f > 4 || t > 4 || w_to > w_from || h_to > h_from || w_to % 16 || h_to % 8 || w_from % 16 || !w_to || !h_to) { bad(c, "copy of %ux%u format %u to %ux%u format %u", w_from, h_from, f, w_to, h_to, t); return c->errors; }
+	/* with two different sizes the real chip only writes the first row of tiles. Nobody needs that */
+	if (f > 4 || t > 4 || w_to != w_from || h_to != h_from || w_to % 16 || h_to % 8 || !w_to || !h_to) { bad(c, "copy of %ux%u format %u to %ux%u format %u", w_from, h_from, f, w_to, h_to, t); return c->errors; }
 	a = memory(c, from, w_from * h_to * size_of[f], "a copy"); b = memory(c, to, w_to * h_to * size_of[t], "a copy");
 	if (a && b) F(y, h_to) F(x, w_to) {
 		uint32_t line = config & 1 ? h_to - 1 - y : (uint32_t)y, s = config & 2 ? line * w_to + x : tiled(x, line, w_from), d = config & 2 ? tiled(x, y, w_to) : y * w_to + x, v = 0;
@@ -231,7 +232,7 @@ static void go(struct run *q, int runs, uint32_t start)
 			switch (op) {
 			case 0x01: F(k, 4) o.x[k] = a.x[k] + b.x[k]; break;
 			case 0x02: o.x[0] = a.x[0] + a.x[1] + a.x[2] + a.x[3]; F(k, 4) o.x[k] = o.x[0]; break;
-			case 0x03: F(k, 4) o.x[k] = a.x[k] * b.x[k]; break;
+			case 0x03: F(k, 4) o.x[k] = a.x[k] == 0 || b.x[k] == 0 ? 0 : a.x[k] * b.x[k]; break;	/* on the chip infinite * 0 is 0 (tools/gpu/explore.py numbers) */
 			case 0x04: F(k, 4) o.x[k] = 1 / a.x[0]; break;
 			case 0x05: F(k, 4) o.x[k] = 1 / sqrtf(a.x[0]); break;
 			case 0x07: F(k, 4) o.x[k] = exp2f(a.x[0]); break;

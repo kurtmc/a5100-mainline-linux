@@ -3,7 +3,7 @@
 
 playback_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, as for camera_app_test.py. It deletes the photos of the machine.
 Each photo has a colour of its own in the upper left quarter, white in the lower right one and grey in the others. Three are from one day and three from the next."""
-import base64, functools, http.server, io, os, shutil, subprocess, sys, tempfile, threading, time
+import base64, functools, http.server, io, os, re, shutil, subprocess, sys, tempfile, threading, time
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_shell as a
@@ -14,6 +14,7 @@ COLOURS = {"red": (255, 0, 0), "green": (0, 160, 0), "blue": (0, 0, 255), "yello
 TAKEN = {"red": "2026:12:27 10:00", "green": "2026:12:27 10:01", "blue": "2026:12:27 10:02", "yellow": "2026:12:28 10:00", "pink": "2026:12:28 10:01", "cyan": "2026:12:28 10:02"}
 SIX = [c + ".jpg" for c in COLOURS]
 ORANGE, GREY, WHITE, BLACK = (255, 140, 26), (110, 110, 110), (255, 255, 255), (0, 0, 0)
+PATIENCE = max(1, int(os.environ.get("PATIENCE", 2)) / 2)  # as for camera_app_test.py: on a busy computer one Java program needs 50 s, and Android's first look at its 250 sounds more than 5 minutes
 BAR, CELL = 52, 147  # the index with 12 images, see PhotosActivity.java
 OUTSIDE, MOVIE = "/data/media/0/Pictures/outside.jpg", "/data/media/0/Movies/movie.mp4"  # the camera app saves movies there
 
@@ -58,7 +59,7 @@ class Machine:
 
     def host(self, command, seconds=120):
         """Beside Android, as root."""
-        code, text = a.shell(self.name, command, seconds)
+        code, text = a.shell(self.name, command, seconds * PATIENCE)
         if code is None:
             sys.exit(f"no answer: {command}")
         return text
@@ -75,14 +76,19 @@ class Machine:
     def put(self, *names):
         """Only these files are there afterwards. The entries come first and name the app as the owner, as if it had saved them: Android asks before an app deletes what is not its own."""
         self.user(f"am force-stop {APP}; content delete --uri content://media/external/file --where \"{MINE}\"")
-        self.host(f"mkdir -p {FOLDER}; rm -rf {FOLDER}/*; rm -f {OUTSIDE} {MOVIE}")
+        self.host(f"mkdir -p {FOLDER}; chown 1023:1023 {FOLDER}; chmod 770 {FOLDER}; rm -rf {FOLDER}/*; rm -f {OUTSIDE} {MOVIE}")  # as Android makes it. In a folder of root's it forgets a photo, but its file stays
         self.user("; ".join(insert(name) for name in names))  # not at once: with six Java programs more, the machine's Android fell over
         for name in names:
             self.fill(name, MOVIE if name.endswith("mp4") else f"{FOLDER}/{name}")
         self.user("content call --uri content://media --method scan_volume --arg external_primary")
 
     def fill(self, name, path):
-        self.host(f"wget -q -O - http://10.0.2.2:{self.server.server_port}/{name} > {path}")
+        self.host(f"wget -q -O - http://10.0.2.2:{self.server.server_port}/{name} > {path}; chown 1023:1023 {path}; chmod 660 {path}")  # Android writes into it when a photo is rotated
+
+    def keep_log(self, name):
+        """What Android said until this case failed, for whoever looks for the reason."""
+        with open(f"{a.ROOT}/playback-{self.name}-{name}-{time.strftime('%H%M')}.log", "w") as f:
+            f.write(self.host(f"/usr/bin/nsenter -t {a.INIT} -r -m -p -i -u /system/bin/logcat -d -v time -b all -t 3000"))
 
     def look(self):
         path = f"{self.folder}/screen.png"
@@ -97,7 +103,7 @@ class Machine:
 
     def wait_for(self, true, seconds=20):
         """The screen, as soon as it is as wanted, or None."""
-        stop = time.time() + seconds
+        stop = time.time() + seconds * PATIENCE
         while time.time() < stop:
             s = self.look()
             if true(s):
@@ -117,7 +123,11 @@ class Machine:
         self.again()
 
     def again(self):
-        self.user(f"am force-stop {APP}; input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.PhotosActivity > /dev/null")
+        """With CAMERA=1 playback is the one that the playback button opens over live view. All cases hold there, too."""
+        inside = os.environ.get("CAMERA")
+        self.user(f"am force-stop {APP}; input keyevent KEYCODE_WAKEUP; am start -W -n {APP}/.{'CameraActivity' if inside else 'PhotosActivity'} > /dev/null")
+        if inside:
+            self.user(f"for i in $(seq 60); do dumpsys activity {APP}/.CameraActivity | grep -q 'a5100 ready: true' && break; sleep 0.5; done; input keyevent KEYCODE_MEDIA_PLAY_PAUSE")
 
     def see(self, true, what, seconds=60):
         """The screen has to become like this."""
@@ -129,7 +139,7 @@ class Machine:
 
     def left(self, want):
         """These files have to be left, also some seconds later."""
-        stop = time.time() + 15
+        stop = time.time() + 15 * PATIENCE
         while time.time() < stop and self.files() != sorted(want):
             time.sleep(.5)
         time.sleep(2)
@@ -206,7 +216,8 @@ def moves(m):
 def display(m):
     """The up button: facts, then the histogram with the white part blinking, then only the picture."""
     m.start()
-    facts = m.see(every(shows("cyan"), strips), "strips with facts above and below")
+    sharp_edge = lambda s: near(s, 317, 90, COLOURS["cyan"]) and near(s, 323, 90, GREY)  # not the small picture that comes first
+    facts = m.see(every(shows("cyan"), strips, sharp_edge), "strips with facts above and below")
     m.keys("up")
     histogram = lambda s: near(s, 100, 60, COLOURS["cyan"]) and near(s, 400, 8, (40, 40, 40)) and near(s, 300, 300, BLACK)
     m.see(every(histogram, lambda s: near(s, 300, 200, WHITE)), "the histogram")
@@ -264,6 +275,20 @@ def off(screen, want):
     """How far the screen is from a picture, in 255ths. The graphics chip has 16 steps for each colour, makes those in between from a pattern of points, and rounds up a little (mainline/mesa/chip/chip.c)."""
     soft = ImageFilter.BoxBlur(2)
     return sum(ImageStat.Stat(ImageChops.difference(screen.filter(soft), want.point(lambda v: min(255, round(v * 17 / 16 - 1))).filter(soft))).mean) / 3
+
+
+def openings(m):
+    """The photo is made for the whole screen, also when Playback opens while Android's bars are still there."""
+    for _ in range(6):
+        m.host(f"/usr/bin/nsenter -t {a.INIT} -r -m -p -i -u /system/bin/logcat -c")
+        m.start()
+        m.see(shows("cyan"), "the last photo")
+        stop, sizes = time.time() + 60 * PATIENCE, []
+        while not sizes and time.time() < stop:
+            time.sleep(1)
+            sizes = re.findall(r"decoded cyan.jpg.* for (\d+x\d+) in", m.host(f"/usr/bin/nsenter -t {a.INIT} -r -m -p -i -u /system/bin/logcat -d -s a5100"))
+        if set(sizes) != {"540x360"}:
+            raise Wrong(f"the photo was made for {sizes}")
 
 
 def index(m):
@@ -376,7 +401,7 @@ def slides(m):
     m.keys("menu", "down", "down", "centre")
     m.see(lines(3, 0), "the settings")
     m.keys("down", "down", "left", "up", "up", "centre")
-    seen, looks, begin, stop = [], 0, time.time(), time.time() + 60
+    seen, looks, begin, stop = [], 0, time.time(), time.time() + 60 * PATIENCE
     while time.time() < stop and "pink" not in seen:
         s, looks = m.look(), looks + 1
         seen += [c for c in COLOURS if shows(c)(s) and near(s, 400, 8, GREY) and c not in seen]
@@ -447,7 +472,7 @@ def camera(m):
     m.keys("help")
     m.see(CANCEL, "the question")
     m.keys("half")
-    stop = time.time() + 90
+    stop = time.time() + 90 * PATIENCE
     while time.time() < stop and "CameraActivity" not in m.user("dumpsys activity activities | grep -i topResumedActivity"):
         time.sleep(1)
     if time.time() >= stop:
@@ -458,7 +483,7 @@ def camera(m):
     m.left(SIX)
 
 
-CASES = {f.__name__: f for f in (moves, display, enlarged, sharp, index, one, several, day, rotate, slides, movie, camera)}
+CASES = {f.__name__: f for f in (moves, display, enlarged, sharp, openings, index, one, several, day, rotate, slides, movie, camera)}
 
 if __name__ == "__main__":
     m = Machine(sys.argv[1])
@@ -482,5 +507,6 @@ if __name__ == "__main__":
             bad += 1
             m.fresh = False
             print("BAD ", name, e, flush=True)
+            m.keep_log(name)
     print(f"{len(names) - bad} of {len(names)} good")
     sys.exit(bad > 0)

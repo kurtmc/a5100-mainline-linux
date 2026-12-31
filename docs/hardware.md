@@ -106,6 +106,7 @@ Works with mainline: a 128 GB SDXC card with exFAT, read and written, files inta
 - Atheros AR6003 hw 2.1.1 (SDIO 0271:0301) on the second Fujitsu SD controller, 0xf0301000. Mainline `ath6kl` and `sdhci_f_sdh30` drive it.
 - 0xf2912350 bit 6 must be clear for the pads to work.
 - It needs Sony's firmware files from the camera or its update. `tools/wifi_bundle.sh` packs them.
+- If the kernel cannot map a transfer for this controller or the card's, the driver copies the data by hand in its interrupt. With a wrong address that is a panic.
 
 ## Sound
 

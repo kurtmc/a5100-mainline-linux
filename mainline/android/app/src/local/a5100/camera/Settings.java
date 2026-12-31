@@ -346,6 +346,15 @@ final class Settings {
         e.putInt("spotX", place.x).putInt("spotY", place.y).putInt("zone", place.zone).apply();
     }
 
+    /** Whether the photographer has answered the question if the app may use the microphones. */
+    boolean wasAsked() {
+        return saved.getBoolean("askedSound", false);
+    }
+
+    void asked() {
+        saved.edit().putBoolean("askedSound", true).apply();
+    }
+
     /** Whether it makes a difference now, with this camera and in this mode. */
     boolean counts(Setting s) {
         int m = mode.value();
@@ -416,7 +425,7 @@ final class Settings {
     }
 
     /** Tells the camera about all of it. */
-    void into(CaptureRequest.Builder b, int brighterBy) {
+    void into(Order b, int brighterBy) {
         int m = mode.value();
         b.set(CaptureRequest.CONTROL_AE_MODE, !used(flash) || flash.value() == FLASH_OFF ? CaptureRequest.CONTROL_AE_MODE_ON : flash.value() == FLASH_AUTO ? CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH : CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
         b.set(FLASH_SLOWLY, flash.value() == FLASH_SLOW ? 1 : 0);

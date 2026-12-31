@@ -1,0 +1,64 @@
+Invalidate the instruction caches only for pages with new contents, not for each mapping of a library's page.
+--- a/arch/arm/mm/flush.c
++++ b/arch/arm/mm/flush.c
+@@ -282,6 +282,9 @@
+ }
+ 
+ #if __LINUX_ARM_ARCH__ >= 6
++static bool icache_each_map __read_mostly;
++core_param(icache_each_map, icache_each_map, bool, 0644);
++
+ void __sync_icache_dcache(pte_t pteval)
+ {
+ 	unsigned long pfn;
+@@ -304,6 +307,28 @@
+ 	else
+ 		mapping = NULL;
+ 
++	/*
++	 * Only new contents have to leave the instruction caches. A page of a
++	 * library that is mapped once more, by the next process or by
++	 * fault-around, has none, and an invalidation empties the caches of all
++	 * processors. The instruction cache goes by physical addresses, and the
++	 * bit is set last, so that nobody runs the page before it is ready.
++	 * icache_each_map=1 on the command line or in /sys/module/kernel/parameters:
++	 * empty them for each mapping as before, to compare.
++	 */
++	if (cache_is_vipt_nonaliasing() && !cache_ops_need_broadcast() &&
++	    !icache_is_vivt_asid_tagged()) {
++		if (test_bit(PG_dcache_clean, &folio->flags.f)) {
++			if (icache_each_map)
++				__flush_icache_all();
++			return;
++		}
++		__flush_dcache_folio(NULL, folio);
++		__flush_icache_all();
++		set_bit(PG_dcache_clean, &folio->flags.f);
++		return;
++	}
++
+ 	if (!test_bit(PG_dcache_clean, &folio->flags.f)) {
+ 		__flush_dcache_folio(mapping, folio);
+ 		set_bit(PG_dcache_clean, &folio->flags.f);
+--- a/arch/arm/mm/dma-mapping.c
++++ b/arch/arm/mm/dma-mapping.c
+@@ -28,6 +28,7 @@
+ #include <asm/page.h>
+ #include <asm/highmem.h>
+ #include <asm/cacheflush.h>
++#include <asm/cachetype.h>
+ #include <asm/tlbflush.h>
+ #include <asm/mach/arch.h>
+ #include <asm/dma-iommu.h>
+@@ -702,8 +703,10 @@
+ 
+ 	/*
+ 	 * Mark the D-cache clean for these pages to avoid extra flushing.
++	 * Not where the mark also says that the instruction caches have nothing
++	 * old of the page, see __sync_icache_dcache().
+ 	 */
+-	if (dir != DMA_TO_DEVICE && size >= PAGE_SIZE) {
++	if (dir != DMA_TO_DEVICE && size >= PAGE_SIZE && !cache_is_vipt_nonaliasing()) {
+ 		struct folio *folio = pfn_folio(paddr / PAGE_SIZE);
+ 		size_t offset = offset_in_folio(folio, paddr);
+ 

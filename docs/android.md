@@ -4,9 +4,9 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 
 | Part | State |
 |---|---|
-| Start | 99 s from the start script to the home screen, measured on the camera |
+| Start | about a minute from the start script to the home screen, see [How fast it is](#how-fast-it-is) |
 | Touch, home screen, Settings, Files, Gallery | work |
-| Camera app of this repository | works, see [The camera app](#the-camera-app). A photo begins 0.2 to 0.6 s after the shutter button is pressed, its 24 megapixel file is ready 3 to 4 s later |
+| Camera app of this repository | works, see [The camera app](#the-camera-app). A photo begins 0.2 to 0.6 s after the shutter button is pressed, its 24 megapixel file is ready about 2 s later |
 | Photo viewer of this repository ("Playback") | works |
 | The camera's buttons | the shutter button works everywhere, also from the home screen and while the app sleeps. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
 | Wi-Fi | Android's own settings page finds networks on the camera. Joining one with a password works in the emulator, not tried on the camera yet |
@@ -16,19 +16,39 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 | Flash | not yet |
 | Sleep | the camera app stops live view and blackens the screen, the camera itself stays on |
 
-It is slow. The processor has four 504 MHz cores and no NEON, and a memory access that misses both caches takes 200 to 300 ns (`tools/memory_speed.c`).
+## How fast it is
 
-The camera's graphics chip draws the apps and puts the windows together (`docs/graphics-chip.md`). Measured on the camera, medians:
+The processor has four 504 MHz cores and no NEON, and a memory access that misses both caches takes 240 ns (`tools/memory_speed.c`). So the first version was slow. Measured on the camera before and after the work on speed of 30 and 31 December 2026, medians, both times with the graphics chip:
 
-| | graphics chip | processor (`a.gpu=off`) |
+| | before | after |
 |---|---|---|
-| Flick through Settings, painting a picture | 31 ms | 36 ms |
-| Press on a row, painting a picture | 19 ms | 27 ms |
-| Start of Gallery, files in memory / from the card | 1.7 to 2.1 s / 2.5 s | 3.0 s / 4.4 s |
-| Start of Files | 2.8 to 3.5 s / 3.5 s | 2.5 s / 3.3 s |
-| Start of Settings | 3.5 s / 5.6 s | 3.2 s / 5.4 s |
+| Android's start, from the start script to the home screen | 102 s | 56 s, five starts. The first one with a new image takes 63 to 66 s |
+| Flick through Settings, from one picture to the next | 34 ms | 21 ms. The screen shows 50 pictures a second |
+| Start of Settings, files in memory / from the card | 3.7 s / 4.9 s | 2.5 s / 3.5 s |
+| Start of Files | 3.0 s / 3.7 s | 2.1 s / 2.6 s |
+| Start of Gallery | 1.8 s / 2.7 s | 1.3 s / 1.7 s |
+| Start of the camera app | 1.7 s / 1.9 s | 1.4 s / 1.7 s |
+| Shutter button pressed to the order for the photo | 0.26 s | 0.14 s |
+| File of a photo with 24 megapixels ready | 3.0 to 3.8 s | 1.6 to 1.9 s, the photos were 28% smaller |
+| Processors busy while nobody touches it | 2.5% | 1.2% |
 
-During a slow swipe a new picture comes every 26 ms. The chip is not the limit: the painting thread computes for 19 ms per picture, and the screen shows 50 per second. A start of Settings is 3.4 s of work in the app's main thread, nearly all of it Android's Java code. `cmd package compile -m speed-profile -f com.android.settings` shortens the start from the card to 4.6 s.
+What brought it, roughly in the order of the gain:
+
+- **Java code compiled ahead of time by a profile** of what the apps really run, and packed with zygote's classes into one small image (`tools/android_dex.py`). A full image is faster to run, but the memory it needs has to be read from the card again and again.
+- **Less to start.** Services and apps that a camera has no use for are left out (`*-remove.txt`), and what is left starts in an order that keeps the processors free for zygote.
+- **Drawing.** Android's walk through the views, its arithmetic and the ripple are written anew for a processor without NEON (`hwui_*`). The painting thread hands its pictures on beside its work, and everything starts 1 ms after the screen's beat.
+- **The graphics chip's driver** prepares its work on another thread and saves translated programs.
+- **The kernel** decodes NEON traps on a short way, asks the clock without a slow register, has no high memory (`CONFIG_VMSPLIT_3G_OPT`: a program can have 2.75 GB) and no accounting of memory groups. A module only fits the memory layout it was built for, so after such a change all of them have to be built again. The kernel refuses the old ones.
+- **Photos.** Their files are made on all four cores.
+
+**Stops.** The camera stopped three times on 31 December 2026.
+
+- One or two seconds after Android was up. The likely cause is a Wi-Fi driver that had been built for another memory layout. In the emulator such a driver ends in a kernel panic with the first grouped transfer. With the right driver the camera took two grouped transfers and ran on.
+- Twice after the lens got its power, once 23 minutes after Android's start and once before it. **Not solved.** In the second one USB still took transfers, but no command was done any more and the watchdog did not come.
+
+**After a stop.** The kernel keeps its log and its last steps in 1 MB of memory at 0xbb800000 (`mainline/mach/recorder.c`), which is meant to outlive a restart. `tools/recorder.py` reads a copy of it. After a panic the camera restarts after 5 s, after a standstill the watchdog does it after up to 90 s. If the camera takes no commands any more but its USB still answers, `tools/usb_restart.py` makes the kernel write down what every thread and timer does, and restarts it. On the camera the record outlived that restart, and `RECORD=FILE tools/live_takeover.py` read it before mainline was started again, without a press. The power switch cuts the memory's supply, and the record is lost.
+
+An emulated machine cannot tell how fast the camera is. `tools/perf` counts instructions and memory accesses there and works out the time with prices that were measured on the camera.
 
 ## The camera app
 
@@ -43,7 +63,7 @@ The app (`mainline/android/app`) follows Sony's menus and names. "Camera" means 
 | Metering | Multi with 144 zones, Center, Spot | camera, zones laptop |
 | Focus | AF-S, AF-A, AF-C, DMF and MF. Wide, Zone, Center and Flexible Spot S, M and L. The green frames show what the camera really used. Pre-AF focuses before the button is pressed, once the picture has changed and is calm | AF-S and MF camera, the rest laptop |
 | Faces, Center Lock-on AF | Faces are found in live view with whole numbers only, and guide focus and exposure | laptop |
-| Drive | Single, Cont., self-timers, brackets of exposure and white balance. A photo does not wait for the file of the one before it: up to six wait, and their files are made in order | two in a row camera, the rest laptop |
+| Drive | Single, Cont., self-timers, brackets of exposure and white balance. A photo does not wait for the file of the one before it: up to six wait, and their files are made in order. In Single the camera remembers up to three presses of the shutter button while it takes a photo. Another button, the wheel, a touch or letting go of a half press leaves one of them | two in a row camera, the rest laptop |
 | Picture | 24, 12 and 6 megapixels, 3:2 and 16:9, Fine and Standard, white balance with fine tuning, lens correction | camera, 12 megapixels and lens correction laptop |
 | Creative Style, Picture Effect | Sony's six styles, each with its own contrast, saturation and sharpness, and the effects that need no heavy filter: Toy Camera, Pop Color, Posterization, Retro, Soft High-key, Partial Color, High Contrast Mono. A look is a row of a table in `mainline/initramfs/style.h`, chosen by eye and not measured from Sony's pictures. The same function applies it to live view and to the photo, so both look the same | laptop, live view in the emulator |
 | High ISO NR, D-Range Optimizer, Auto HDR | They work on the developed picture before it becomes a file, and cost nothing while they are off | camera, NR Low and most DRO levels laptop |
@@ -53,14 +73,14 @@ The app (`mainline/android/app`) follows Sony's menus and names. "Camera" means 
 | RAW | DNG files with the sensor's own numbers, alone or together with the JPEG | laptop, app in the emulator |
 | Sounds | two beeps for the focus, the self-timer's countdown, and Audio signals to switch them off. The click of a photo is the shutter itself | emulator |
 | Files | Photos, RAW files and movies go into the memory card's DCIM folder, with names like `101MSDCF/DSC01235.JPG`. The numbers go on after the highest one on the card, and no file is ever overwritten. Older photos of this app are inside of `data.img`, and "Photos to Card" in the menu copies them. After a power cut the card keeps a mark until a computer checks it, and at most the photo that was being written is lost | emulator |
-| Playback | Wheel and arrows for the next photo, zoom lever to enlarge or for the index, up for facts and histogram, "?" to delete, Menu for the rest. A photo is only deleted after a question that is on the screen, never if it is protected. Rotating changes 12 bytes of the file and does not write the picture again. Plays movies, also picture by picture | emulator |
+| Playback | Wheel and arrows for the next photo, zoom lever to enlarge or for the index, up for facts and histogram, "?" to delete, Menu for the rest. A photo is only deleted after a question that is on the screen, never if it is protected. Rotating changes 12 bytes of the file and does not write the picture again. Plays movies, also picture by picture. It opens over live view, and keeps the photos before and after the shown one ready | emulator |
 
 Missing: flash, movies in Full HD, the other Picture Effects (Soft Focus, HDR Painting, Rich-tone Mono, Miniature, Watercolor, Illustration), panorama, Hand-held Twilight, Anti Motion Blur, Smile Shutter.
 
 ## How it fits together
 
 - **Image.** The 32-bit ARM image of [Waydroid](https://waydro.id), made for running Android in a container. `mainline/android/boot.sh` starts it in namespaces of its own, next to a small Alpine system. The images are EROFS files, loop mounted from the card.
-- **NEON.** Android 13 needs a processor with NEON, and this one has none. `mainline/neon` emulates it in the kernel, which is slow because each instruction is a trap. `tools/neon_translate.py` translates the image's programs and libraries ahead of time, so that few traps are left. `tools/neon_patch_image.py` does that for a whole image. Where a profile shows that a translated function costs much, it is written anew: `hwui_matrix.cc` has Skia's arithmetic with matrices, 14 to 35 times faster than the translation. The result does not run on a processor that has NEON.
+- **NEON.** Android 13 needs a processor with NEON, and this one has none. `mainline/neon` emulates it in the kernel, which is slow because each instruction is a trap. `tools/neon_translate.py` translates the image's programs and libraries ahead of time, so that few traps are left. `tools/neon_patch_image.py` does that for a whole image. Where a profile shows that a translated function costs much, it is written anew: `hwui_matrix.cc` has Skia's arithmetic with matrices, 14 to 35 times faster than the translation. Each changed place is compared with the original during the build, and if one differs, no image is made. Compiled Java code stays as it is. The result does not run on a processor that has NEON.
 - **Graphics chip.** `mainline/drivers/sugilite` is the kernel driver, `mainline/mesa` the OpenGL ES driver for Mesa. `tools/android_gpu_files.py` packs what Android needs into `gpu.erofs`, and `boot.sh` lays these files over the image if the chip's driver is loaded. `a.gpu=off` starts without it.
 - **Screen.** `screen.c` is a display module (HWC2). With the graphics chip, `compose.c` lets the chip put the windows together, in the format of the screen, and the kernel driver shows the result without a copy. Without the chip the processor does it. SurfaceFlinger draws only what the module cannot. A video's pictures go to the chip as they are, in RGB565 or YUV. SurfaceFlinger's own drawing ends all of Android if it cannot read a picture, so `mainline/mesa/video.patch` gives it a black one instead. `renderengine_cpu.cc` and `hwui_cpu.cc` replace slow parts of Android's own drawing for the processor.
 - **Camera.** `mainline/initramfs/serve.c` drives the hardware and shares live view and photos through a folder. `camera/service.cc` is an Android camera service on top of it, so any app that uses Android's camera interface can work with it.
@@ -95,6 +115,7 @@ tools/build_android_kernel.sh camera && tools/build_reload.sh k-camera
 .venv/bin/python tools/android_camera.py data            # once: an empty data disk. It replaces an older one
 .venv/bin/python tools/android_camera.py start
 .venv/bin/python tools/android_camera.py stop            # before the camera is switched off or restarted
+.venv/bin/python tools/android_camera.py rest            # ends the camera program, and the lens goes to sleep
 ```
 
 On a new data disk the status bar's program crashes about a dozen times in the first minute, then it stays up. The cause is known in part: an empty list of permissions that it does not expect.

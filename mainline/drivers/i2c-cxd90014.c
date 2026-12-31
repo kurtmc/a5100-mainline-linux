@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * I2C controller of the Sony CXD90014. The order of the register accesses is the one of Sony's own driver. It moves at most 16 bytes at a time and this driver waits for the end of
- * each piece by asking, which costs little at the speed of a touch panel.
+ * I2C controller of the Sony CXD90014. The order of the register accesses is the one of Sony's own driver. It moves at most 16 bytes at a time, and this driver sleeps as long as that takes and
+ * asks then whether it is done. The touch panel is read all the time: asking every 100 us woke a processor up 900 times a second.
  */
 #include <linux/bits.h>
 #include <linux/clk.h>
@@ -12,6 +12,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/recorder.h>
 
 #define I2C_STATUS	0x00
 #define STATUS_ERROR		BIT(5)	/* no answer, or another master won. Write it back to clear it */
@@ -36,6 +37,7 @@
 
 #define FIFO_SIZE	16
 #define CLOCK_100KHZ	0x35	/* Sony's value for slow devices */
+#define BYTE_US		88	/* a little less than the 9 clocks that a byte takes */
 
 struct cxd90014_i2c {
 	struct i2c_adapter adapter;
@@ -46,7 +48,10 @@ static int cxd90014_i2c_ready(struct cxd90014_i2c *i2c, u32 reg)
 {
 	u16 val;
 
-	return readw_poll_timeout(i2c->base + reg, val, !(val & I2C_BUSY), 10, 5000);
+	/* To sleep for so short a time costs more than to wait. */
+	if (!readw_poll_timeout_atomic(i2c->base + reg, val, !(val & I2C_BUSY), 1, 20))
+		return 0;
+	return readw_poll_timeout(i2c->base + reg, val, !(val & I2C_BUSY), 50, 5000);
 }
 
 static int cxd90014_i2c_write(struct cxd90014_i2c *i2c, u32 reg, u16 val)
@@ -73,8 +78,10 @@ static int cxd90014_i2c_piece(struct cxd90014_i2c *i2c, u16 command, u8 *buf, in
 		ret = cxd90014_i2c_write(i2c, I2C_FLAG, 1);
 	if (!ret)
 		ret = cxd90014_i2c_write(i2c, I2C_COMMAND, COMMAND_GO | command);
-	if (!ret)
+	if (!ret) {
+		fsleep(len * BYTE_US);
 		ret = readw_poll_timeout(base + I2C_FLAG, val, val & 1, 100, 30000);
+	}
 	if (!ret)
 		ret = cxd90014_i2c_ready(i2c, I2C_FLAG);
 	if (ret)
@@ -115,11 +122,12 @@ static int cxd90014_i2c_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, 
 	void __iomem *base = i2c->base;
 	int i, ret;
 
+	recorder_note(RECORDER_I2C, msgs->addr, num);
 	ret = cxd90014_i2c_write(i2c, I2C_ENABLE, 1);
 	if (!ret)
 		ret = cxd90014_i2c_ready(i2c, I2C_ENABLE);
 	if (ret)
-		return ret;
+		goto out;
 	writew(1, base + I2C_FLAG_ENABLE);
 	ret = cxd90014_i2c_write(i2c, I2C_CLOCK_HIGH, CLOCK_100KHZ);
 	if (!ret)
@@ -135,6 +143,8 @@ static int cxd90014_i2c_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, 
 	writew(1, base + I2C_FINISH);
 	writew(0, base + I2C_FLAG_ENABLE);
 	cxd90014_i2c_write(i2c, I2C_ENABLE, 0);
+out:
+	recorder_note(RECORDER_I2C | RECORDER_END, ret, 0);
 	return ret ?: num;
 }
 

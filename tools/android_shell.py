@@ -7,16 +7,24 @@ android_shell.py NAME as-shell "COMMAND"    the same as the user shell, for am a
 android_shell.py NAME screen FILE.png        save the screen
 android_shell.py NAME touch X,Y[-X,Y] [MS]   touch the emulated screen, or move the finger from one place to another (android_card.sh only)
 android_shell.py NAME wait REGEX SECONDS     wait until the log has a line that matches"""
-import json, os, re, socket, subprocess, sys, time
+import fcntl, json, os, re, socket, subprocess, sys, time
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "android")
 INIT = "$(grep -slE '^NSpid:\\s[0-9]+\\s1$' /proc/[0-9]*/status | head -1 | cut -d/ -f3)"  # the first process of Android's own namespace
+# Ends every program of another mount namespace, until none is left: one that starts while the list is read would keep the card busy.
+EMPTY = """me=$(readlink /proc/self/ns/mnt); for i in 1 2 3 4 5 6 7 8; do n=; for p in /proc/[0-9]*; do [ "$(readlink $p/ns/mnt)" != "$me" ] && readlink $p/exe > /dev/null && { n=1; kill -9 ${p#/proc/}; }; done 2> /dev/null; [ "$n" ] || break; sleep 1; done"""  # the kernel's own threads have no exe
 
 # Java programs end without a word if these are not set
 ENVIRONMENT = r"""export PATH=/system/bin:/vendor/bin $(tr "\\0" "\\n" < /proc/$(pidof zygote | cut -d" " -f1)/environ | grep -E "^(ANDROID|BOOT|DEX|SYSTEM|STAND)[A-Z0-9_]*=");"""
 
 
 def talk(path, data, end, seconds):
+    with open(path + ".turn", "w") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)  # one talk at a time: a second one would wait in the machine's queue and time out there
+        return _talk(path, data, end, seconds)
+
+
+def _talk(path, data, end, seconds):
     s = socket.socket(socket.AF_UNIX)
     s.connect(path)
     s.settimeout(0.5)

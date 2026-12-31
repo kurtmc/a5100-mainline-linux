@@ -2,6 +2,7 @@
 #include "sug.h"
 
 #include <unistd.h>
+#include <xf86drm.h>
 
 #include "drm-uapi/drm_fourcc.h"
 #include "util/disk_cache.h"
@@ -21,6 +22,9 @@ static const struct debug_named_value debug_options[] = {
    { "nir", SUG_DEBUG_NIR, "print the programs before they are translated" },
    { "draws", SUG_DEBUG_DRAWS, "print each draw, and why one was left out" },
    { "sync", SUG_DEBUG_SYNC, "wait for each job" },
+   { "lines", SUG_DEBUG_LINES, "shared pictures are always lines, to compare" },
+   { "apart", SUG_DEBUG_APART, "give the kernel each job for itself, to compare" },
+   { "translate", SUG_DEBUG_TRANSLATE, "do not take the finished programs that came with the driver, to compare" },
    DEBUG_NAMED_VALUE_END
 };
 DEBUG_GET_ONCE_FLAGS_OPTION(sug_debug, "SUG_DEBUG", debug_options, 0)
@@ -208,6 +212,11 @@ sug_screen_create(int fd, const struct pipe_screen_config *config)
 
    sug_debug = debug_get_option_sug_debug();
    screen->fd = fd;
+   drmVersionPtr version = drmGetVersion(fd);
+   bool newer = version && (version->version_major > 1 || version->version_minor >= 1);
+   screen->steps = newer && !(sug_debug & SUG_DEBUG_APART);
+   screen->tiles = newer && !(sug_debug & SUG_DEBUG_LINES);
+   drmFreeVersion(version);
    simple_mtx_init(&screen->lock, mtx_plain);
    list_inithead(&screen->unused);
    simple_mtx_init(&screen->fence_lock, mtx_plain);

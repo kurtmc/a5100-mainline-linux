@@ -6,7 +6,7 @@ camera_app_test.py NAME [CASE ..]    NAME: the machine of android_card.sh try, s
 The case "closer" turns the wheel and presses the centre button with focus by hand, and wants to see the magnifier come and go. The case "peaking" takes no photo. It looks at the screen: focus peaking has to mark the edges of live view with the distance right, and nothing with it wrong.
 "looks" chooses Creative Styles and Picture Effects, and wants to see live view lose its colour.
 The case "dmf" holds the shutter button half way with mainline/initramfs/press.c, which "input keyevent" cannot do, and turns the wheel meanwhile.
-"menu", "keys", "leave", "disp", "zebra", "touch_shutter", "sleep" and "review" ask the app what is open and set after each press (CameraActivity.dump). "buttons" presses the buttons and turns the wheel as the camera's drivers do it, with build/press.
+"menu", "keys", "leave", "disp", "zebra", "touch_shutter", "sleep", "playing" and "review" ask the app what is open and set after each press (CameraActivity.dump). "buttons" presses the buttons and turns the wheel as the camera's drivers do it, with build/press.
 "raw", "rawjpeg" and "rawrow" look at the files in the photo folder, open the photo in Playback, and delete it there.
 The cases "movie.." are in movie_test.py.
 "speed" is no test: it prints what each press costs (Meter.java)."""
@@ -200,7 +200,7 @@ CASES = {
     "medium": (pick("P", size=1), [photo(20005, 510, 350, 0, half=2)]),
     "small": (pick("P", size=2, quality=1), [photo(20005, 510, 350, 0, quality=85, half=1)]),
     "touch": (["TAP 100 300"], [photo(20005, None, 350, 0, lines=0, x=156, y=833)]),  # comes back in thousandths of live view, by way of Android's pixels of the photo
-    "far": (pick("P", focus=MF) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)]),
+    "far": (pick("P", focus=MF) + ["NAVIGATE_PREVIOUS"] * 4 + ["BACK"], [photo(20005, 510, 350, 0, distance=800)], 1, "8000 0 0 1000"),  # the subject is somewhere else
 }
 
 # What the camera is told about the focus. Case: keys, what has to be true of the photo's line "photo N focus: .."
@@ -269,7 +269,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "too-early", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -385,15 +385,18 @@ class Machine:
         return self.several("away", [], lambda: self.quickly(2, "audioplay"), 2)
 
     def service(self):
-        """Android's camera service ends while live view runs, and needs longer to come back than the app waits at first. Live view and photos come back by themselves."""
+        """Android's camera service ends while live view runs, and needs longer to come back than the app waits at first. Live view and photos come back by themselves, and a press in between is a photo as soon as it can be."""
         self.first()
         before = len(self.printed())
         self.android("i=0; while [ $i -lt 25 ]; do kill -9 $(pidof cameraserver) 2>/dev/null; i=$((i+1)); sleep 0.2; done")
+        self.key("volumedown", True, False)
         wrong = self.after([], dict(ready="true"), 20)
-        self.shell("input keyevent KEYCODE_CAMERA")
         self.come(before + 1)
+        early = len(self.printed()) - before
+        self.shell("input keyevent KEYCODE_CAMERA")
+        self.come(before + early + 1)
         photos = len(self.printed()) - before
-        return self.say("service", ([f"no live view: {wrong}"] if wrong else []) + ([f"{photos} photos instead of 1"] if photos != 1 else []))
+        return self.say("service", ([f"no live view: {wrong}"] if wrong else []) + ([f"{early} photos after a press while the service was away"] if early != 1 else []) + ([f"{photos - early} photos instead of 1"] if photos != early + 1 else []))
 
     def presets(self):
         """What a scene or HDR has chosen is shown, and no button changes it. The photographer's own choice comes back."""
@@ -443,21 +446,52 @@ class Machine:
             time.sleep(0.3)
 
     def shows(self, line, seconds):
-        """Waits inside the machine until the app says this. Asked from outside, each answer takes some seconds on a busy computer, and a photo is only shown for 5."""
+        """Waits inside the machine until the app says this. Asked from outside, each answer takes some seconds on a busy computer."""
         return "seen" in self.shell(f"end=$(($(date +%s) + {seconds * PATIENCE})); until dumpsys activity {APP}/.CameraActivity | grep -q '{line}' && echo seen; do [ $(date +%s) -gt $end ] && break; done", seconds + 10)
 
     def say(self, case, faults):
         print("BAD " if faults else "good", case, *(f"\n   {f}" for f in faults), flush=True)
         return not faults
 
-    def first(self, **settings):
+    def first(self, playback=None, **settings):
         """The app starts with these numbers as its settings, as if they had been chosen before. Without Power Save: a slow machine needs more than the minute, and the first key would only wake the app."""
-        settings = dict(powerSave=0) | settings
         self.shell(f"am force-stop {APP}")
+        if playback is not None:
+            self.save("playback", playback)
+        self.save("settings", dict(powerSave=0) | settings)
+        self.begin()
+
+    def save(self, file, settings):
         lines = "".join(f'<int name="{k}" value="{v}" />' for k, v in settings.items())
         d = f"/data/data/{APP}"
-        self.android(f"mkdir -p {d}/shared_prefs; echo '<?xml version=\"1.0\" encoding=\"utf-8\"?><map>{lines}</map>' > {d}/shared_prefs/settings.xml; chown -R $(stat -c %u:%g {d}) {d}/shared_prefs; chmod 771 {d}/shared_prefs; chmod 660 {d}/shared_prefs/settings.xml")
-        self.begin()
+        self.android(f"mkdir -p {d}/shared_prefs; echo '<?xml version=\"1.0\" encoding=\"utf-8\"?><map>{lines}</map>' > {d}/shared_prefs/{file}.xml; chown -R $(stat -c %u:%g {d}) {d}/shared_prefs; chmod 771 {d}/shared_prefs; chmod 660 {d}/shared_prefs/{file}.xml")
+        a.shell(self.name, f"pkill -9 -f '^{APP}( |$)'; true")  # Android starts the app again at once, because it is the home screen, and that process has read the old file. Another one takes its place
+
+    def saved_settings(self):
+        """The app starts with every value of every setting saved: in start number n each one has its value number n, and begins again after its last. Playback opens and closes each time. The app itself says what there is to set.
+        A slow machine starts 16 times, with 16 values out of each longer list, the first and the last among them."""
+        self.first({})
+        lists = [(file, key, [int(v) for v in values.split(", ")]) for file, key, values in re.findall(r"(settings|playback) (\w+) \[(.*?)\]", self.shell(f"dumpsys activity {APP}/.CameraActivity values"))]
+        faults, most = [] if len(lists) > 60 else [f"only {len(lists)} settings"], max(len(v) for _, _, v in lists)
+        starts = min(16, most) if PATIENCE > 2 else most
+        for n in range(starts):
+            files = dict(settings=dict(spotX=n % 3 * 500, spotY=n // 3 % 3 * 500, zone=n % 9), playback={})
+            for file, key, v in lists:
+                value = files[file][key] = v[n % len(v) if len(v) <= starts else n * (len(v) - 1) // (starts - 1)]
+                if key in ("contrast", "saturation", "sharpness", "amber", "green"):  # each style and each white balance has its own
+                    files[file] |= {f"{key}{i}": value for i in range(-1, 30)}
+            if PATIENCE > 2 and files["settings"]["powerSave"] == 10:
+                files["settings"]["powerSave"] = 60  # it would sleep before it is asked
+            self.android("logcat -b events -c")
+            self.first(files["playback"], **files["settings"])
+            wrong = self.after([], dict(ready="true"), 1) or self.after(["MEDIA_PLAY_PAUSE"], dict(open="PLAYBACK")) or self.after(["MEDIA_PLAY_PAUSE"], dict(open="PICTURE", ready="true"), 20)
+            ended = [l for l in self.android("logcat -b events -d").splitlines() if APP in l and ("am_crash" in l or "am_anr" in l)]
+            if wrong or ended:
+                faults.append(f"start {n}: {wrong} {ended[:1]}")
+            if len(faults) == 5:
+                break
+        self.first({})
+        return self.say("saved-settings", faults)
 
     def menu(self):
         self.start([])
@@ -548,15 +582,17 @@ class Machine:
         faults = []
         for end, want, by, seconds in ("", "PICTURE", 1, 12), ("right", "DIAL iso", 2, 5):  # it is shown for 5 s, and for 10 s
             self.start(pick("P", review=by) + ["CAMERA"])
-            if not self.shows("reviewing: true", 25):
+            if not self.shows("reviews: 1", 25):
                 faults.append("no photo to see")
             if end:
                 self.key(end, True, False)
             if wrong := self.after([], dict(reviewing="false", open=want), seconds):
                 faults.append(f"after {end or 'waiting'}: {wrong}")
+        taken = len(self.printed())
         self.start(pick("P", review=-1) + ["CAMERA"])
-        if self.shows("reviewing: true", 12):
-            faults.append("a photo is shown, but it is off")
+        self.come(taken + 1)
+        if wrong := self.after([], dict(unsaved="0", reviews="0"), 20):
+            faults.append(f"it is off: {wrong}")
         return self.say("review", faults)
 
     def press(self, steps, seconds=20):
@@ -584,7 +620,7 @@ class Machine:
         want("ISO, one step", open="DIAL iso", iso="100")
         self.press(f"right:{1200 * max(1, round(PATIENCE / 2))} wait=1500")
         at = int(self.look()["iso"])
-        if at < 500:
+        if at < (250 if PATIENCE > 2 else 500):  # the app leaves out what comes late
             faults.append(f"a held button only came to ISO {at}")
         self.press("half wheel=3:200 wait=300")
         want("half, then the wheel", open="PICTURE")
@@ -593,7 +629,11 @@ class Machine:
         want("four clicks", time="1/160")
         self.press("wheel=-4:200 wait=500")
         want("four clicks back", time="1/60")
-        self.press("wheel=8:15 wait=500")  # the first four count once, the others three times
+        for _ in range(5):
+            took = re.search(r"wheel: (\d+) ms", self.press("wheel=8:15 wait=500"))  # the first four count once, the others three times
+            if not took or int(took[1]) < 250:
+                break
+            self.start(pick("S"))  # that was no quick turn, the computer is busy
         want("a quick turn", time="1/2500")
         self.start(pick("A"))
         self.press("wheel=10:5 wait=500")  # faster than the screen is drawn. This list is too short for bigger steps
@@ -603,7 +643,11 @@ class Machine:
         want("the exposure held", held="true")
         time.sleep(3)
         want("and let go", held="false")
-        if (holds := re.findall(r"controls: hold (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())[-2:]) != ["1", "0"]:
+        for _ in range(round(10 * PATIENCE)):  # its lines come later than the app's answer
+            if (holds := re.findall(r"controls: hold (\d+)", open(f"{a.ROOT}/{self.name}.log", errors="replace").read())[-2:]) == ["1", "0"]:
+                break
+            time.sleep(0.5)
+        else:
             faults.append(f"the camera program heard hold {holds}")
         return self.say("buttons", faults)
 
@@ -657,6 +701,27 @@ class Machine:
         if wrong := self.after([], dict(open="DIAL iso")):
             faults.append(f"the second press: {wrong}")
         return self.say("sleep", faults)
+
+    def playing(self):
+        """Playback lies over live view. The playback button and the way back out of it bring live view again, with the same settings, and the shutter button takes a photo from there. It sleeps like the rest of the app."""
+        self.first(powerSave=60 if PATIENCE > 2 else 10, iso=400)
+        faults = []
+        for keys, want in [("MEDIA_PLAY_PAUSE", "PLAYBACK"), ("DPAD_LEFT", "PLAYBACK"), ("ZOOM_OUT", "PLAYBACK"), ("BACK", "PICTURE"), ("MEDIA_PLAY_PAUSE", "PLAYBACK"), ("MENU", "PLAYBACK"), ("MEDIA_PLAY_PAUSE", "PICTURE"), ("MENU", "MENU Camera Settings 1, Shoot Mode"), ("MEDIA_PLAY_PAUSE", "PLAYBACK")]:
+            if wrong := self.after([keys], dict(open=want, iso="400", dark="false")):
+                faults.append(f"{keys}: {wrong}")
+        time.sleep(63 if PATIENCE > 2 else 14)
+        if self.look().get("dark") != "true":
+            faults.append("playback does not sleep")
+        if wrong := self.after(["DPAD_LEFT"], dict(open="PLAYBACK", dark="false")):
+            faults.append(f"awake: {wrong}")
+        taken, files = len(self.printed()), self.saved()
+        self.shell("input keyevent KEYCODE_CAMERA")
+        self.come(taken + 1)
+        if wrong := self.after([], dict(open="PICTURE", ready="true", unsaved="0"), 20):
+            faults.append(f"after the photo: {wrong}")
+        if (photos := len(self.printed()) - taken) != 1 or self.saved() != files + 1:
+            faults.append(f"{photos} photos instead of 1, {self.saved() - files} saved")
+        return self.say("playing", faults)
 
     def speed(self):
         """What a press costs, the least of several times: other programs of the machine disturb it."""
@@ -827,7 +892,9 @@ class Machine:
         return good
 
     def lock(self):
-        """Center Lock-on AF: the centre button begins it, and it stays with what moves away."""
+        """Center Lock-on AF: the centre button begins it, and it stays with what moves away. The app also starts with it."""
+        self.first(lockOn=1)
+        starts = self.look().get("ready") == "true"
         self.drawn_face(320, 180, 40)
         self.start(pick("P", faces=-1, lockOn=1))
         time.sleep(3)
@@ -841,8 +908,8 @@ class Machine:
         photo = self.wait(r"locked (\d+) at (\d+) (\d+)", 20, begin)
         self.drawn_face()
         gone = self.wait(r"lock 1 is lost", 20, begin)
-        good = bool(began and photo and gone) and photo[1] == "1" and abs(int(photo[2]) - 687) < 30 and abs(int(photo[3]) - 600) < 45
-        print("good" if good else "BAD ", "lock", "" if good else f"began {bool(began)}, in the photo {photo and photo.groups()}, lost {bool(gone)}", flush=True)
+        good = bool(starts and began and photo and gone) and photo[1] == "1" and abs(int(photo[2]) - 687) < 30 and abs(int(photo[3]) - 600) < 45
+        print("good" if good else "BAD ", "lock", "" if good else f"starts with it {starts}, began {bool(began)}, in the photo {photo and photo.groups()}, lost {bool(gone)}", flush=True)
         return good
 
     def dmf(self):
@@ -891,8 +958,56 @@ class Machine:
             subprocess.run([sys.executable, f"{os.path.dirname(os.path.abspath(__file__))}/android_shell.py", self.name, "screen", f"{t}/s.png"], timeout=30 * PATIENCE, check=True, stdout=subprocess.DEVNULL)
             return Image.open(f"{t}/s.png").convert("RGB").getpixel((x, y))
 
+    def changed(self, new):
+        """Those of these files that are not what the camera has made"""
+        sums = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/(\S+)", self.android(f"md5sum {' '.join('/data/media/0/DCIM/Card/*MSDCF/' + k for k in new)}"))}
+        given = {k.upper(): s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
+        return [k for k in new if sums.get(k) != given[k[-4:]]]
+
+    def too_early(self):
+        """Presses while the camera takes a photo, which lasts 4 s here. Three of them are photos later, and only one if the photographer then does something else or half presses the button and lets it go."""
+        faults, press = [], "half:120 wait=20 full:60 wait=180 "
+        self.first(mode=3, time=4000000)
+        for what, steps, photos in ("six presses", press * 6, 4), ("four presses and half a press", press * 4 + "half:100 wait=200", 2), ("four presses and the wheel", press * 4 + "wheel=1 wait=200", 2):
+            before = len(self.printed())
+            self.press(steps, 40)
+            self.come(before + photos)
+            self.come(before + photos + 1)  # one too many would come now
+            if (got := len(self.printed()) - before) != photos:
+                faults.append(f"{what}: {got} photos, not {photos}")
+            if wrong := self.after([], dict(unsaved="0", ready="true", half="false"), 30):
+                faults.append(f"{what}: {wrong}")
+        return self.say("too-early", faults)
+
+    def full_card(self):
+        """The card has room for one photo with its raw picture and half of the next. The first one is whole. Nothing is left of the second, and the app says so. With room again it goes on."""
+        card, before, faults = movie_test.CARD, self.pictures(), []
+        self.first(quality=302)
+        both = sum(int(n) for n in self.beside("stat -c %s /usr/share/camera/test.*").split() if n.isdigit()) >> 10
+        self.android("logcat -c")
+        self.beside(f"truncate -s $(($(df -k {card} | tail -1 | awk '{{print $4}}') - {both + 900}))K {card}/fill; sync")
+        try:
+            self.quickly(2)
+            if wrong := self.after([], dict(unsaved="0", ready="true"), 40):
+                faults.append(f"after two photos: {wrong}")
+            new = self.pictures() - before
+            if sorted(k[-4:] for k in new) != [".DNG", ".JPG"] or len({k[:-4] for k in new}) != 1 or self.changed(new):
+                faults.append(f"files {sorted(new)}, changed {self.changed(new)}")
+            if (said := self.android("logcat -d -s a5100:E").count(": not saved")) != 1:
+                faults.append(f"said {said} times that a photo is not saved")
+            if left := self.android("ls /dev/a5100/raw; ls -A /data/media/0/DCIM/Card/*MSDCF | grep pending").split():
+                faults.append(f"left: {left}")
+        finally:
+            self.beside(f"rm -f {card}/fill")
+        self.quickly(1)
+        if not self.soon(lambda: len(self.pictures() - before) == len(new) + 2, 40):
+            faults.append(f"with room again: {sorted(self.pictures() - before)}")
+        return self.say("full-card", faults)
+
     def with_raw(self, case, quality, ends, photos=1):
         """Each photo becomes files with these ends. Playback shows them as one photo, enlarges it, and deletes all of them."""
+        # The test's pictures all have one old date, movies have the clock's: one of an earlier case would stay the last in Playback
+        self.shell("content delete --uri content://media/external/file --where \"_display_name like '%.MP4'\"")
         begin, before, faults = len(self.log()), self.pictures(), []
         types = {".DNG": "image/x-adobe-dng", ".JPG": "image/jpeg"}
         fresh = lambda: self.pictures() - before
@@ -911,15 +1026,14 @@ class Machine:
             return self.say(case, faults + [f"files {sorted(new)}"])
         if not self.soon(lambda: {(k, types[k[-4:]]) for k in new} <= set(self.types().items()), 15):
             faults.append(f"Android's list has {self.types()}")
-        sums = {k: s for s, k in re.findall(r"([0-9a-f]{32})  .*/(\S+)", self.android(f"md5sum {' '.join('/data/media/0/DCIM/Card/*MSDCF/' + k for k in new)}"))}
-        given = {k.upper(): s for s, k in re.findall(r"([0-9a-f]{32})  .*/test(\.\S+)", a.shell(self.name, "md5sum /usr/share/camera/test.*")[1])}
-        if wrong := [k for k in new if sums.get(k) != given[k[-4:]]]:
+        if wrong := self.changed(new):
             faults.append(f"changed on the way: {wrong}")
         if left := self.android("ls /dev/a5100/raw").split():
             faults.append(f"still in memory: {left}")
         # The picture in test.dng is a chart, with yellow where test.jpg is green
         want = (lambda c: min(c[:2]) > 200 > 160 > c[2]) if ".JPG" not in ends else lambda c: c[1] > 200 > 60 > max(c[0], c[2])
         self.android(f"rm -f /data/data/{APP}/shared_prefs/playback.xml")
+        self.android(f"kill -9 $(pidof {APP})")  # it keeps the settings of an earlier case in its memory
         self.shell(f"am start -W -n {APP}/.PhotosActivity > /dev/null")
         for what, keys, at in ("", "sleep 1", (150, 90)), (", enlarged", "input keyevent KEYCODE_ZOOM_IN KEYCODE_DPAD_LEFT KEYCODE_DPAD_UP; sleep 2", None):
             self.shell(keys)
@@ -969,6 +1083,7 @@ class Machine:
 if __name__ == "__main__":
     m = Machine(sys.argv[1])
     m.shell("settings put system screen_off_timeout 1800000")
+    m.android("cmd media.camera set-watchdog 0")  # an emulated camera may need longer than the 10 s after which Android ends its camera service
     m.android("; ".join(f"pm grant {APP} android.permission.{p}" for p in ("CAMERA", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO")))
     results = [m.focused(c) if c in FOCUS else m.run(c) if c in CASES else movie_test.CASES[c](m) if c in movie_test.CASES else getattr(m, c.replace("-", "_"))() for c in sys.argv[2:] or [*CASES, *FOCUS, *OTHERS, *movie_test.CASES]]
     print(f"{sum(results)} of {len(results)} good")

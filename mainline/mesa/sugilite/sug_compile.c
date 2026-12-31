@@ -43,6 +43,7 @@ struct compiler {
    const nir_shader *nir;
    struct sug_program *p;
    bool pixel, scratch;
+   bool flat;                   /* the vertex program has w = 1 everywhere */
    struct util_dynarray ins, values;
    struct part (*def)[4];
    struct cmp *cmp;             /* by value */
@@ -354,7 +355,12 @@ do_alu(struct compiler *c, const nir_alu_instr *alu)
    case nir_op_fdot2: r = dot(c, a, b, 2); break;
    case nir_op_fdot3: r = dot(c, a, b, 3); break;
    case nir_op_fdot4: r = dot(c, a, b, 4); break;
-   case nir_op_frcp: r = scalar(c, RCP, all(a.p[0])); break;
+   case nir_op_frcp: {
+      /* 1 / (1 / root(x)) is x * (1 / root(x)), without waiting for the slow unit again. With x = 0 that is 0 * infinite, which is 0 on the chip. */
+      const nir_alu_instr *root = nir_src_as_alu(alu->src[0].src);
+      r = root && root->op == nir_op_frsq ? calculate(c, MUL, all(source(c, root, 0).p[0]), all(a.p[0]), 1) : scalar(c, RCP, all(a.p[0]));
+      break;
+   }
    case nir_op_frsq: r = scalar(c, RSQ, all(a.p[0])); break;
    case nir_op_fexp2: r = scalar(c, EXP, all(a.p[0])); break;
    case nir_op_flog2: r = scalar(c, LOG, all(a.p[0])); break;
@@ -400,25 +406,28 @@ do_intrinsic(struct compiler *c, const nir_intrinsic_instr *in)
    struct ins *i;
 
    switch (in->intrinsic) {
+   case nir_intrinsic_load_barycentric_pixel: case nir_intrinsic_load_barycentric_centroid: break;   /* the chip has one way */
    case nir_intrinsic_load_input:
+   case nir_intrinsic_load_interpolated_input:
    case nir_intrinsic_load_frag_coord: {
       bool place = in->intrinsic == nir_intrinsic_load_frag_coord;
+      nir_src offset = in->src[in->intrinsic == nir_intrinsic_load_interpolated_input];
       unsigned reg, first = place ? 0 : nir_intrinsic_component(in);
-      if (!place && !nir_src_is_const(in->src[0])) { fail(c, "an input whose number is calculated"); return; }
+      if (!place && !nir_src_is_const(offset)) { fail(c, "an input whose number is calculated"); return; }
       if (c->pixel) {
-         unsigned slot = place ? VARYING_SLOT_POS : nir_intrinsic_io_semantics(in).location + nir_src_as_uint(in->src[0]);
+         unsigned slot = place ? VARYING_SLOT_POS : nir_intrinsic_io_semantics(in).location + nir_src_as_uint(offset);
          for (reg = 1; reg < c->p->inputs && c->p->slot[reg] != slot; reg++) {}
          if (reg < SUG_IO) c->p->slot[reg] = slot;
       } else
-         reg = nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]);
+         reg = nir_intrinsic_base(in) + nir_src_as_uint(offset);
       if (reg >= SUG_IO) { fail(c, "too many inputs"); return; }
       c->p->inputs = MAX2(c->p->inputs, reg + 1);
       int v = input(c, reg);
       for (unsigned k = 0; k < in->def.num_components; k++) def[k] = (struct part){ .kind = VALUE, .n = v, .c = first + k };
       if (place) {
          /* The chip gives only the depth, in v0. The vertex program sends the place on the screen, times w. */
-         struct operand at = result(v, 15), w = all(scalar(c, RCP, all(at.p[3])).p[0]);
-         a = calculate(c, MUL, at, w, 3);
+         struct operand at = result(v, 15), w = c->flat ? all(number(1)) : all(scalar(c, RCP, all(at.p[3])).p[0]);
+         a = c->flat ? at : calculate(c, MUL, at, w, 3);
          def[0] = a.p[0];
          def[1] = a.p[1];
          def[2] = (struct part){ .kind = VALUE, .n = input(c, 0), .c = 2 };
@@ -979,9 +988,10 @@ print(struct compiler *c)
 }
 
 static struct sug_program *
-compile(nir_shader *nir, struct sug_program *p, bool pixel, bool swap)
+compile(nir_shader *nir, struct sug_program *p, const struct sug_fs_key *key)
 {
-   struct compiler c = { .mem = nir, .nir = nir, .p = p, .pixel = pixel };
+   const bool pixel = key != NULL, swap = pixel && key->swap;
+   struct compiler c = { .mem = nir, .nir = nir, .p = p, .pixel = pixel, .flat = pixel && key->flat };
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    struct writer w = { .c = &c };
 
@@ -1118,6 +1128,7 @@ static const nir_shader_compiler_options options = {
    .lower_bitops = true, .lower_insert_byte = true, .lower_insert_word = true,
    .force_indirect_unrolling = nir_var_shader_in | nir_var_shader_out | nir_var_function_temp, .force_indirect_unrolling_sampler = true,
    .max_unroll_iterations = 256, .max_unroll_iterations_aggressive = 256, .no_integers = true, .max_varying_expression_cost = 2,
+   .io_options = nir_io_has_intrinsics,     /* no way back to variables, and no second round of optimizing */
 };
 
 const nir_shader_compiler_options *sug_compiler_options(void) { return &options; }
@@ -1208,7 +1219,7 @@ sug_compile_vs(void *mem, const nir_shader *nir, const struct sug_vs_key *key)
    p->slot[0] = VARYING_SLOT_POS;
    memcpy(p->slot + 1, key->slot, key->slots);
    finish(s);
-   compile(s, p, false, false);
+   compile(s, p, NULL);
    ralloc_free(s);
    return p;
 }
@@ -1228,7 +1239,7 @@ sug_compile_fs(void *mem, const nir_shader *nir, const struct sug_fs_key *key)
    p->view = p->window = -1;
    NIR_PASS(_, s, nir_lower_tex, &tex);
    finish(s);
-   compile(s, p, true, key->swap);
+   compile(s, p, key);
    ralloc_free(s);
    return p;
 }

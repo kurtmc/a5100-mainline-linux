@@ -1,13 +1,15 @@
 /*
- * serve LISTS [PICTURES] [flash=WHAT] [shutter=US]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
+ * serve LISTS [PICTURES] [flash=WHAT] [shutter=US] [cores=MASK]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
  * Live view runs while somebody asks for pictures. LISTS is a directory with the files of tools/still_replay.py, for full-size photos.
  * Photos wait for their files in a queue (queue.h), so the next one can be taken before. In between live view shows at least so many PICTURES: BETWEEN, if they are not given.
  * flash: off, as without it. up: the power chip hears that the flash is up when the photographer wants it, nothing more. charge: the flash is charged when the photographer wants it, but photos are taken without it. signal: that, and 100 signals for the pre-flash that the power chip ignores.
  * low: photos with the flash as weak as it can be. on: photos with the flash (strobe.h).
  * shutter: photos with more light than that get the electronic shutter. Without it SHUTTER_PROVED is the limit.
+ * cores: where the photos' files are made, 15 for all four cores. 7 leaves the one that follows the sensor alone.
  *
  * Five processes, six with the flash: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), the fourth looks for faces (people.h), and some more make each photo's file.
  */
+#include <signal.h>
 #include "photo.h"
 #include "glass.h"
 #include "dng.h"
@@ -24,6 +26,8 @@ static volatile struct live_shared *shared;
 static volatile struct glass *glass;
 static struct queue queue;
 static int saving;	/* the process that keeps one of the photos for HDR (hdr.h) */
+static struct { unsigned int number; struct live_wish photo; struct exif details; int parts, process; } taking;	/* the photo that is taken now. parts: more of them follow for the same file */
+static unsigned int file_cores = 15;	/* this process goes before all others on its core, so it loses nothing to them there */
 
 static void folder_prepare(int shutter)
 {
@@ -93,11 +97,11 @@ static void copier(volatile int *copy)
 	int lighter;
 
 	use_cores(7);
-	for (;; usleep(*copy ? 0 : 1000)) {
+	for (;;) {
 		unsigned int next = shared->newest + 1, count;
 
-		if (!*copy)
-			continue;
+		while (!*copy)
+			sleep_while(copy, 0);
 		__sync_synchronize();
 		ready = now_us();
 		to = (unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE);
@@ -105,8 +109,10 @@ static void copier(volatile int *copy)
 		shared->picture_us[next % LIVE_PICTURES] = ready;
 		lighter = copy[1];
 		__sync_synchronize();
-		if (!lighter)
+		if (!lighter) {
 			shared->newest = next;
+			wake(&shared->newest);
+		}
 		*copy = 0;
 		follow(to);
 		if (!glass->searching)	/* one search looks at one thing */
@@ -118,6 +124,7 @@ static void copier(volatile int *copy)
 			copy_lighter(to, lighter);
 			__sync_synchronize();
 			shared->newest = next;
+			wake(&shared->newest);
 		}
 		glass->picture_at = ready;
 		__sync_synchronize();
@@ -129,18 +136,19 @@ static void copier(volatile int *copy)
 static void looker(void)
 {
 	static struct face_finder finder;
-	unsigned int missed = 0, last = 0, spent = 0, looks = 0;
+	struct live_face face[LIVE_FACES];
+	unsigned int missed = 0, last = 0, spent = 0, looks = 0, n = 0;
 
 	use_cores(7);
 	syscall(__NR_setpriority, 0 /* PRIO_PROCESS */, 0, 15);
 	faces_prepare(&finder);
 	for (;; usleep(FACES_EVERY)) {
 		struct live_wish wish = *(const struct live_wish *)&shared->wish;
-		struct live_face face[LIVE_FACES];
-		unsigned int number = shared->newest, begin = now_us(), n;
+		unsigned int number = shared->newest, begin = now_us();
 
 		if (!wish.faces || wish.closer > 1) {	/* or it is only a part of the picture */
 			people_forget(&shared->state);
+			finder.again = 0;
 			continue;
 		}
 		if (number == last || glass->resting || glass->searching)	/* there is no new picture, or it is not sharp */
@@ -149,7 +157,11 @@ static void looker(void)
 		faces_read(&finder, (const unsigned int *)((const char *)shared + LIVE_START + number % LIVE_PICTURES * 640 * 360 * 2));
 		if (shared->newest - number >= LIVE_PICTURES - 1)	/* a new one was written over it meanwhile */
 			continue;
-		n = faces_find(&finder, face);
+		if (!faces_same(&finder)) {
+			n = faces_find(&finder, face);
+			if (n < shared->state.faces)	/* is a face really gone? */
+				finder.again = 0;
+		}
 		people_seen(&shared->state, &wish, face, n, &missed);
 		spent += now_us() - begin;
 		if (++looks % 256 == 0) {
@@ -164,7 +176,6 @@ static int hdr_deliver(void)
 {
 	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
 
-	use_cores(7);
 	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
 		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
 	hdr_keep(p);
@@ -186,30 +197,30 @@ static const unsigned int *raw_keep(void)
 /* Makes the file of a photo, after those of the photos before it. */
 static int deliver(unsigned int number, const struct exif *e, const struct live_wish *w, volatile struct place *place)
 {
-	unsigned char *file = room(JPEG_ROOM);
 	const unsigned int *raw = w->raw ? raw_keep() : 0;
-	unsigned int begin = now_us(), size, at = 0, lines = w->lines == LINES_16_9 ? w->lines : HEIGHT;
+	unsigned int begin = now_us(), size, at, lines = w->lines == LINES_16_9 ? w->lines : HEIGHT;
+	struct target file = { .room = JPEG_ROOM };
 	static struct style style;
-	char name[40];
-	int fd;
+	const unsigned char *jpeg;
+	char name[40], new[40];	/* new: the next photo's file can begin before this one is finished */
 
+	snprintf(new, sizeof(new), FOLDER "/new-%u", number % LIVE_PHOTOS);
+	file.file = open(new, O_RDWR | O_CREAT | O_TRUNC, 0644);
 	photo_style = style_make(&style, w) ? &style : 0;
-	use_cores(7);
 	snprintf(name, sizeof(name), FOLDER "/raw/%u.dng", number % LIVE_PHOTOS);
 	unlink(name);
-	size = picture_jpeg(file, JPEG_ROOM, w->quality ? w->quality : 95, e, lines, w->raw == RAW_ALONE ? 1 : w->half <= 2 ? w->half : 0, place);
-	fd = open(FOLDER "/new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	for (int n; at < size && (n = write(fd, file + at, size - at)) > 0;)
-		at += n;
-	close(fd);
-	printf("photo %u: %u of %u bytes, finished after %u ms, %s\n", number, at, size, (now_us() - begin) / 1000, place->leave ? "from a copy" : "without a copy");
+	size = file.file > 0 ? picture_file(&file, w->quality ? w->quality : 95, e, lines, w->raw == RAW_ALONE ? 1 : w->half <= 2 ? w->half : 0, place) : 0;
+	printf("photo %u: %u bytes, finished after %u ms, %s\n", number, size, (now_us() - begin) / 1000, place->leave ? "from a copy" : "without a copy");
 	snprintf(name, sizeof(name), FOLDER "/photo-%u.jpg", number % LIVE_PHOTOS);
-	if (!size || at < size || syscall(__NR_rename, FOLDER "/new", name))
+	if (!size || syscall(__NR_rename, new, name)) {
+		unlink(new);
 		return 1;
+	}
 	if (!w->raw)
 		return 0;
 	begin = now_us();
-	at = raw ? dng_write(FOLDER "/raw/new", raw, e, photo_used.white, photo_used.beyond, lines, file, size) : 0;
+	jpeg = mmap(0, size, PROT_READ, MAP_SHARED, file.file, 0);
+	at = raw && jpeg != MAP_FAILED ? dng_write(FOLDER "/raw/new", raw, e, photo_used.white, photo_used.beyond, lines, jpeg, size) : 0;
 	printf("photo %u: %u bytes with the raw picture, made in %u ms\n", number, at, (now_us() - begin) / 1000);
 	snprintf(name, sizeof(name), FOLDER "/raw/%u.dng", number % LIVE_PHOTOS);
 	if (at && !syscall(__NR_rename, FOLDER "/raw/new", name))
@@ -321,6 +332,28 @@ static void tell(struct live *l)
 		s->bars[i] = bars[i];
 }
 
+/* Called just before a photo is taken, when all is known about it but the picture. With the flash after it */
+static void taking_begin(void)
+{
+	static volatile int *answers;	/* each process has its own: one that is late must not take the next photo for its own */
+	static unsigned int count;
+	volatile struct place *place = taking.parts ? 0 : queue_next(&queue);
+
+	if (!answers)
+		answers = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	photo_file.done = answers + count++ % 64;
+	*photo_file.done = 0;
+	use_cores(file_cores);
+	taking.process = fork();
+	if (!taking.process) {
+		while (!*photo_file.done)
+			sleep_while(photo_file.done, 0);
+		__sync_synchronize();
+		exit(*photo_file.done != 1 ? 1 : taking.parts ? hdr_deliver() : deliver(taking.number, &taking.details, &taking.photo, place));
+	}
+	use_cores(8);
+}
+
 /* A photo waits while the lens looks for the focus, and before that until the lens has heard that it should: the service writes the wish first and then asks for the photo. */
 static int focus_awaited(void)
 {
@@ -328,18 +361,32 @@ static int focus_awaited(void)
 	return glass->searching || ((shared->able & ABLE_FOCUS) && shared->state.focus_number != shared->wish.focus_start);
 }
 
+/*
+ * SIGTERM: live view stops as if nobody looked any more, the files of all photos get ready, the lens goes to sleep.
+ * It is asked for between the photos and interrupts nothing, or a sleep that times the shutter would be too short. "killall serve" also reaches the other processes, which wait for this one to end them.
+ */
+static int ending(void)
+{
+	unsigned long waits[2] = { 0 };
+
+	return !syscall(__NR_rt_sigpending, waits, 8) && waits[0] >> (SIGTERM - 1) & 1;
+}
+
 int main(int argc, char **argv)
 {
 	unsigned int heard = 0, seen = 0, asked = 0, number = 0, since = 0, wished = 0, wanted = 0, faces = 0, between = BETWEEN;
 	static struct photo_lists lists;
-	static struct exif details;
 	static struct live l;
 	static struct live_wish wish, photo;
-	volatile struct place *place;
-	int running = 0, process, status;
+	int running = 0, status;
 	int parts = 0;	/* photos still to take for the one that is wanted: hdr.h */
-	int flash = STROBE_OFF, tried = 0, again;
+	int flash = STROBE_OFF, tried = 0, again, others[4], count = 0;
+	static const unsigned long term[2] = { 1ul << (SIGTERM - 1) };
 
+	if (argc > 2 && !strncmp(argv[argc - 1], "cores=", 6))
+		file_cores = strtoul(argv[--argc] + 6, 0, 10) & 15;
+	if (!file_cores)
+		return 2;
 	if (argc > 2 && !strncmp(argv[argc - 1], "shutter=", 8)) {	/* for tries on the camera, see SHUTTER_PROVED */
 		shutter_longest = strtoul(argv[--argc] + 8, 0, 10);
 		if (shutter_longest > SHUTTER_MOST)
@@ -365,13 +412,14 @@ int main(int argc, char **argv)
 	if (flash >= STROBE_LOW && lists.shutter.count)
 		shared->able |= ABLE_FLASH;
 	queue_begin(&queue);
-	if (!fork())
+	syscall(__NR_rt_sigprocmask, SIG_BLOCK, term, 0, 8);
+	if (!(others[count++] = fork()))
 		copier(l.copy);
-	if (!fork())
+	if (!(others[count++] = fork()))
 		glass_work((struct glass *)glass, shared);
-	if (!fork())
+	if (!(others[count++] = fork()))
 		looker();
-	if (flash && !fork())
+	if (flash && !(others[count++] = fork()))
 		strobe_work(shared);
 	use_cores(8);
 	follow_first();
@@ -389,7 +437,7 @@ int main(int argc, char **argv)
 			faces = shared->state.faces_looked;
 			people_meter(&l.meter.zones, wish, &shared->state);
 		}
-		if (shared->wanted != seen) {
+		if (shared->wanted != seen && !ending()) {
 			seen = shared->wanted;
 			asked = now_us();
 			if (!running) {
@@ -413,6 +461,8 @@ int main(int argc, char **argv)
 		}
 		queue_step(&queue, shared);
 		if (!running) {
+			if (ending())
+				break;
 			usleep(10000);
 			continue;
 		}
@@ -451,6 +501,7 @@ int main(int argc, char **argv)
 		hdr.left = --parts;
 		printf("photo %u waited %u ms\n", number, (now_us() - wanted) / 1000);
 		shared->photo_began = number;
+		wake(&shared->newest);	/* whoever waits for a picture waits no longer */
 		strobe_plan(&l, &photo, shared);
 		aperture_wait(&l, &photo);
 		glass->resting = 1;
@@ -460,8 +511,21 @@ int main(int argc, char **argv)
 			glass->resting = 1;
 		}
 		live_stop(&l);
-		status = photo_take_automatic(&l, &lists, &photo, &details) & 3;
+		taking.number = number;
+		taking.photo = photo;
+		taking.parts = parts;
+		taking.process = 0;
+		photo_file.begin = taking_begin;
+		status = photo_take_automatic(&l, &lists, &photo, &taking.details) & 3;
+		photo_file.begin = 0;
 		again = strobe_after(&l, status & 1);
+		if (!taking.process && !status && !again) {
+			taking_begin();
+			*photo_file.done = 1;
+			wake(photo_file.done);
+		} else if (taking.process > 0 && (status || again)) {
+			waitpid(taking.process, 0, 0);	/* it ends at once, and the next photo does not wait for it */
+		}
 		if (strobe->broken) {
 			strobe_give_up(shared);
 			lists.shutter.count = 0;	/* and so the electronic curtains */
@@ -473,24 +537,23 @@ int main(int argc, char **argv)
 			glass->resting = 0;
 			continue;
 		}
-		use_cores(15);	/* on this core the new process would never get a turn */
 		if (!status && parts) {	/* it stays where it is until its process ends */
-			saving = fork();
-			if (!saving)
-				exit(hdr_deliver());
+			saving = taking.process;
 		} else {
-			parts = 0;
 			shared->photo_taken = number;
-			place = queue_next(&queue);
-			process = status ? 0 : fork();
-			if (!status && !process)
-				exit(deliver(number, &details, &photo, place));
-			queue_add(&queue, process);
+			queue_add(&queue, status ? 0 : taking.process);
+			parts = 0;
 			hdr_end();	/* the new process has its own hold on the other two */
 		}
-		use_cores(8);
 		since = wished = l.corrected;
 		live_begin(&l);
 		glass->resting = parts > 0;	/* all photos for HDR with the same focus */
 	}
+	glass->leaving = 1;
+	for (since = now_us(); !glass->left && now_us() - since < 6000000;)
+		usleep(10000);
+	printf("the lens %s\n", glass->left == 1 ? "sleeps" : glass->left == 3 ? "is not there" : "does not sleep");
+	while (count)
+		kill(others[--count], SIGKILL);
+	return 0;
 }

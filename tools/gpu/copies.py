@@ -29,7 +29,7 @@ if __name__ == '__main__':
     random.seed(1); camera = gpu.Camera(); base = camera.place(); bad = 0; known = [(64, 32)] * 3
     for to_tiles in (0, 1):
         print('lines to tiles' if to_tiles else 'tiles to lines')
-        for size in [(w, 32) for w in (640, 128, 112, 96, 80, 64, 48, 32, 16)] + [(32, h) for h in (8, 16, 24, 40)] + [(72, 32), (8, 32)]:
+        for size in [(w, 32) for w in (640, 128, 112, 96, 80, 64, 48, 32, 16)] + [(32, h) for h in (8, 16, 24, 40)] + [(640, h) for h in (8, 16, 24, 320)] + [(72, 32), (8, 32)]:
             r = ask(camera, base, [size] + known, to_tiles); fine = r == (['refused'] + ['not run'] * 3 if size[0] % 16 else ['good'] * 4); bad += not fine
             print('  %4dx%-3d %-8s after it: %s%s' % (*size, r[0], ' '.join(r[1:]), '' if fine else '   <-- NOT AS EXPECTED'))
     print('as expected' if not bad else f'{bad} not as expected'); sys.exit(bad > 0)

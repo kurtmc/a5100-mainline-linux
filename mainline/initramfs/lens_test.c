@@ -102,6 +102,24 @@ int main(int argc, char **argv)
 		CHECK(l.bad <= (getenv("LEAVES") ? 2 : 0) && (getenv("LEAVES") || sim_03 + 6 > l.pictures), "%u damaged, %u of %u answered\n", l.bad, sim_03, l.pictures);
 	else
 		CHECK(l.bad > 3, "no damage seen\n");
+	if (!getenv("LEAVES")) {	/* the program ends and begins again: with the lens asleep nobody cuts its supply */
+		unsigned int cuts = sim_cuts, left = 0;
+
+		if (getenv("TIRED"))	/* it reports a fault to everything, only a cut would help. That is for the next start */
+			lens = STUCK;
+		syncs = 0; run(300);
+		for (int i = 0; i < 4000 && !(left = lens_leaves(&l)); i++) {
+			lens_step(&l, 0);
+			sim_time(10010);
+		}
+		CHECK(left == (getenv("TIRED") ? 2 : 1), "the lens says %u at the end\n", left);
+		CHECK(sim_cuts == cuts, "%u cuts at the end\n", sim_cuts - cuts);
+		CHECK(getenv("TIRED") || lens == OFF, "the lens is not asleep: %d\n", lens);
+		sim_time(5000000);
+		lens_begin(&l);
+		sim_sync = now; syncs = 1; run(8000);
+		CHECK(l.state == LENS_RUNS && sim_cuts == cuts + (getenv("TIRED") || getenv("SLOW")), "the next start: state %d, %u cuts\n", l.state, sim_cuts - cuts);
+	}
 	printf("%s: ready after %u ms, try %u; %u pictures, %u and %u answers, %u damaged, %u without; %u steps, the longest has %u accesses\n", bad ? "BAD" : "good", start, l.tries, l.pictures, sim_03, sim_04, l.bad, l.lost, steps, worst);
 	return !!bad;
 }

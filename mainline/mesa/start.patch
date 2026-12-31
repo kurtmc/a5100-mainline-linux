@@ -1,0 +1,138 @@
+--- a/src/util/u_idalloc.c
++++ b/src/util/u_idalloc.c
+@@ -282,8 +282,11 @@
+    static_assert(IS_POT_NONZERO(ARRAY_SIZE(buf->segment)),
+          "buf->segment[] must have a power of two number of elements");
+ 
+-   for (unsigned i = 0; i < ARRAY_SIZE(buf->segment); i++)
+-      util_idalloc_init(&buf->segment[i], 1);
++   /* Nothing is allocated before it is used. A context has 17 of these tables
++    * with 1024 segments each. An allocation for each one took more time than
++    * everything else in the start of a context, and half a megabyte.
++    */
++   memset(buf, 0, sizeof(*buf));
+ }
+ 
+ void
+--- a/src/util/u_idalloc.h
++++ b/src/util/u_idalloc.h
+@@ -114,10 +114,10 @@
+  *
+  * If the last ID is allocated:
+  * - "util_idalloc" occupies 512 MB of virtual memory
+- * - "util_idalloc_sparse" occupies only 512 KB of virtual memory
++ * - "util_idalloc_sparse" occupies only 8 MB of virtual memory
+  */
+ struct util_idalloc_sparse {
+-   struct util_idalloc segment[1024];
++   struct util_idalloc segment[64];     /* 1 KB in each table */
+ };
+ 
+ #define UTIL_IDALLOC_MAX_IDS_PER_SEGMENT(buf) \
+--- a/src/compiler/glsl/builtin_functions.cpp
++++ b/src/compiler/glsl/builtin_functions.cpp
+@@ -87,6 +87,7 @@
+ #include <math.h>
+ #include "builtin_functions.h"
+ #include "util/hash_table.h"
++#include "util/u_debug.h"
+ #include "util/u_ycbcr.h"
+ 
+ #ifndef M_PIf
+@@ -1783,6 +1784,55 @@
+    func(&glsl_type_builtin_bvec3, ##__VA_ARGS__), \
+    func(&glsl_type_builtin_bvec4, ##__VA_ARGS__)
+ 
++/*
++ * The driver in this tree has OpenGL ES 2 only. Its programs know these
++ * functions and no others. All of them together take 9 million instructions in
++ * every process that compiles a shader, these a seventh of that.
++ */
++static constexpr const char *es2_functions[] = {
++   "radians", "degrees", "sin", "cos", "tan", "asin", "acos", "atan", "pow",
++   "exp", "log", "exp2", "log2", "sqrt", "inversesqrt", "abs", "sign", "floor",
++   "ceil", "fract", "mod", "min", "max", "clamp", "mix", "step", "smoothstep",
++   "length", "distance", "dot", "cross", "normalize", "faceforward", "reflect",
++   "refract", "matrixCompMult", "lessThan", "lessThanEqual", "greaterThan",
++   "greaterThanEqual", "equal", "notEqual", "any", "all", "not", "texture2D",
++   "texture2DProj", "texture2DLod", "texture2DProjLod", "textureCube",
++   "textureCubeLod",
++   /* extensions */
++   "texture2DLodEXT", "texture2DProjLodEXT", "textureCubeLodEXT",
++   "texture2DGradEXT", "texture2DProjGradEXT", "textureCubeGradEXT",
++   "shadow2DEXT", "shadow2DProjEXT", "texture3D", "texture3DProj",
++   "texture3DLod", "texture3DProjLod", "dFdx", "dFdy", "fwidth",
++};
++
++static constexpr bool
++is_es2_function(const char *name)
++{
++   for (const char *known : es2_functions) {
++      unsigned i = 0;
++      while (name[i] && name[i] == known[i])
++         i++;
++      if (name[i] == known[i])
++         return true;
++   }
++   return false;
++}
++
++static bool
++all_functions()
++{
++   static const bool all = debug_get_bool_option("SUG_ALL_FUNCTIONS", false);
++   return all;
++}
++
++/* The arguments make the signatures, which is the work. */
++#define add_function(name, ...) \
++   do { \
++      constexpr bool known = is_es2_function(name); \
++      if (known || all_functions()) \
++         add_function(name, __VA_ARGS__); \
++   } while (0)
++
+ /**
+  * Create ir_function and ir_function_signature objects for each
+  * intrinsic.
+@@ -1938,7 +1988,8 @@
+                                            ir_intrinsic_atomic_counter_comp_swap),
+                 NULL);
+ 
+-   add_image_functions(false);
++   if (all_functions())
++      add_image_functions(false);
+ 
+    add_function("__intrinsic_memory_barrier",
+                 _memory_barrier_intrinsic(shader_image_load_store,
+@@ -5637,7 +5688,8 @@
+                 _mid3(shader_trinary_minmax, &glsl_type_builtin_uvec4),
+                 NULL);
+ 
+-   add_image_functions(true);
++   if (all_functions())
++      add_image_functions(true);
+ 
+    add_function("memoryBarrier",
+                 _memory_barrier("__intrinsic_memory_barrier",
+@@ -6077,6 +6129,8 @@
+ #undef FIU2_MIXED
+ }
+ 
++#undef add_function
++
+ void
+ builtin_builder::add_function(const char *name, ...)
+ {
+--- a/src/compiler/glsl/builtin_variables.cpp
++++ b/src/compiler/glsl/builtin_variables.cpp
+@@ -1033,7 +1033,8 @@
+       add_uniform(int_t, GLSL_PRECISION_LOW, "gl_NumSamples");
+    add_uniform(type("gl_DepthRangeParameters"), "gl_DepthRange");
+ 
+-   for (unsigned i = 0; i < VARYING_SLOT_VAR0; i++) {
++   /* Only for fixed functions, which OpenGL ES 2 does not have */
++   for (unsigned i = 0; i < VARYING_SLOT_VAR0 && !state->es_shader; i++) {
+       char name[128];
+ 
+       snprintf(name, sizeof(name), "gl_CurrentAttribFrag%uMESA", i);

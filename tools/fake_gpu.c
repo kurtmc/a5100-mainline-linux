@@ -3,6 +3,7 @@
  * One half of the SUGILITE chip for its driver in an emulated machine, where the registers are plain memory: fake_gpu REGISTERS DISTRIBUTOR INTERRUPT.
  * It sees that a job was started, passes it on to tools/fake_gpu_host.c outside, which works in the memory of the machine, and raises the interrupt.
  */
+#include <sched.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -31,6 +32,8 @@ int main(int argc, char **argv)
 	reg = map(strtoul(argv[1], 0, 0), 0x6000); gic = map(strtoul(argv[2], 0, 0), 0x1000);
 	reg[0x5000 / 4] = 0;
 	puts("fake chip ready"); fflush(stdout);
+	if (sched_setscheduler(0, SCHED_FIFO, &(struct sched_param){ .sched_priority = 98 }))	/* a chip needs no processor, so busy programs must not slow it down */
+		perror("priority");
 	for (;; usleep(100))
 		for (int i = 0; i < 3; i++) {
 			value = reg[part[i].start / 4];

@@ -8,7 +8,7 @@ final class Viewing {
     static final int FACTS = 0, TONES = 1, PLAIN = 2;
     final Setting which, interval, repeat, first, shown, across;
     private final SharedPreferences saved;
-    private final Setting[] all;
+    final Setting[] all;
 
     Viewing(Context c) {
         saved = c.getSharedPreferences("playback", Context.MODE_PRIVATE);

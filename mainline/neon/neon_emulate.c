@@ -15,6 +15,7 @@
 #include <linux/mm.h>
 #include <linux/moduleparam.h>
 #include <linux/percpu.h>
+#include <linux/recorder.h>
 #include <linux/seq_file.h>
 #include <linux/file.h>
 #include <asm/opcodes.h>
@@ -26,6 +27,8 @@
 static bool neon_emulating __ro_after_init;
 static bool neon_profile;
 module_param_named(profile, neon_profile, bool, 0644);
+static bool neon_short = true;
+module_param_named(quick, neon_short, bool, 0644);	/* neon.quick=0: to compare */
 
 #define NEON_SLOT 128
 #define NEON_SLOTS 16384
@@ -73,7 +76,7 @@ void neon_setup_mm(void)
 	set_tpuser(neon_home(current, current->mm));
 }
 
-struct neon_counts { unsigned long traps, instructions, unknown, divides; };
+struct neon_counts { unsigned long traps, instructions, unknown, divides, quick; };
 static DEFINE_PER_CPU(struct neon_counts, neon_counts);
 
 /* VFP instructions of our own, on d0 to d2 while the unit belongs to nobody. */
@@ -189,6 +192,7 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 	u32 i = thumb ? neon_from_thumb(insn) : insn, first = insn;
 	int rc = 0;
 
+	recorder_trap(start);
 	vfp_sync_hwstate(ti);
 	vfp_flush_hwstate(ti);
 	neon_upper_load(v);
@@ -240,6 +244,7 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 #endif
 	this_cpu_inc(neon_counts.traps); this_cpu_add(neon_counts.instructions, count);
 	vfp_state_release();
+	recorder_trap(0);
 	if (neon_profile && count) { unsigned long now = regs->ARM_pc; regs->ARM_pc = start; neon_note(regs, first, count); regs->ARM_pc = now; }
 	if (rc == NEON_FAULT) {
 		arm_notify_die("NEON emulation", regs, SIGSEGV, SEGV_MAPERR, (void __user *)regs->uregs[i >> 16 & 15], 0, 0);
@@ -252,6 +257,75 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 		return -ENOEXEC;
 	}
 	return 0;
+}
+
+/*
+ * 94 of 100 traps on the camera are a double that Android's compiled code moves through d16 to d31: vldr, vstr, and vmov from or to two registers. Those have
+ * their home in the program's memory, so nobody needs the VFP unit for them. do_undefinstr() asks here first. False: neon_emulate() has to look at it.
+ */
+bool neon_quick(struct pt_regs *regs, u32 insn);
+bool neon_quick(struct pt_regs *regs, u32 insn)
+{
+	unsigned long home = get_tpuser(), count = 0;
+	bool thumb = thumb_mode(regs);
+	unsigned int flags;
+
+	if (!neon_emulating || !neon_short || neon_profile || !home || !current->mm->context.neon || !access_ok((void __user *)home, NEON_SLOT) || (thumb && regs->ARM_cpsr & PSR_IT_MASK)) return false;
+	recorder_trap(regs->ARM_pc);
+	flags = uaccess_save_and_enable();
+	for (;;) {
+		unsigned long pc = regs->ARM_pc, d, at;
+		u32 low = 0, high = 0, next = 0;
+		int bad = 0;
+
+		if ((insn & 0xff600f00) == 0xed400b00) {
+			int rn = insn >> 16 & 15;
+
+			at = rn < 15 ? regs->uregs[rn] : thumb ? (pc + 4) & ~3 : pc + 8;
+			at += insn & BIT(23) ? (insn & 255) * 4 : -(insn & 255) * 4;
+			if (!access_ok((void __user *)at, 8)) break;
+			d = home + (insn >> 12 & 15) * 8;
+			if (insn & BIT(20)) swap(at, d);	/* from d to at */
+			__get_user_asm_word(low, d, bad, TUSER());
+			__get_user_asm_word(high, d + 4, bad, TUSER());
+			if (bad) break;
+			__put_user_asm_word(low, at, bad, TUSER());
+			__put_user_asm_word(high, at + 4, bad, TUSER());
+		} else if ((insn & 0xffe00ff0) == 0xec400b30 && (insn & 0xf000) != 0xf000 && (insn & 0xf0000) != 0xf0000) {
+			unsigned long *r = &regs->uregs[insn >> 12 & 15], *r2 = &regs->uregs[insn >> 16 & 15];
+
+			d = home + (insn & 15) * 8;
+			if (insn & BIT(20)) {
+				__get_user_asm_word(low, d, bad, TUSER());
+				__get_user_asm_word(high, d + 4, bad, TUSER());
+				if (bad) break;
+				*r = low; *r2 = high;
+			} else {
+				__put_user_asm_word(*r, d, bad, TUSER());
+				__put_user_asm_word(*r2, d + 4, bad, TUSER());
+			}
+		} else {
+			break;
+		}
+		if (bad) break;	/* neon_emulate() does it again and tells the program */
+		regs->ARM_pc = pc += 4;
+		if (++count == 64 || !access_ok((void __user *)pc, 4)) break;
+		/* One trap in three has another one of these behind it. */
+		if (thumb) {
+			__get_user_asm_half(low, pc, bad, TUSER());
+			if (bad || (low & 0xfe00) != 0xec00) break;
+			__get_user_asm_half(next, pc + 2, bad, TUSER());
+			insn = low << 16 | next;
+		} else {
+			__get_user_asm_word(insn, pc, bad, TUSER());
+		}
+		if (bad) break;
+	}
+	uaccess_restore(flags);
+	recorder_trap(0);
+	if (!count) return false;
+	this_cpu_inc(neon_counts.traps); this_cpu_inc(neon_counts.quick); this_cpu_add(neon_counts.instructions, count);
+	return true;
 }
 
 /* The divide instructions, which the Cortex-A5 does not have either. */
@@ -283,9 +357,9 @@ static int neon_stats_show(struct seq_file *m, void *unused)
 	for_each_possible_cpu(cpu) {
 		struct neon_counts *c = per_cpu_ptr(&neon_counts, cpu);
 
-		sum.traps += c->traps; sum.instructions += c->instructions; sum.unknown += c->unknown; sum.divides += c->divides;
+		sum.traps += c->traps; sum.instructions += c->instructions; sum.unknown += c->unknown; sum.divides += c->divides; sum.quick += c->quick;
 	}
-	seq_printf(m, "traps %lu instructions %lu unknown %lu divides %lu\n", sum.traps, sum.instructions, sum.unknown, sum.divides);
+	seq_printf(m, "traps %lu instructions %lu unknown %lu divides %lu quick %lu\n", sum.traps, sum.instructions, sum.unknown, sum.divides, sum.quick);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(neon_stats);

@@ -20,6 +20,7 @@
 #include "../android/camera/decide.h"
 #include "scene.h"
 #include "zones.h"
+#include "wait.h"
 
 #define READER		0xf3441200
 #define READER_ON	3
@@ -305,6 +306,7 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 		if (small && l->copy) {
 			__sync_synchronize();
 			*l->copy = 1;
+			wake(l->copy);
 		}
 		m->doing = small ? COPYING : REST;
 	} else if (m->doing == COPYING && !(l->copy && *l->copy)) {

@@ -11,6 +11,7 @@ own=$(cat /sys/module/g_serial/parameters/enable 2>/dev/null)
 [ "$own" = N ] && echo 45 > /tmp/left	# USB without g_serial, see below. If it fails nobody can talk to the camera, and it restarts after 15 minutes. tools/camsh.py sets this back when it connects
 grep -q 'ILCE-5100' /proc/device-tree/model 2>/dev/null && while left=$(cat /tmp/left); [ "${left:-1}" -gt 0 ]; do
 	mem w 0xf2402004 0x10	# restart the loader's 90 s watchdog
+	{ echo > /sys/module/recorder/parameters/fed; } 2>/dev/null	# mainline/mach/recorder.c says in its record when this stops
 	echo $((${left:-1} - 1)) > /tmp/left
 	sleep 20
 done &

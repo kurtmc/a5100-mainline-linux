@@ -14,12 +14,15 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { CONCAT = 0x1844e0, TRANSLATE = 0x1845ec, MAP44 = 0x1847d0, MAP33 = 0x18d030 };
+enum { CONCAT = 0x1844e0, TRANSLATE = 0x1845ec, MAP44 = 0x1847d0, MAP33 = 0x18d030, INVERTED = 0x184d8a, INTERSECT = 0x1d7b20, BYTES = 0x15b3b0, COLOUR = 0x15b370 };
 struct rect { float l, t, r, b; };
 struct m33 { float m[9]; int32_t type; };
 typedef float *concat_t(float *, const float *, const float *);
 typedef float *__attribute__((pcs("aapcs"))) translate_t(float *, float, float, float);	/* Android passes numbers in the ordinary registers */
 typedef void map44_t(struct rect *, const float *, const struct rect *);
+typedef float __attribute__((pcs("aapcs"))) invert_t(const float *, float *);
+typedef int intersect_t(struct rect *, const struct rect *);
+typedef uint32_t bytes_t(const float *);
 typedef int map33_t(const struct m33 *, struct rect *, const struct rect *, int clip);
 
 static const char *slots[1 << 16];
@@ -70,6 +73,15 @@ static uint8_t *load(const char *path)
 }
 #define F(lib, type, at) ((type *)((lib) + (at) + 1))
 
+/* Where the call at this place goes. The original of a function that is only replaced where it is called is still there. */
+static uint32_t called(const uint8_t *lib, uint32_t at)
+{
+	const uint16_t *p = (const uint16_t *)(lib + at);
+	uint32_t s = p[0] >> 10 & 1, i1 = !((p[1] >> 13 & 1) ^ s), i2 = !((p[1] >> 11 & 1) ^ s);
+
+	return at + 4 + ((int32_t)(s << 31 | i1 << 30 | i2 << 29 | (p[0] & 0x3ff) << 19 | (p[1] & 0x7ff) << 8) >> 7);
+}
+
 static uint32_t seed = 1;
 static uint32_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; return seed ^= seed << 5; }
 static int strange;	/* also numbers that are infinite or none at all */
@@ -95,7 +107,7 @@ static struct rect rect(void)
 	if (rnd() & 1) { float x; if (r.l > r.r) x = r.l, r.l = r.r, r.r = x; if (r.t > r.b) x = r.t, r.t = r.b, r.b = x; }
 	return r;
 }
-static int bad[4], good[4], notnumber, zero;
+static int bad[7], good[7], notnumber, zero;
 static void compare(int what, const float *a, const float *b, int n, const float *in, int m)
 {
 	int same = 1;
@@ -165,9 +177,20 @@ int main(int argc, char **argv)
 		p = q = r;	/* in place */
 		F(A, map33_t, MAP33)(&m, &p, &p, clip); F(B, map33_t, MAP33)(&n, &q, &q, clip);
 		compare(3, &p.l, &q.l, 4, in, 20);
+		float a[17] = {0}, b[17] = {0};
+		a[16] = F(A, invert_t, called(A, INVERTED))(in, a); b[16] = F(B, invert_t, called(B, INVERTED))(in, b);
+		compare(4, a, b, 17, in, 16);
+		struct rect other = rect(), first = r, second = r;
+		a[0] = F(A, intersect_t, INTERSECT)(&first, &other) & 255; b[0] = F(B, intersect_t, INTERSECT)(&second, &other) & 255;
+		memcpy(a + 1, &first, 16); memcpy(b + 1, &second, 16);
+		compare(5, a, b, 5, in + 16, 4);
+		for (int i = 0; i < 4; i++) in[i] = rnd() % 8 ? (rnd() % 4096) / 4096.f : number();
+		uint32_t c[2] = { F(A, bytes_t, BYTES)(in), F(A, bytes_t, COLOUR)(in) }, d[2] = { F(B, bytes_t, BYTES)(in), F(B, bytes_t, COLOUR)(in) };
+		for (int i = 0; i < 8; i++) a[i] = c[i / 4] >> i % 4 * 8 & 255, b[i] = d[i / 4] >> i % 4 * 8 & 255;
+		compare(6, a, b, 8, in, 4);
 	}
-	static const char *names[] = { "setConcat", "preTranslate", "MapRect (4x4)", "mapRect (3x3)" };
-	for (int k = 0; k < 4; k++) printf("%-14s %d the same, %d different\n", names[k], good[k], bad[k]);
+	static const char *names[] = { "setConcat", "preTranslate", "MapRect (4x4)", "mapRect (3x3)", "invert", "intersect", "colours" };
+	for (int k = 0; k < 7; k++) printf("%-14s %d the same, %d different\n", names[k], good[k], bad[k]);
 	printf("%d results were not a number in both, %d were -0 in one and 0 in the other\n", notnumber, zero);
-	return bad[0] || bad[1] || bad[2] || bad[3];
+	return bad[0] || bad[1] || bad[2] || bad[3] || bad[4] || bad[5] || bad[6];
 }

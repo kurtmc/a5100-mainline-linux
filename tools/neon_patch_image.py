@@ -3,16 +3,17 @@
 
 PROFILE is what the kernel shows in /sys/kernel/debug/neon/profile, PREFIX is where the image is mounted in the paths there ("" for the system image, "/vendor" for the vendor image).
 Works without root: debugfs reads the files from the image and puts the new ones in with the same owner, mode and labels. Compiled Java code (.odex, .oat) stays as it is."""
-import collections, hashlib, os, re, shutil, subprocess, sys, tempfile, time
+import collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import android_fixes, android_hooks, android_memory, neon_translate
+import android_fixes, android_hooks, android_jpeg, android_layer, android_memory, neon_places, neon_translate
 
 DEBUGFS = next(p for p in ("/usr/sbin/debugfs", "/usr/bin/debugfs", "/sbin/debugfs") if os.path.exists(p))
 
 
-C_LIBRARIES = ("/system/apex/com.android.runtime/lib/bionic/libc.so", "/system/lib/bootstrap/libc.so")  # these get faster memory functions, see android_memory.py
-HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc", "/system/bin/surfaceflinger": "renderengine_cpu.cc"}  # libraries that get functions of mainline/android before the translation
+C_LIBRARIES = ("/system/apex/com.android.runtime/lib/bionic/libc.so", "/system/lib/bootstrap/libc.so", "/system/apex/com.android.runtime/bin/linker", "/system/bin/bootstrap/linker")  # these get faster memory functions, see android_memory.py
+HOOKS = {"/system/lib/libhwui.so": "hwui_cpu.cc", "/system/bin/surfaceflinger": "renderengine_cpu.cc", "/system/lib/libaudioutils.so": "audio.cc",
+         "/system/apex/com.android.art/lib/libart.so": "art.cc"}  # libraries that get functions of mainline/android before the translation
 
 
 def debugfs(image, commands, write=False):
@@ -20,11 +21,54 @@ def debugfs(image, commands, write=False):
     return r.stdout
 
 
-TOOL = hashlib.sha256(b"".join(open(f, "rb").read() for f in (neon_translate.__file__, f"{neon_translate.NEON}/neon.h", f"{neon_translate.NEON}/uses.cc"))).digest()
+MADE_BY = ("tools/neon_translate.py", "tools/neon_direct.py", "mainline/neon/neon.h", "mainline/neon/uses.cc",
+           "tools/android_hooks.py", "tools/android_layer.py", "mainline/android/layer.c", "tools/android_jpeg.py", "mainline/android/jpeg.cc")
+TOOL = hashlib.sha256(b"".join(open(f"{neon_translate.PROJECT}/{f}", "rb").read() for f in MADE_BY)).digest()
 CACHE = f"{neon_translate.PROJECT}/build/neon/cache"
 
 
+def improved(path, data):
+    """The file with the changes that come before the translation"""
+    if path == "/system/bin/surfaceflinger":
+        return android_layer.patched(data, lambda _: None)
+    return android_jpeg.plain(data, lambda _: None) if path == android_jpeg.PATH else data
+
+
+CHECKED_BY = hashlib.sha256(TOOL + open(f"{neon_translate.PROJECT}/tools/neon_places.py", "rb").read()).digest()
+
+
+def checked(path, data, seeds, result):
+    """Does each changed place of the new file give what the original gives (neon_places.py)? Returns the counts, or None if something is wrong, and what is to be said. Takes minutes for a large file, so the answer is kept
+    under the checksum of the file and of the check."""
+    kept = f"{CACHE}/{hashlib.sha256(CHECKED_BY + repr((path, seeds)).encode() + hashlib.sha256(data).digest() + result).hexdigest()}.checked"
+    if not os.path.exists(kept):
+        said, counts = [], None
+        try:
+            errors, counts = neon_places.check(data, improved(path, data), result, seeds, said.append, path)
+            if errors or counts[3]:
+                said, counts = [*said, f"{path}: {len(errors)} places are wrong, {counts[3]} did not run"], None
+        except Exception as e:
+            said.append(f"{path}: the check broke off: {type(e).__name__} {e}")
+        with open(f"{kept}.{os.getpid()}", "w") as f:
+            json.dump([counts, said], f)
+        os.replace(f"{kept}.{os.getpid()}", kept)
+    with open(kept) as f:
+        return json.load(f)
+
+
 def work(job):
+    """Translate one file, or take the result from the last time, and check it. A file with a wrong place does not come out of here."""
+    path, target, note = translated(job)
+    if target:
+        with open(job[1], "rb") as f, open(target, "rb") as g:
+            counts, said = checked(path, f.read(), job[3], g.read())
+        if counts is None:
+            os.remove(target)
+            return path, None, "WRONG " + "\n".join(said)
+    return path, target, note
+
+
+def translated(job):
     """Translate one file, or take the result from the last time."""
     path, source, target, seeds = job
     notes, data = [], open(source, "rb").read()
@@ -39,62 +83,69 @@ def work(job):
     if len(data) > 24 << 20:
         return path, None, "FAILED too big for the reach of a branch"
     try:
-        result = neon_translate.translate(data, seeds, notes.append)
+        better = improved(path, data)
+        result = neon_translate.translate(better, seeds, notes.append)
     except Exception as e:  # one file that cannot be translated must not stop the others: it stays as it was, and the kernel emulates its instructions
         return path, None, f"FAILED {type(e).__name__}: {str(e)[:200]}"
-    for name, content in ((kept, result), (target, result), (f"{kept}.note", notes[-1].encode() if result else b"")):
+    for name, content in ((kept, result), (target, result), (f"{kept}.note", notes[-1].encode() if notes and result else b"")):
         if content is not None:
             with open(name, "wb") as f:
                 f.write(content)
-    return path, target if result else None, notes[-1] if result else ""
+    return path, target if result else None, notes[-1] if notes and result else ""
 
 
-def main():
-    source, out = sys.argv[1:3]
-    prefix, profiles = (sys.argv[3], sys.argv[4:]) if len(sys.argv) > 3 else ("", [])
+def unpacked(source, folder, prefix, profiles):
+    """Takes all files of an image into folder, with the changes that belong to a single file, and says what work() has to do."""
     seeds = collections.defaultdict(set)
     for p in profiles:
         for line in open(p):
             f = line.split()
             if len(f) == 6 and f[5].startswith(prefix + "/"):
                 seeds[f[5][len(prefix):]].add((int(f[2], 16), int(f[3] == "t")))
+    os.mkdir(f"{folder}/tree")
+    os.mkdir(f"{folder}/new")
+    debugfs(source, [f"rdump / {folder}/tree"])
+    for path, hooks in HOOKS.items():
+        if os.path.exists(folder + "/tree" + path):
+            with open(folder + "/tree" + path, "rb") as f:
+                data = android_hooks.hooked(f.read(), f"{neon_translate.PROJECT}/mainline/android/{hooks}")
+            with open(folder + "/tree" + path, "wb") as f:
+                f.write(data)
+    for path, fix in android_fixes.FIXES.items():
+        if os.path.exists(folder + "/tree" + path):
+            with open(folder + "/tree" + path, "rb") as f:
+                data = fix(f.read())
+            with open(folder + "/tree" + path, "wb") as f:
+                f.write(data)
+    for path in C_LIBRARIES:
+        if os.path.exists(folder + "/tree" + path):
+            with open(folder + "/tree" + path, "rb") as f:
+                data = android_memory.patched(f.read())
+            with open(folder + "/tree" + path, "wb") as f:
+                f.write(data)
+    jobs = []
+    for d, _, files in os.walk(f"{folder}/tree"):
+        for name in files:
+            p = os.path.join(d, name)
+            if os.path.islink(p) or name.endswith((".odex", ".oat", ".art", ".vdex")):
+                continue
+            with open(p, "rb") as f:
+                head = f.read(20)
+            if head[:6] == b"\x7fELF\x01\x01" and head[18:20] == b"\x28\x00" and head[16] in (2, 3):
+                path = p[len(f"{folder}/tree"):]
+                # Where the system image has a link to the directory of an APEX, the profile has another name for the same file.
+                jobs.append((path, p, f"{folder}/new/{len(jobs)}", sorted(seeds.get(path.removeprefix("/system") if path.startswith("/system/apex/") else path, ()))))
+    jobs.sort(key=lambda j: -os.path.getsize(j[1]))
+    return jobs
+
+
+def main():
+    source, out = sys.argv[1:3]
+    prefix, profiles = (sys.argv[3], sys.argv[4:]) if len(sys.argv) > 3 else ("", [])
     start = time.time()
     os.makedirs(CACHE, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="patch", dir=os.path.dirname(os.path.abspath(out))) as folder:
-        os.mkdir(f"{folder}/tree")
-        os.mkdir(f"{folder}/new")
-        debugfs(source, [f"rdump / {folder}/tree"])
-        for path, hooks in HOOKS.items():
-            if os.path.exists(folder + "/tree" + path):
-                with open(folder + "/tree" + path, "rb") as f:
-                    data = android_hooks.hooked(f.read(), f"{neon_translate.PROJECT}/mainline/android/{hooks}")
-                with open(folder + "/tree" + path, "wb") as f:
-                    f.write(data)
-        for path, fix in android_fixes.FIXES.items():
-            if os.path.exists(folder + "/tree" + path):
-                with open(folder + "/tree" + path, "rb") as f:
-                    data = fix(f.read())
-                with open(folder + "/tree" + path, "wb") as f:
-                    f.write(data)
-        for path in C_LIBRARIES:
-            if os.path.exists(folder + "/tree" + path):
-                with open(folder + "/tree" + path, "rb") as f:
-                    data = android_memory.patched(f.read())
-                with open(folder + "/tree" + path, "wb") as f:
-                    f.write(data)
-        jobs = []
-        for d, _, files in os.walk(f"{folder}/tree"):
-            for name in files:
-                p = os.path.join(d, name)
-                if os.path.islink(p) or name.endswith((".odex", ".oat", ".art", ".vdex")):
-                    continue
-                with open(p, "rb") as f:
-                    head = f.read(20)
-                if head[:6] == b"\x7fELF\x01\x01" and head[18:20] == b"\x28\x00" and head[16] in (2, 3):
-                    path = p[len(f"{folder}/tree"):]
-                    # Where the system image has a link to the directory of an APEX, the profile has another name for the same file.
-                    jobs.append((path, p, f"{folder}/new/{len(jobs)}", sorted(seeds.get(path.removeprefix("/system") if path.startswith("/system/apex/") else path, ()))))
-        jobs.sort(key=lambda j: -os.path.getsize(j[1]))
+        jobs = unpacked(source, folder, prefix, profiles)
         done, failed, grown = [], [], 0
         with ProcessPoolExecutor(int(os.environ.get("JOBS", 14))) as pool:
             for r in as_completed([pool.submit(work, j) for j in jobs]):
@@ -106,6 +157,8 @@ def main():
                     failed.append(f"{path} {note}")
         print(f"{len(jobs)} files, {len(done)} translated, {len(failed)} failed, {sum(1 for j in jobs if j[3])} with places from the profile, {time.time() - start:.0f} s")
         print("\n".join(failed))
+        if any(" WRONG " in f for f in failed):
+            sys.exit("NOT GOOD: a translated file does something else than the original. No image was made.")
         shutil.copyfile(source, f"{out}.new")
         size = os.path.getsize(source) + int(grown * 1.1) + (64 << 20) & ~0xfffff
         os.truncate(f"{out}.new", size)

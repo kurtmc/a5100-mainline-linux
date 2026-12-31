@@ -37,6 +37,7 @@ struct lens {
 	unsigned int pictures, sent, bad, lost, tries;	/* messages 05, messages of the camera, damaged ones, pictures without an answer from us, starts */
 	unsigned int faults;		/* messages in which the lens reports a fault of its own, the last one is in fault[] */
 	unsigned char fault[7];
+	int leaves;			/* it was told to sleep: lens_leaves() */
 	int zoom, zooms;		/* what lens_zoom() was told, and what the motor was told last. 0: rests */
 
 	unsigned int since, stepped, sending, fast, asked, answer, number, heard, news, stale, sync, said, turn, order_size, wanted, wide_open, aim, zoom_focal, zoom_still, pin_7_11, polite, refused, cold;
@@ -493,7 +494,7 @@ static void lens_begin(struct lens *l)
 	lens_go(l, LENS_SLEEP);
 }
 
-/* Call this all the time, at least every ms. sync_at: ticks() at the last sync of the sensor (cycle.sync_at), 0 if live view rests. The longest call takes about 0.1 ms. */
+/* Call this all the time, at least every ms while there are pictures or the lens starts. sync_at: ticks() at the last sync of the sensor (cycle.sync_at), 0 if live view rests. The longest call takes about 0.1 ms. */
 static void lens_step(struct lens *l, unsigned int sync_at)
 {
 	static const unsigned char rest[17] = { 0x0a }, sleep[2] = { 0x16, 3 };	/* what Sony sent last in the recording. 16 01 is its other choice, for switching off */
@@ -649,6 +650,24 @@ late:
 	}
 }
 
+/*
+ * The end: puts the lens to sleep with the words that every start begins with. The next start finds it asleep then, and does not have to cut its supply.
+ * Live view rests. Call this after each lens_step() until it is not 0: 1: it sleeps. 2: it does not want to. 3: there is none. Then no lens_step() may follow.
+ */
+static int lens_leaves(struct lens *l)
+{
+	if (l->state == LENS_NONE || l->state == LENS_GONE)
+		return 3;
+	if (!l->leaves) {
+		if (l->state == LENS_RUNS && !l->sending) {
+			lens_begin(l);
+			l->leaves = 1;
+		}
+		return 0;
+	}
+	return l->state == LENS_REST ? 1 : l->state == LENS_CUT ? 2 : 0;
+}
+
 /* How long the caller may sleep before the next step, in us */
 static unsigned int lens_free(const struct lens *l, unsigned int sync_at)
 {
@@ -656,7 +675,9 @@ static unsigned int lens_free(const struct lens *l, unsigned int sync_at)
 
 	if (l->sending)
 		return 50;
-	if (l->state != LENS_RUNS || !sync_at)
+	if (l->state == LENS_RUNS && !sync_at)
+		return 5000;	/* no pictures, so nobody says anything. Sony looks at the wires as often while it waits for a lens */
+	if (l->state != LENS_RUNS)
 		return 1000;
 	return us < 8500 ? 8500 - us : us < 10000 && l->turn < 2 ? 10000 - us : 1000;
 }

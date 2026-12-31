@@ -230,14 +230,14 @@ static void clear_message(void)
 }
 
 enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, PHASE, DRIVE, REDRIVE, LIGHT, STEPS, NOTHING = -1 };
-#define HALF_PERIOD 16683	/* us from sync to sync */
+#define HALF_PERIOD 16683	/* us from sync to sync, as long as nothing better is known. Measured: 20000 in live view */
 static const unsigned int plan_steps[3] = { 6, 5, 5 };
 static const struct step { unsigned int us; int what; } plan[3][6] = {
 	{ { 2500, SETUP }, { 15200, LIGHT }, { 15500, GO }, { 15550, DRIVE }, { 15600, ARM }, { 15700, MESSAGE } },
 	{ { PHASE_US, PHASE }, { 2400, DISARM }, { 2450, LOAD }, { 3000, REQUEST }, { 15600, REDRIVE } },
 	{ { 1800, ARM }, { 2500, SETUP }, { 16000, GO }, { 16050, DRIVE }, { 16100, MESSAGE } },	/* half 0 in Sony's order */
 };
-struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded, driven, slip, slipped, slips, light, shutter, gain; struct white white; };	/* light, white.red: 0 if there is nothing new */
+struct cycle { unsigned int half, next, synced, sync_at, bank, armed, pictures, count[STEPS], busy, late, jammed, sony_order, writing, no_writer, loaded, driven, slip, slipped, slips, light, shutter, gain, period; struct white white; };	/* light, white.red: 0 if there is nothing new. period: between the last two syncs, 0 if that is not known */
 
 /* Returns the units whose interrupt was acknowledged, one bit each. */
 static unsigned int unit_interrupts(struct cycle *c)
@@ -341,14 +341,17 @@ static void load(const unsigned int (*list)[2], unsigned int n, unsigned int oth
 	}
 }
 
-/* Microseconds in which cycle_step has nothing to do. 0 in the first 3 ms after a sync, where the sensor's marks come, and in the last half millisecond before the next step or sync. */
-static unsigned int cycle_free(const struct cycle *c)
+/* Microseconds in which cycle_step has nothing to do. 0 in the first "from" us after a sync, and in the last half millisecond before the next step or sync. period: when that sync comes */
+static unsigned int cycle_quiet(const struct cycle *c, unsigned int from, unsigned int period)
 {
 	unsigned int row = c->half ? 1 : c->sony_order ? 2 : 0, us = (ticks() - c->sync_at) / 2;
-	unsigned int due = c->next < plan_steps[row] ? plan[row][c->next].us : HALF_PERIOD;
+	unsigned int due = c->next < plan_steps[row] ? plan[row][c->next].us : period;
 
-	return c->synced == 1 && us > 3000 && us + 500 < due ? due - us - 500 : 0;
+	return c->synced == 1 && us > from && us + 500 < due ? due - us - 500 : 0;
 }
+
+/* How long the program can sleep. The sensor's marks come 0.95 and 1.19 ms after a sync. */
+static unsigned int cycle_free(const struct cycle *c) { return cycle_quiet(c, 1300, c->period ? c->period : HALF_PERIOD); }
 
 /* Call this all the time. Does what is due and returns that step, or NOTHING. */
 static int cycle_step(struct cycle *c, int send)
@@ -358,8 +361,13 @@ static int cycle_step(struct cycle *c, int send)
 	const struct step *s = plan[row];
 
 	if (rd(0xf3c30004) & 0x40) {	/* sync 6 */
+		unsigned int before = c->sync_at;
+
 		wr(0xf3c30008, 0x40);
 		c->sync_at = rd(0xf3c30038);
+		c->period = (c->sync_at - before) / 2;
+		if (c->period < HALF_PERIOD || c->period > 20500)	/* the first one, or one was lost: rather look too early for the next */
+			c->period = 0;
 		c->synced = 2;
 	}
 	for (unsigned int bit = 0x10; bit <= 0x20; bit <<= 1)	/* the frame pulse at 0.95 and a mark at 1.19, 186998 */

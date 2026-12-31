@@ -5,6 +5,7 @@ android_camera.py memory         is the memory of Sony's own Linux free? Takes p
 android_camera.py touch [SECONDS]  start the touch panel and print what it reports
 android_camera.py kernel         replace the kernel with the one for Android, 768 MB. PAYLOAD=FILE takes another one
 android_camera.py gpu            load the driver of the graphics chip. Android draws with it if gpu.erofs is on the card (tools/android_gpu_files.py)
+                                 SUGILITE="hurry=0" before the command passes settings to that module (any other module: its name in capitals, - as _)
 android_camera.py check          what the new kernel found
 android_camera.py front            load the driver of the control wheel, the centre and playback buttons, the lens supply and the battery
 android_camera.py lens             start the camera program and the lens. files and start do it first, too, if it does not run
@@ -12,7 +13,8 @@ android_camera.py files [CARD [NAME ..]]   send the files of a folder of tools/a
 android_camera.py install FILE.apk   install an app in the running Android, or a newer version of one
 android_camera.py data [CARD]    the same for data.img, which replaces Android's data on the card
 android_camera.py start [words]  start the camera program and Android
-android_camera.py stop           stop Android and take the memory card out of use, so that nothing on it is half written
+android_camera.py stop           stop Android and take the memory card out of use, so that nothing on it is half written. The camera program stays
+android_camera.py rest           end the camera program and put the lens to sleep. kernel does it, too
 android_camera.py log            what Android's start says
 android_camera.py in COMMAND [SECONDS]  run a command inside Android
 android_camera.py screen FILE.png  what Android shows
@@ -22,7 +24,7 @@ import datetime, hashlib, os, re, subprocess, sys, time
 P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, P + "/tools")
 import camsh
-from android_shell import ENVIRONMENT, INIT
+from android_shell import EMPTY, ENVIRONMENT, INIT
 
 UPPER, QUARTER, SEED = 0xA0000000, 0x08000000, 0x5EED
 PICTURE, PICTURE_SIZE = 0xA9800000, 0x02E00000  # as in tools/build_reload.sh
@@ -100,6 +102,7 @@ class Session:
 
     def kernel(self):
         self.stop()
+        self.rest()
         self.cam = None
         good = subprocess.run([P + "/tools/reload.sh"], env={**os.environ, "PAYLOAD": os.environ.get("PAYLOAD", P + "/build/reload/android768.bin")}).returncode == 0
         verdict(good, "the kernel for Android runs")
@@ -122,7 +125,10 @@ class Session:
                 continue
             with open(f"{folder}{module}.ko", "rb") as f:
                 verdict(self.cam.push(f.read(), f"/tmp/{name}.ko"), f"{name} arrived whole")
-            say(self.run(f"insmod /tmp/{name}.ko; rm /tmp/{name}.ko"))
+            words = os.environ.get(name.replace("-", "_").upper(), "")  # SUGILITE="hurry=0" for example
+            if not re.fullmatch(r"(\w+=\w+( |$))*", words):
+                raise SystemExit(f"these are no settings of a module: {words}")
+            say(self.run(f"insmod /tmp/{name}.ko {words}; rm /tmp/{name}.ko"))
 
     def clock(self):
         """Android refuses secure connections if the date is wrong."""
@@ -182,7 +188,11 @@ class Session:
         self.lists()
         still = self.run("old=; n=0; for i in $(seq 60); do new=$(cat /sys/class/block/mmcblk*/stat 2>/dev/null | cut -c1-80); [ \"$new\" = \"$old\" ] && n=$((n + 1)) || n=0; old=$new; [ $n = 10 ] && echo still && break; sleep 1; done", 75)
         verdict("still" in still, "nothing has used the memory card for ten seconds")
+        if os.environ.get("LENS_LOG"):  # somebody listens on the second line: the kernel's log goes there, and the last of it is not lost if the camera stands still
+            self.run("stty raw -echo < /dev/ttyGS1; (setsid timeout 90 cat /proc/kmsg > /dev/ttyGS1 2>/dev/null < /dev/null &)")
         self.run("(setsid /tmp/serve /tmp/lists > /tmp/serve.log 2>&1 < /dev/null &); sleep 1")
+        # The first minute of its log goes into the kernel's log, too: mach/recorder.c keeps that for the time after a stop
+        self.run("echo on > /proc/sys/kernel/printk_devkmsg; (setsid sh -c 'timeout 60 tail -f -n +1 /tmp/serve.log | while read -r l; do echo \"serve: $l\"; done > /dev/kmsg' > /dev/null 2>&1 < /dev/null &)")
         say(self.run("cat /tmp/serve.log; ls -la /dev/a5100"))
         verdict(self.run("pidof serve"), "the camera program runs")
         state = self.run("for i in $(seq 30); do grep -qE 'lens: state (0|12|13) ' /tmp/serve.log && break; sleep 0.5; done; sleep 0.5; grep 'lens: state' /tmp/serve.log", 25)
@@ -197,6 +207,9 @@ class Session:
         self.lens()
         self.card()
         self.clock()
+        zone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]  # that of this computer. Android begins with UTC
+        if re.fullmatch(r"[A-Za-z0-9_+/-]+", zone):
+            words += (f"a.zone={zone}",)
         self.run(f"(setsid sh {ANDROID}/card.sh {ANDROID} a.zram=400 {' '.join(words)} > /tmp/android.log 2>&1 < /dev/null &)")
         for _ in range(8):
             time.sleep(5)
@@ -206,11 +219,18 @@ class Session:
         init = self.run(f"echo {INIT}")
         if init:
             self.inside("setprop ctl.stop zygote; sleep 3; sync", 40)
-            self.run(f"kill -9 {init}; killall -q serve weston seatd udevd; sleep 2", 20)
+            self.run(f"kill -9 {init}; killall -q weston seatd udevd; sleep 2", 20)
         # what is left of the start scripts lives in the mount namespace that has the card's files
-        self.run("for p in /proc/[0-9]*; do [ \"$(readlink $p/ns/mnt)\" = \"$(readlink /proc/self/ns/mnt)\" ] || kill -9 ${p#/proc/}; done; sleep 1; cd /; sync; umount /mnt; sync", 60)
+        self.run(EMPTY + "; cd /; sync; umount /mnt; sync", 60)
         left = self.run("cat /sys/block/loop*/loop/backing_file 2>/dev/null; grep ' /mnt ' /proc/mounts")
         verdict(not left, "Android has stopped and the card is free" + ("" if not left else ": " + left))
+
+    def rest(self):
+        """Ends the camera program, which puts the lens to sleep. Only a new kernel or a new camera program needs that. When Android starts again the program stays, because a lens that it leaves awake may
+        need its supply cut at the next start, and the camera froze after such cuts (see lens)."""
+        if self.run("pidof serve"):
+            self.run("killall serve; for i in $(seq 100); do pidof serve > /dev/null || break; sleep 0.2; done; killall -q -9 serve", 30)
+            say(self.run("grep 'the lens' /tmp/serve.log | tail -n 1"))
 
     def log(self):
         say(self.run("tail -n 30 /tmp/android.log; tail -n 8 /tmp/serve.log; dmesg | tail -n 15; df -m /mnt | tail -1"))
@@ -234,7 +254,7 @@ class Session:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "gpu", "front", "lens", "check", "files", "data", "start", "stop", "log", "in", "install", "screen"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("memory", "touch", "kernel", "gpu", "front", "lens", "check", "files", "data", "start", "stop", "rest", "log", "in", "install", "screen"):
         sys.exit(__doc__)
     if sys.argv[1] == "in":
         sys.exit(print(Session().inside(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 30)))

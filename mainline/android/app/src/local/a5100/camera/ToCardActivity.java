@@ -87,7 +87,7 @@ public class ToCardActivity extends Activity {
                 for (String name : photos.keySet()) {
                     if (stop) break;
                     copy(photos.get(name));
-                    copied().edit().putBoolean(name, true).apply();
+                    copied().edit().putBoolean(name, true).commit(); // on the card at once: if the app ends now, the photo is not copied again
                     String now = ++done + " of " + photos.size();
                     runOnUiThread(() -> shown.setMessage(now));
                 }

@@ -34,6 +34,10 @@ def main():
                 for name in [n for n in entries if n == "lost+found" or f"{folder}/{n}" in unwanted]:
                     del entries[name]
                 for name in os.listdir(extra + folder) if extra and os.path.isdir(extra + folder) else ():
+                    if f"{folder}/{name}" in unwanted:
+                        if any(files for _, _, files in os.walk(f"{extra}{folder}/{name}")) or not os.path.isdir(f"{extra}{folder}/{name}"):
+                            sys.exit(f"{folder}/{name} is to be left out, but {extra} has files for it")
+                        continue  # an empty folder of an earlier build
                     s = os.stat(f"{extra}{folder}/{name}")
                     if name.endswith(".gone"):
                         del entries[name[:-5]]

@@ -30,6 +30,7 @@ grep -q USB_F_USB20HDC "$udc/Kconfig" || sed -i '0,/^config USB_GR_UDC/s//config
 cp "$here/drivers/android_usb.c" "$tree/drivers/usb/gadget/"
 grep -q ANDROID_USB "$tree/drivers/usb/gadget/Makefile" || echo 'obj-$(CONFIG_ANDROID_USB) += android_usb.o' >> "$tree/drivers/usb/gadget/Makefile"
 grep -q ANDROID_USB "$tree/drivers/usb/gadget/Kconfig" || sed -i '0,/^config USB_LIBCOMPOSITE/s//config ANDROID_USB\n\ttristate "USB state for Android"\n\tdepends on SYSFS\n\n&/' "$tree/drivers/usb/gadget/Kconfig"
+cp "$here/include/recorder.h" "$tree/include/linux/"
 mkdir -p "$tree/arch/arm/mach-cxd90014"; cp "$here"/mach/* "$tree/arch/arm/mach-cxd90014/"
 grep -q CONFIG_ARCH_CXD90014 "$tree/arch/arm/Makefile" || sed -i '/^machine-$(CONFIG_ARCH_BCM)/a machine-$(CONFIG_ARCH_CXD90014)	+= cxd90014' "$tree/arch/arm/Makefile"
 cp "$here/drivers/gpio-cxd90014.c" "$tree/drivers/gpio/"; cp "$here/drivers/cxd90014_adc.c" "$tree/drivers/iio/adc/"
@@ -58,3 +59,5 @@ grep -q sugilite "$gpu/Kconfig"
 # NEON for processors without it.
 vfp=$tree/arch/arm/vfp; cp "$here/neon/neon.h" "$here/neon/neon_emulate.c" "$vfp/"
 grep -q neon_emulate "$vfp/vfpmodule.c" || patch -s -p1 -d "$tree" < "$here/neon/kernel.patch"
+# What Android on this camera waits for in the kernel. A new version of a patch needs a fresh tree.
+for f in "$here"/patches/*.patch; do patch -s -f -R -p1 --dry-run -d "$tree" < "$f" > /dev/null 2>&1 || patch -s -N -p1 -d "$tree" < "$f"; done
