@@ -57,7 +57,7 @@ static void tell(void) { finder_wish(&finder, &glass, &state, &wish, CLOSEST); }
 
 static void pass(int ms)
 {
-	for (int end = now / 1000 + ms; (int)(now / 1000) < end; now += 1000) {
+	for (int left = ms; left > 0; left--, now += 1000) {
 		if (now / 1000 % 20 == 0) {	/* the lens hears and says something */
 			int left;
 
@@ -148,6 +148,25 @@ static void moving(void)
 	rig(FOCUS_FOLLOW, -100000);
 	pass(20000);
 	CHECK(state.focus == FOCUS_NOT_FOUND && searches == 1 && glass.focus == FAR + 300, "a wall: state %u, %d searches", state.focus, searches);
+}
+
+/* now_us() runs round every 71.6 minutes, and half of that is where "before" and "after" change places */
+static void much_later(void)
+{
+	for (int minutes = 0; minutes < 75; minutes += 5)
+		for (int looks = 0; looks < 2; looks++) {	/* whether live view runs meanwhile */
+			int before;
+
+			rig(FOCUS_ONCE, FAR + 700);
+			wish.focus_x = wish.focus_y = 500; tell(); pass(500);
+			if (looks)
+				pass(minutes * 60000);
+			else
+				now += minutes * 60000000u;
+			before = searches;
+			wish.focus_start++; tell(); pass(2500);
+			CHECK(state.focus == FOCUS_SHARP && off(peak) < 30 && searches == before + 1, "%d minutes after another place, live view %s: state %u, %d away, %d searches", minutes, looks ? "runs" : "rests", state.focus, off(peak), searches - before);
+		}
 }
 
 /* From half a press until it is sharp */
@@ -344,6 +363,7 @@ int main(void)
 	how_long(500, 4096 + 1274, 67);	/* f/5.6, and what the depth of field makes of it */
 	how_long(160, 4096 + 925, 400);	/* f/3.5 */
 	by_hand();
+	much_later();
 	moving();
 	several();
 	early();

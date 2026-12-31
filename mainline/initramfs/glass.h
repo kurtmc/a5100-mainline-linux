@@ -201,6 +201,9 @@ static void finder_zoomed(struct finder *f, struct lens *l, volatile struct live
 		state->focus = FOCUS_RESTS;	/* FOCUS_FOLLOW searches again */
 }
 
+/* Whether a time is before another one, by less than a second. now_us() runs round every 71.6 minutes, so of two times that are far from each other nobody can tell which was first */
+static int just_before(unsigned int at, unsigned int then) { return then - at - 1 < 1000000; }
+
 static int finder_differs(unsigned int now, unsigned int then) { return now * 3 < then * 2 || now * 2 > then * 3; }
 
 /* at: when the picture was ready. sharp: of each window. many: windows, or ONE */
@@ -208,12 +211,12 @@ static void finder_picture(struct finder *f, struct lens *l, volatile struct liv
 {
 	unsigned int windows = many == ONE ? 1 : many, now, all, before = search_sum(f->last, f->windows);
 
-	if ((int)(at - f->changed) < 0)	/* it was still about another place */
+	if (just_before(at, f->changed))	/* it was still about another place */
 		return;
 	f->windows = (1u << windows) - 1;
 	for (unsigned int i = 0; i < windows; i++)
 		f->last[i] = sharp[i];
-	f->fresh = f->there && (int)(at - f->there) >= PICTURE_DELAY;
+	f->fresh = f->there && !just_before(at, f->there + PICTURE_DELAY);
 	if (many != f->many) {	/* a face has come or is gone, or the photographer chose another area */
 		f->many = many;
 		if (f->search.state != SEARCH_RESTS && f->search.count) {
