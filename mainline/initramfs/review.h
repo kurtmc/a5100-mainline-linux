@@ -101,7 +101,7 @@ static void review_show(volatile struct live_shared *s, unsigned int number, con
 	int before = 20 - (int)syscall(__NR_getpriority, 0 /* this process */, 0);
 	char name[40];
 
-	if (!(s->ready.armed & ARM_REVIEW) || w->range >= RANGE_HDR || s->photo_wanted != number)
+	if (s->by_android || !(s->ready.armed & ARM_REVIEW) || w->range >= RANGE_HDR || s->photo_wanted != number)
 		return;
 	p = picture_cached(PICTURE, PICTURE_SIZE);
 	if (!p)

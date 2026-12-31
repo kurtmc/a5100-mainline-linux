@@ -135,5 +135,5 @@ struct live_shared {
 	volatile unsigned int ahead;		/* the press that the camera already focuses for, and Android has not said so yet */
 	volatile unsigned int press[LIVE_PHOTOS];	/* [n % LIVE_PHOTOS]: the press that photo n was taken for, while Android has not asked for it yet */
 	volatile unsigned int shown;		/* counts the small pictures of photos, for a look at once: the last one is the file "review" */
-	volatile unsigned int by_android;	/* 1: the button always goes the long way. For comparisons (wish.c) */
+	volatile unsigned int by_android;	/* 1: the button always goes the long way, and Auto Review waits for the file. For comparisons (wish.c) */
 };

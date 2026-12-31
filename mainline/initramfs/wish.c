@@ -2,7 +2,7 @@
  * Does what Android's camera service does, by hand: tells the camera program (serve) what the photographer wants, and takes photos. For tests, while serve runs.
  *
  * wish [NAME=VALUE ..] [photo ..]   NAME: a field of struct live_wish (android/camera/shared.h). They stay for the next call. photo: take one, it is /dev/a5100/photo.jpg then
- * armed=N: what the shutter button may do without anybody's order, ARM_ in shared.h. 3: focus and take photos, while this program or Android looks at live view. by_android=1: the button only works through Android, until by_android=0. For comparisons
+ * armed=N: what the shutter button may do without anybody's order, ARM_ in shared.h. 3: focus and take photos, while this program or Android looks at live view. by_android=1: the button only works through Android, and Auto Review waits for the file, until by_android=0. For comparisons, also while Android runs
  * series=N: take N photos as fast as the queue (queue.h) takes them, and say when each was taken and when its file was finished. The last one is photo.jpg.
  * It prints the state at the end. If no app looks at live view, it keeps it going while it runs: "wait=MS" lets it run for longer.
  */
@@ -75,6 +75,7 @@ static unsigned int photos(unsigned int count)
 			snprintf(name, sizeof(name), "/dev/a5100/photo-%u.jpg", at);
 			if (s->photo_error[at] == done + 1 || syscall(__NR_rename, name, "/dev/a5100/photo.jpg"))
 				failed++;
+			s->fetched[at] = done + 1;
 			printf("photo %u: %s at %u ms\n", done + 1, s->photo_error[at] == done + 1 ? "failed" : "done", (now_us() - begin) / 1000);
 		}
 	}

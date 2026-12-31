@@ -126,6 +126,9 @@ int main(void)
 
 	check(!look(&shared, &w), "nobody wants to see it", 0, 0);
 	shared.ready.armed = ARM_REVIEW;
+	shared.by_android = 1;
+	check(!look(&shared, &w), "it was switched off", 0, 0);
+	shared.by_android = 0;
 	check(look(&shared, &w), "no picture", 0, 0);
 	compare(0, REVIEW_HEIGHT, 0, 0);
 	w.lines = LINES_16_9;
