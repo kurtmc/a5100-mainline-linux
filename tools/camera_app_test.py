@@ -1033,6 +1033,7 @@ class Machine:
         # The picture in test.dng is a chart, with yellow where test.jpg is green
         want = (lambda c: min(c[:2]) > 200 > 160 > c[2]) if ".JPG" not in ends else lambda c: c[1] > 200 > 60 > max(c[0], c[2])
         self.android(f"rm -f /data/data/{APP}/shared_prefs/playback.xml")
+        self.android(f"kill -9 $(pidof {APP})")  # it keeps the settings of an earlier case in its memory
         self.shell(f"am start -W -n {APP}/.PhotosActivity > /dev/null")
         for what, keys, at in ("", "sleep 1", (150, 90)), (", enlarged", "input keyevent KEYCODE_ZOOM_IN KEYCODE_DPAD_LEFT KEYCODE_DPAD_UP; sleep 2", None):
             self.shell(keys)
