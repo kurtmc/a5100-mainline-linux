@@ -230,6 +230,7 @@ static void clear_message(void)
 }
 
 enum { SYNC = 0, ARM, SETUP, GO, MESSAGE, DISARM, REQUEST, LOAD, PHASE, DRIVE, REDRIVE, LIGHT, STEPS, NOTHING = -1 };
+#define READY_UNTIL 14000	/* us after a sync: there is time for SETUP before LIGHT */
 #define HALF_PERIOD 16683	/* us from sync to sync, as long as nothing better is known. Measured: 20000 in live view */
 static const unsigned int plan_steps[3] = { 6, 5, 5 };
 static const struct step { unsigned int us; int what; } plan[3][6] = {
@@ -282,8 +283,14 @@ static void disarm(struct cycle *c)
 	c->armed = 0;
 }
 
+/* photo.h: the photo's last list has set up the sensor for three frames, as Sony's software does before the first picture of live view. So that picture can begin at the next sync, if that one begins half 1. */
+static int cycle_is_ready;
+
 static void cycle_begin(struct cycle *c)
 {
+	int ready = cycle_is_ready;
+
+	cycle_is_ready = 0;
 	for (unsigned int i = 0; i < sizeof(*c) / 4; i++)
 		((unsigned int *)c)[i] = 0;
 	c->bank = ~rd(FE_REQUEST) >> 4 & 1;	/* the other one than the last request, which may still be running */
@@ -307,6 +314,9 @@ static void cycle_begin(struct cycle *c)
 		c->half = c->synced = 1;
 		c->pictures = 0;
 		c->next = c->armed ? 1 : plan_steps[1] - 1;	/* the table that began this half may still be armed */
+	} else if (ready && !c->armed && (ticks() - rd(0xf3c30038)) / 2 < READY_UNTIL) {
+		c->sync_at = rd(0xf3c30038);
+		c->synced = c->driven = 1;
 	}
 }
 

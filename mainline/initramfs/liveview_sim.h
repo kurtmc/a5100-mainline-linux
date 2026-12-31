@@ -5,7 +5,10 @@
  * PRESS=MS,MS: the shutter button is pressed at these times, for 300 ms each. HELD: it is pressed from the start. NOFIX, NOCOLOUR: these units never finish.
  * LIGHT=US: the small colour picture is as bright as the one in the memory when the sensor gets this much light, and changes with its square root. Without it the light changes nothing.
  * WHITE=RED,BLUE: the scene is as grey as in the memory with these gains, and has more red or blue with higher ones.
- * A full-size photo is only its order here: the three lists in turn, at a time when live view rests, and live view may touch nothing before the last one. The developed picture is in the memory from the start. NOPHOTO: the capture fails.
+ * A full-size photo is only its order here: the capture at a time when live view rests, and live view may touch nothing before the way back is over. The waits in its lists end when they did in the recording, only the syncs are those of this camera.
+ * No correction while the first pass over the raw picture runs, and none before the end of back.ops. The developed picture is in the memory from the start. NOPHOTO, NODEVELOP: the capture, the development fails.
+ * WRONG: these two rules do not count, to see whether tools/still_overlap.py finds it.
+ * TRACE=FILE: all writes, for tools/still_overlap.py: time in us, what it belongs to (0 live view, 1 capture, 10 development, 20 way back, 21 its end), bytes, address, value.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -19,11 +22,15 @@
 #include "frames_sim.h"
 #undef rd
 #undef wr
+#ifdef SIM_CA	/* overlap_test.c has the power chip, too, and its own rd and wr for both */
+#define rd view_rd
+#define wr view_wr
+#endif
 #include "colour.h"
 #define FIX_US		3300
 #define COLOUR_US	3600
 
-static unsigned int fix_from, fix_until, colour_until, reader_until, reader_frame, fixed_of[2], next_picture = 1, picture_in[2], list_at, starts, colours, scaler_reads, link_out, link_in, photo_step, after_photo;
+static unsigned int fix_from, fix_until, colour_until, reader_until, reader_frame, fixed_of[2], next_picture = 1, picture_in[2], list_at, starts, colours, scaler_reads, link_out, link_in, photo_step, after_photo, measuring /* 1: the first pass of a development runs, 2: it is over */, no_correction;
 
 static unsigned int *memory(unsigned int a)
 {
@@ -132,29 +139,78 @@ static void fix(void)
 	if (n != 66 || strips != 16) FAIL("list with %u entries, %u strips", n, strips);
 	if ((from != 0x14a28800 && from != 0x14cd9000) || (to != 0x14bd1000 && to != 0x14e82000)) FAIL("correct %x to %x", from, to);
 	if (writer == 2) FAIL("correction started while a raw picture is written");
+	if (measuring == 1 && !getenv("WRONG")) FAIL("correction started during the first pass of a development");
+	if (no_correction) FAIL("correction started before its engine is set up");
 	fix_from = picture_in[from == 0x14cd9000];
 	if (!fix_from) FAIL("corrects a buffer without a picture");
 	fixed_of[to == 0x14e82000] = fix_from;
-	fix_until = t + (after_photo ? 16000 : FIX_US); after_photo = 0; starts++;	/* the first one after a photo waits for the next frame pulse */
+	fix_until = !after_photo ? t + FIX_US : (t < next_sync - 20000 + 950 ? next_sync - 20000 : next_sync) + 950 + FIX_US; after_photo = 0; starts++;	/* the first one after a photo waits for the next frame pulse */
 }
 
-static int sim_play(const unsigned int *op, unsigned int count)
+static void sim_trace(unsigned int what, unsigned int size, unsigned int a, unsigned int v)
 {
-	unsigned int us = op[4 * count - 3] - op[1], mark = op[3];
+	static FILE *f;
 
-	if (op[0] != 10) FAIL("a list without a mark");
-	if (fix_until || colour_until || writer == 2 || *reg(0xfc0a2210)) FAIL("a photo while live view works");
-	if (mark != 20 && mark != (photo_step == 1 ? 10 : 1)) FAIL("list %u in step %u", mark, photo_step);
-	if (mark == 20 && !photo_step) FAIL("back without a photo");
-	photo_step = mark == 20 ? 0 : photo_step + 1;
-	while (us--) now_us();
-	if (mark == 20) { after_photo = 1; *reg(0xf3881008) = 0xf0; }
-	return mark == 1 && getenv("NOPHOTO") ? 7 : 0;
+	if (!getenv("TRACE"))
+		return;
+	if (!f)
+		f = fopen(getenv("TRACE"), "w");
+	fprintf(f, "%u %u %u %x %x\n", t, what, size, a, v);
+	fflush(f);	/* other processes may start from here */
+}
+
+/* A register that this camera knows already, or 0. The lists have thousands of others. */
+static unsigned int *known(unsigned int a)
+{
+	for (unsigned int n = 0, i = (a >> 2) * 2654435761u >> 19; n < 8192 && reg_a[i]; n++, i = (i + 1) % 8192)
+		if (reg_a[i] == a)
+			return &reg_v[i];
+	return 0;
+}
+
+/* A write of a list. what: its first mark. left: how many entries the list has from this one on */
+static void sim_op_write(unsigned int what, unsigned int size, unsigned int a, unsigned int v, unsigned int left)
+{
+	if (what == 1 && !photo_step) {
+		if (fix_until || colour_until || writer == 2 || *reg(0xfc0a2210)) FAIL("a photo while live view works");
+		photo_step = no_correction = 1;
+		measuring = 0;
+	}
+	if (what == 10 && fix_until && a == 0xf3100810 && !measuring && !getenv("WRONG")) FAIL("the first pass begins while a picture is corrected");
+	if (what == 10 && photo_step == 1) FAIL("development before the capture is over");
+	if (what == 20 && !photo_step) FAIL("back without a photo");
+	if (what == 21 && measuring == 1 && !getenv("WRONG")) FAIL("the engine for the correction is set up during the first pass");
+	sim_trace(what, size, a, v);
+	if (a == 0xf3c30008 || a == 0xf3120048) {
+		*reg(a == 0xf3120048 ? a : 0xf3c30004) &= ~v;
+	} else if (a == 0xfc0a1110 && v & 1) {
+		*reg(a) |= 1;
+	} else if (a == 0xf3881008 && known(a)) {
+		*known(a) = v;
+	} else if (what == 10 && a == 0xf3100810 && v == 1 && !measuring) {
+		measuring = 1;
+	} else if (what == 10 && a == 0xf3100048 && v == 0x2000000) {
+		measuring = 2;
+	} else if (what == 20 && a == 0xfc088800 && v == 2) {
+		every_start = 1;
+	}
+	if (what == 1 && left <= 2) photo_step = 2;
+	if (what == 20 && left == 1) { photo_step = 0; after_photo = 1; *reg(0xf3881008) = 0xf0; }
+	if (what == 21 && left <= 2) no_correction = 0;
+}
+
+/* Is the wait over? It is asked when it was in the recording. */
+static int sim_op_true(unsigned int what, unsigned int a, unsigned int v, int set)
+{
+	if (a == 0xf3c30004)
+		return ((*reg(a) & v) != 0) == set;
+	return !(what == 1 && getenv("NOPHOTO")) && !(what == 10 && getenv("NODEVELOP"));
 }
 
 static void wr(unsigned int a, unsigned int v)
 {
 	if (photo_step) FAIL("live view writes %x before it has its settings again", a);
+	sim_trace(0, 4, a, v);
 	if (a >= 0x96100000 && a < 0x96200000) {
 		if (fix_until) FAIL("list changed while it is used");
 		*memory(a) = v;

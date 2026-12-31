@@ -21,7 +21,8 @@
 #define SIMULATE
 #define MEM file
 static char file[40] = "/tmp/style_test.XXXXXX";	/* the memory of the picture units: a file with nothing but the photo in it */
-static int sim_play(const unsigned int *op, unsigned int n) { return 0; }
+static void sim_op_write(unsigned int what, unsigned int kind, unsigned int at, unsigned int value, unsigned int left) { }
+static int sim_op_true(unsigned int what, unsigned int at, unsigned int value, int set) { return 1; }
 static unsigned int rd(unsigned int at) { return 0; }
 static void wr(unsigned int at, unsigned int v) { }
 static unsigned int now_us(void) { return 0; }

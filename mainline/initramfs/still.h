@@ -113,9 +113,10 @@ static struct list list_load(const char *path)
 
 /* Marks in capture.ops and shutter.ops: the value after it is one that the light changes. */
 enum { GAIN_LOW = 100, GAIN_HIGH, CURTAIN_LINE, LATER };
-/* Marks in shutter.ops: play() waits there for a function, play_call. The list's own times go on after it. */
+enum { SHUTTER_LOW = 104, SHUTTER_HIGH };	/* in back.ops: how long live view's first picture gets light, as the gain above */
+/* Marks in shutter.ops: the list waits there for a function, play_call, and its own times go on after it. */
 enum { CALLS = 200 };
-static int (*play_call)(unsigned int what);	/* returns 0 if all is well */
+static int (*play_call)(unsigned int what);	/* 0: go on, 1: ask again, -1: it did not work */
 #define PHOTO_LONG	80000	/* us of light if the front curtain starts at its first line */
 #define PHOTO_LINE	16	/* us */
 #define PHOTO_LEAST	(PHOTO_LONG - 4140 * PHOTO_LINE)	/* a curtain that has not begun when its frame ends does not run at all */
@@ -145,6 +146,22 @@ static void photo_light(const struct list *capture, struct light s)
 	}
 	if (found != 15 && found != 3)
 		stop("the photo's list is too old", found, capture->count);
+}
+
+/* Live view's first picture after the photo gets the light that live view has. Its time is set two frames before, and Sony's messages have their own. */
+static void photo_back_light(const struct list *back, unsigned int shutter, unsigned int gain)
+{
+	struct op *op = (struct op *)back->op;
+	const unsigned int value[] = { gain & 255, gain >> 8, 0, 0, shutter & 255, shutter >> 8 };
+	unsigned int found = 0;
+
+	for (unsigned int i = 0; i + 1 < back->count; i++)
+		if (op[i].kind == MARK && op[i].value >= GAIN_LOW && op[i].value <= SHUTTER_HIGH) {
+			op[i + 1].value = value[op[i].value - GAIN_LOW];
+			found |= 1u << (op[i].value - GAIN_LOW);
+		}
+	if (found != 0x33)
+		stop("the list back to live view is too old", found, back->count);
 }
 
 /* Give the colours of the next photo these gains, in all three lists. */
@@ -178,78 +195,136 @@ static void photo_bend(const struct list *l)
 static int play_talks;	/* print how long each wait took */
 
 #ifdef SIMULATE
-static int play(const struct list *l) { return sim_play((const unsigned int *)l->op, l->count); }
+static void op_write(const struct list *l, const struct op *o) { sim_op_write(l->op[0].value, o->kind, o->at, o->value, l->count - (o - l->op)); }
+static int op_true(const struct list *l, const struct op *o) { return sim_op_true(l->op[0].value, o->at, o->value, o->kind == WAIT); }
 #else
-/* Returns 0, or the number of the wait that never ended. After that only the entries behind the last wait are played, they switch the units off. */
-static int play(const struct list *l)
+static void op_write(const struct list *l, const struct op *o)
 {
-	static struct { unsigned int entry, took; } waits[64];
-	static struct { unsigned int at, value; } drive[64];	/* what the generator did */
-	unsigned int base = ticks(), from = 0, n = 0, failed = 0, begin = base, changes = 0;
+	volatile unsigned int *reg = at(o->at);
 
-	for (unsigned int i = 0; i < l->count; i++) {
-		const struct op *o = &l->op[i];
-		volatile unsigned int *reg;
+	if (o->kind == 4)
+		*reg = o->value;
+	else if (o->kind == 2)
+		*(volatile unsigned short *)((volatile char *)reg + (o->at & 2)) = o->value;
+	else
+		*((volatile unsigned char *)reg + (o->at & 3)) = o->value;
+}
 
-		do {
-			unsigned int v = rd(DRIVE_START);
-
-			if (changes < 64 && (!changes || drive[changes - 1].value != v)) {
-				drive[changes].at = (ticks() - begin) / 2;
-				drive[changes++].value = v;
-			}
-		} while (o->us > from && (ticks() - base) / 2 < o->us - from);
-		if (o->kind == MARK) {
-			if (o->value < CALLS || failed)
-				continue;
-			if (!play_call || play_call(o->value)) {
-				failed = i;
-				i = l->last_wait;
-				o = &l->op[i];
-			}
-			base = ticks();
-			from = o->us;
-			continue;
-		}
-		reg = at(o->at);
-		if (o->kind == 4) {
-			*reg = o->value;
-		} else if (o->kind == 2) {
-			*(volatile unsigned short *)((volatile char *)reg + (o->at & 2)) = o->value;
-		} else if (o->kind == 1) {
-			*((volatile unsigned char *)reg + (o->at & 3)) = o->value;
-		} else {
-			unsigned int t = ticks();
-
-			while (((*reg & o->value) != 0) != (o->kind == WAIT) && (ticks() - t) / 2 < PATIENCE && !PRETEND)
-				;
-			t = (ticks() - t) / 2;
-			if (n < 64) {
-				waits[n].entry = i;
-				waits[n++].took = t;
-			}
-			if (t >= PATIENCE) {
-				printf("entry %u: %08x is %x, no %s %x\n", i, o->at, *reg, o->kind == WAIT ? "bit of" : "end of", o->value);
-				failed = i;
-				i = l->last_wait;
-				o = &l->op[i];
-			}
-			base = ticks();
-			from = o->us;
-		}
-	}
-	if (!play_talks && !failed)
-		return 0;
-	printf("%u entries in %u us, waits:", l->count, (ticks() - begin) / 2);
-	for (unsigned int i = 0; i < n; i++)
-		printf(" %x&%x:%u", l->op[waits[i].entry].at, l->op[waits[i].entry].value, waits[i].took);
-	printf("\ngenerator:");
-	for (unsigned int i = 0; i < changes; i++)
-		printf(" %x at %u", drive[i].value, drive[i].at);
-	printf("\n");
-	return failed;
+static int op_true(const struct list *l, const struct op *o)
+{
+	return ((*at(o->at) & o->value) != 0) == (o->kind == WAIT) || PRETEND;
 }
 #endif
+
+/* Plays a list in small steps, so that live view, the talk with the power chip or another list can go on meanwhile. */
+struct player {
+	const struct list *list;	/* 0: there is nothing to play */
+	unsigned int next, mark;	/* mark: the last one */
+	unsigned int begin, base, from;	/* the list's time "from" was at "base", in ticks */
+	unsigned int waits, since;	/* waits: it is in the middle of one */
+	unsigned int failed;		/* the number of the wait that never ended, or of the call that did not work */
+	struct { unsigned int entry, took; } wait[64];
+	unsigned int count;
+};
+
+static void player_begin(struct player *p, const struct list *l)
+{
+	memset(p, 0, sizeof(*p));
+	p->list = l;
+	p->from = l->op[0].us;
+	p->begin = p->base = ticks();
+}
+
+/* After a failure only the entries behind the last wait are played, they switch the units off. */
+static void player_fails(struct player *p)
+{
+	p->failed = p->next ? p->next : 1;
+	p->next = p->next > p->list->last_wait ? p->next : p->list->last_wait;
+	p->from = p->list->op[p->next++].us;
+	p->base = ticks();
+	p->waits = 0;
+}
+
+/* How many us from now the next entry comes, at the earliest */
+static unsigned int player_rest(const struct player *p)
+{
+	unsigned int us = p->list->op[p->next].us, gone = (ticks() - p->base) / 2;
+
+	return us > p->from + gone ? us - p->from - gone : 0;
+}
+
+/* Plays what is due, for at most so many us, and never waits. Returns 1 as long as there is more, 0 at the end. */
+static int player_step(struct player *p, unsigned int most)
+{
+	unsigned int began = ticks();
+
+	while (p->next < p->list->count) {
+		const struct op *o = &p->list->op[p->next];
+		unsigned int now = ticks();
+
+		if ((now - began) / 2 >= most || (o->us > p->from && (now - p->base) / 2 < o->us - p->from))
+			return 1;
+		if (o->kind == MARK) {
+			int more = 0;
+
+			if (o->value >= CALLS && !p->failed) {
+				more = play_call ? play_call(o->value) : -1;
+				if (more > 0)
+					return 1;
+				if (more < 0) {
+					player_fails(p);
+					continue;
+				}
+				p->base = ticks();
+				p->from = o->us;
+			}
+			p->mark = o->value;
+		} else if (o->kind == WAIT || o->kind == CLEAR) {
+			if (!p->waits)
+				p->since = now;
+			p->waits = 1;
+			if (!op_true(p->list, o)) {
+				if ((now - p->since) / 2 < PATIENCE)
+					return 1;
+				printf("entry %u: %08x is not %s %x\n", p->next, o->at, o->kind == WAIT ? "one of" : "without", o->value);
+				player_fails(p);
+				continue;
+			}
+			p->waits = 0;
+			p->base = ticks();
+			p->from = o->us;
+			if (p->count < 64) {
+				p->wait[p->count].entry = p->next;
+				p->wait[p->count++].took = (p->base - p->since) / 2;
+			}
+		} else {
+			op_write(p->list, o);
+		}
+		p->next++;
+	}
+	return 0;
+}
+
+static void player_tell(const struct player *p)
+{
+	printf("%u entries in %u us, waits:", p->list->count, (ticks() - p->begin) / 2);
+	for (unsigned int i = 0; i < p->count; i++)
+		printf(" %x&%x:%u", p->list->op[p->wait[i].entry].at, p->list->op[p->wait[i].entry].value, p->wait[i].took);
+	printf("\n");
+}
+
+/* A whole list at once. Returns 0, or the number of the wait that never ended. */
+static int play(const struct list *l)
+{
+	struct player p;
+
+	player_begin(&p, l);
+	while (player_step(&p, ~0u))
+		;
+	if (play_talks || p.failed)
+		player_tell(&p);
+	return p.failed;
+}
 
 /* Copy a file to memory that the picture units use. Returns its size. */
 static unsigned int load_file(unsigned int to, const char *path)

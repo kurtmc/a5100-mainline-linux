@@ -58,6 +58,7 @@ struct meter {
 struct live {
 	struct cycle c;
 	const struct buffer *now;	/* the picture that is being corrected */
+	int waits;			/* it is not, because the development of a photo needs the engine */
 	unsigned int shown;		/* the corrected picture on the screen */
 	unsigned int frame, taken, corrected, frames, busy;
 	int automatic, stopping;
@@ -266,6 +267,7 @@ static void live_begin(struct live *l)
 {
 	cycle_begin(&l->c);
 	l->now = 0;
+	l->waits = 0;
 	l->frame = rd(FRAMES);
 	l->meter.doing = REST;
 	if (l->automatic)
@@ -355,10 +357,14 @@ static void live_meter(struct live *l, unsigned int ready, int small)
 	}
 }
 
+/* The development of a photo goes on while live view runs (photo.h). Does a small part of it. Returns 1 as long as the raw engine must not correct pictures. */
+static int (*live_beside)(void);
+
 /* One turn of the loop. Returns the address of a corrected picture when one is complete. */
 static unsigned int live_step(struct live *l)
 {
 	unsigned int done, ready = 0;
+	int engine_works = live_beside && live_beside();
 
 	front_end_event();
 	cycle_step(&l->c, 1);
@@ -368,13 +374,19 @@ static unsigned int live_step(struct live *l)
 
 		l->taken++;
 		l->busy += !!l->now;
+		if (l->waits)
+			l->now = 0;	/* the new one is better */
 		for (int i = 0; i < 2 && !l->now; i++)	/* one start only: a picture that comes while the last one is still being corrected is left out */
 			if (buffers[i].raw == raw) {
 				l->now = &buffers[i];
-				correct_start(correct_list[l->now - buffers]);
+				l->waits = 1;
 			}
 	}
-	if (l->now && correct_done()) {
+	if (l->waits && !engine_works && !(l->c.half && l->c.writing)) {	/* not while the next raw picture is written */
+		l->waits = 0;
+		correct_start(correct_list[l->now - buffers]);
+	}
+	if (l->now && !l->waits && correct_done()) {
 		ready = l->shown = l->now->fixed;
 		l->now = 0;
 		l->corrected++;
@@ -385,6 +397,8 @@ static unsigned int live_step(struct live *l)
 	return ready;
 }
 
+static void (*live_meanwhile)(struct live *l);	/* what can be done before a photo while live_stop() waits, in small steps */
+
 /* Finish the picture that is on its way, then stop the sensor's cycle. No measurement begins any more: one for each picture would cover the gap between two pictures, and a photo that does not begin
  * in that gap often fails. Gives up after 100 ms. */
 static void live_stop(struct live *l)
@@ -392,8 +406,11 @@ static void live_stop(struct live *l)
 	unsigned int begin = now_us();
 
 	l->stopping = 1;
-	while ((!cycle_rests(&l->c) || l->now || l->meter.doing == SCALING || l->meter.doing == COPYING) && now_us() - begin < 100000)
+	while ((!cycle_rests(&l->c) || l->now || l->meter.doing == SCALING || l->meter.doing == COPYING) && now_us() - begin < 100000) {
 		live_step(l);
+		if (live_meanwhile)
+			live_meanwhile(l);
+	}
 	if (now_us() - begin >= 100000)
 		printf("live view did not come to rest: half %u next %u armed %u at %u us, correcting %d, measuring %d\n", l->c.half, l->c.next, l->c.armed, (ticks() - l->c.sync_at) / 2, !!l->now, l->meter.doing);
 	l->stopping = 0;
