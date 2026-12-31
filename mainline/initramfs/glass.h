@@ -80,6 +80,48 @@ static const char *const how_says[] = { "nobody asked for it", "by hand", "found
 
 #define RESTS		100000		/* us. The longest that the lens said that it moves was 60 ms */
 
+/*
+ * What the phase detection of the front end says about a picture. Its processor writes it into its own memory, for the settings in bank 0 or 1, and Sony's software copies it from there (found in the program, and in three copies of
+ * the memory). Reading it changes nothing. That the processor also does this for our pictures is not proved yet, so nothing depends on it: the line of a search shows it, to compare it with the places where the lens was.
+ * Three words: the picture's name as in FE_FRAME, how many points there are, 1. Then five for each point: bit 5 says that it is sure and the upper half is how far the two images are apart, then the same with the gain of that
+ * place in the picture, then three for the contrast. The first 179 points are 17 rows from the top, of 11 and 10 in turn, from the left. They reach over 9 tenths of the width and 19 twentieths of the height, from middle to middle.
+ */
+#define PHASE_NAME	0xfc0100f0
+static const unsigned int phase_bank[2] = { 0xfc011d00, 0xfc012e00 };
+#define PHASE_COUNT	0x00b400ce
+struct phase { int way[WINDOWS]; unsigned int sure[WINDOWS]; };	/* the middle one of the sure points in each window, in 32nds, and how many of them there are */
+
+static int phase_read(struct phase *to, const struct live_wish *w)
+{
+	struct window at[WINDOWS];
+	unsigned int count = places_wished(w, &(struct live_face){ 0 }, at), name = rd(PHASE_NAME), from = 0;
+
+	*to = (struct phase){ { 0 } };
+	for (int i = 0; i < 2; i++)
+		if (rd(phase_bank[i]) == name && rd(phase_bank[i] + 4) == PHASE_COUNT)
+			from = phase_bank[i] + 12;
+	if (!from || !name)
+		return 0;
+	for (unsigned int i = 0; i < count; i++) {
+		int way[179], n = 0;
+
+		for (unsigned int row = 0, point = 0; row < 17; row++)
+			for (unsigned int k = 0; k < 11 - (row & 1); k++, point++) {
+				int x = 50 + 90 * k + 45 * (row & 1) - at[i].x, y = 25 + row * 475 / 8 - at[i].y, v, j;
+
+				if (x * 2 > (int)at[i].wide || -x * 2 > (int)at[i].wide || y * 2 > (int)at[i].high || -y * 2 > (int)at[i].high || !(rd(from + 20 * point) & 0x20))
+					continue;
+				v = (int)rd(from + 20 * point + 4) >> 5;
+				for (j = n++; j && way[j - 1] > v; j--)
+					way[j] = way[j - 1];
+				way[j] = v;
+			}
+		to->sure[i] = n;
+		to->way[i] = n ? way[n / 2] : 0;
+	}
+	return 1;
+}
+
 /* Sony gives the lens an order while it sweeps, but none was recorded that went out while the lens was on its way to a place, two syncs or three. 1: we do that, and a search is 20 ms shorter. Not proved on the camera */
 static int focus_hasty;
 
@@ -100,6 +142,8 @@ struct finder {
 	unsigned int ahead;		/* the number of the last picture after which the lens was sent on */
 	unsigned int begun;		/* the search */
 	unsigned int sharp, all;	/* how sharp it was after the search: the windows that counted, and all of them. 0: not known yet */
+	struct { int at; struct phase phase; } shows[8];	/* for the pictures of the search */
+	unsigned int shown;
 	unsigned int recent[4], rested;	/* the same of the last pictures with the lens at rest, and how many there were */
 	unsigned int noise;		/* how much the sharpness changes from one picture to the next, in 16384ths */
 	unsigned int other, calm;	/* how many pictures in a row are very different from that, and how many are like the one before */
@@ -172,6 +216,26 @@ static int finder_where(const struct finder *f, const struct lens *l, unsigned i
 /* Whether the lens was where it was sent last, and already for a while, when the light of this picture began */
 static int finder_rests(const struct finder *f, unsigned int ready) { return !f->waits && !just_before(ready - LIGHT_BEGINS - LATE, f->gone[0].at); }
 
+static void finder_shows(struct finder *f, const struct live_wish *w, int at)
+{
+	if (f->many != ONE && f->shown < 8 && phase_read(&f->shows[f->shown].phase, w))
+		f->shows[f->shown++].at = at;
+}
+
+/* For each place of the lens: how far the images were apart in the windows that counted, and in brackets how many points say so */
+static void finder_shown(const struct finder *f)
+{
+	for (unsigned int i = 0; i < f->shown; i++) {
+		const struct phase *p = &f->shows[i].phase;
+
+		printf("%s%d", i ? "; " : "phase: ", f->shows[i].at);
+		for (int k = 0; k < WINDOWS; k++)
+			if (f->search.windows >> k & 1)
+				printf(" %d(%u)", p->way[k], p->sure[k]);
+	}
+	printf("%s", f->shown ? "\n" : "phase: nothing\n");
+}
+
 /* What came of the search */
 static void finder_tells(struct finder *f, volatile struct live_state *state, int found)
 {
@@ -213,6 +277,7 @@ static void finder_search(struct finder *f, struct lens *l, volatile struct live
 {
 	int here = f->fresh;
 
+	f->shown = 0;
 	search_begin(&f->search, l->focus, l->focus_far, l->focus_near, f->windows, finder_stride(l), f->noise / 16);
 	f->begun = now_us();
 	f->checks = 0;
@@ -411,12 +476,16 @@ static void finder_picture(struct finder *f, struct lens *l, volatile struct liv
 		if (!f->search.count)
 			f->search.windows = f->windows;	/* the place may have changed right before the search */
 		if (place)
+			finder_shows(f, w, place);
+		if (place)
 			finder_step(f, l, state, search_picture(&f->search, place, f->last));
 		return;
 	}
 	if (!rests)
 		return;
 	if (f->checks) {
+		finder_shows(f, w, f->goal);
+		finder_shown(f);
 		finder_checks(f, l, state);
 		if (f->search.state != SEARCH_RESTS)
 			return;

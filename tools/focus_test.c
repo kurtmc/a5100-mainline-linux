@@ -14,7 +14,13 @@
 static unsigned int now;	/* us */
 static unsigned int now_us(void) { return now; }
 static unsigned int ticks(void) { return now * 2; }
-static unsigned int rd(unsigned int a) { return 0; }
+static unsigned int phase[2][1033];	/* the front end's memory with what the phase detection says, for bank 0 and 1 */
+static unsigned int phase_name, reads;
+static unsigned int rd(unsigned int a)
+{
+	reads++;
+	return a == 0xfc0100f0 ? phase_name : a >= 0xfc011d00 && a < 0xfc012d24 ? phase[0][(a - 0xfc011d00) / 4] : a >= 0xfc012e00 && a < 0xfc013e24 ? phase[1][(a - 0xfc012e00) / 4] : 0;
+}
 static void wr(unsigned int a, unsigned int v) { }
 static unsigned int port_rd(unsigned int r) { return 0; }
 static void port_wr(unsigned int r, unsigned int v) { }
@@ -415,6 +421,38 @@ static void no_pictures(void)
 	CHECK(now - begin < 900000, "no more pictures");
 }
 
+/* The points of the phase detection in each window: the middle one of those that are sure counts, and only the bank with the last picture */
+static void phases(void)
+{
+	struct live_wish w = { .focus_x = 500, .focus_y = 500, .focus_size = 150 };
+	struct phase p;
+
+	for (int b = 0; b < 2; b++) {
+		phase[b][0] = 0x537afa00 + 0x88 * b, phase[b][1] = 0xb400ce, phase[b][2] = 1;
+		for (int row = 0, i = 0; row < 17; row++)
+			for (int k = 0; k < 11 - row % 2; k++, i++) {
+				double x = .05 + .09 * (k + .5 * (row % 2)), y = .025 + .95 * row / 16;
+				int in = fabs(x - .5) <= .075 && fabs(y - .5) <= .075, way = in ? -320 * (b + 1) : 5000;
+
+				phase[b][3 + 5 * i] = (row == 8 && k == 5 ? 0 : 0x20) | (unsigned)way << 11, phase[b][4 + 5 * i] = row == 8 && k == 5 ? 77777 : way * 32;
+			}
+	}
+	phase_name = 0x537afa00;
+	reads = 0;
+	CHECK(phase_read(&p, &w) && p.way[0] == -320 && p.sure[0] == 4, "phase: %d of %u points", p.way[0], p.sure[0]);
+	printf("phase: %u reads for one window\n", reads);
+	phase_name += 0x88;
+	CHECK(phase_read(&p, &w) && p.way[0] == -640, "phase, bank 1: %d", p.way[0]);
+	phase_name += 0x88;
+	CHECK(!phase_read(&p, &w), "phase of another picture");
+	w.focus_size = 0;
+	phase_name = 0x537afa00;
+	reads = 0;
+	CHECK(phase_read(&p, &w) && p.sure[0] && p.sure[14], "phase, all: %u and %u points", p.sure[0], p.sure[14]);
+	printf("phase: %u reads for all\n", reads);
+	phase_name = 0;
+}
+
 /* If the lens is in truth where it says only 40 ms later, the first searches go wrong. The checks have to find that out */
 static void late_lens(int focal, int stop, int wide)
 {
@@ -646,6 +684,7 @@ int main(void)
 	ready(0, 0.005);
 	ready(0.08, 0.01);
 	no_pictures();
+	phases();
 	by_hand();
 	much_later();
 	photos();
