@@ -26,6 +26,11 @@ final class Settings {
     static final CaptureRequest.Key<Integer> RAW = new CaptureRequest.Key<>("local.a5100.raw", Integer.class);
     static final CaptureRequest.Key<Integer> FOCUS_EARLY = new CaptureRequest.Key<>("local.a5100.focusEarly", Integer.class);
     static final CaptureRequest.Key<Integer> LOCK_ON = new CaptureRequest.Key<>("local.a5100.lockOn", Integer.class);
+    static final CaptureRequest.Key<int[]> BUTTON = new CaptureRequest.Key<>("local.a5100.button", int[].class); // what the shutter button may do before we hear of it: ARM_, whether a half press holds the light, and the last event that we have seen
+    static final int ARM_FOCUS = 1, ARM_PHOTO = 2, ARM_REVIEW = 4; // as in mainline/android/camera/shared.h
+    static final CaptureRequest.Key<Integer> PRESS = new CaptureRequest.Key<>("local.a5100.press", Integer.class); // the press that a photo or the focus is for: when it was, in ms, or 0
+    static final CaptureResult.Key<int[]> PRESSED = new CaptureResult.Key<>("local.a5100.pressed", int[].class); // the presses with a photo that we have not asked for yet
+    static final CaptureResult.Key<Integer> SHOWN = new CaptureResult.Key<>("local.a5100.shown", Integer.class); // another number: there is a new picture for Auto Review
     static final CaptureResult.Key<int[]> LOCKED = new CaptureResult.Key<>("local.a5100.locked", int[].class); // its number, or 0 if it is lost, then its middle and width
     static final CaptureResult.Key<int[]> FACES = new CaptureResult.Key<>("local.a5100.faces", int[].class); // see faces() in service.cc
     static final CaptureResult.Key<Integer> FOCUS_WINDOWS = new CaptureResult.Key<>("local.a5100.focusWindows", Integer.class);

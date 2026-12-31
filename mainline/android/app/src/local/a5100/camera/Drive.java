@@ -7,11 +7,14 @@ import java.util.List;
 final class Drive {
     static final int ONE = 0, MANY = 1, TIMER = 2, TIMER_MANY = 20, BRACKET = 100, BRACKET_ONE = 200, WHITE_BRACKET = 300;
     static final int MOST_OF_FIVE = 2; // thirds of a stop between two photos. Sony offers five photos up to 0.7 EV, and only three above
-    static final Photo PLAIN = new Photo(0, 0);
-
     /** How one photo differs from the settings: thirds of a stop brighter, and mired warmer. */
     static final class Photo {
         private final int brighter, warmer;
+        int press; // of the shutter button, if this is the first photo that it takes
+
+        Photo() {
+            this(0, 0);
+        }
 
         Photo(int brighter, int warmer) {
             this.brighter = brighter;
@@ -21,6 +24,7 @@ final class Drive {
         void into(Order b, Settings s) {
             s.into(b, brighter);
             b.set(Settings.WARMER, warmer);
+            b.set(Settings.PRESS, press);
         }
     }
 

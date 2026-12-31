@@ -7,6 +7,7 @@ The case "closer" turns the wheel and presses the centre button with focus by ha
 "looks" chooses Creative Styles and Picture Effects, and wants to see live view lose its colour.
 The case "dmf" holds the shutter button half way with mainline/initramfs/press.c, which "input keyevent" cannot do, and turns the wheel meanwhile.
 "menu", "keys", "leave", "disp", "zebra", "touch_shutter", "sleep", "playing" and "review" ask the app what is open and set after each press (CameraActivity.dump). "buttons" presses the buttons and turns the wheel as the camera's drivers do it, with build/press.
+"straight" presses it all at once with build/press, while Android is quick, late, busy or ended, and with something else in front of the picture: each press is one photo, and the camera takes it before Android asks if it may.
 "raw", "rawjpeg" and "rawrow" look at the files in the photo folder, open the photo in Playback, and delete it there.
 The cases "movie.." are in movie_test.py.
 "speed" is no test: it prints what each press costs (Meter.java)."""
@@ -269,7 +270,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "too-early", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "too-early", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review", "straight", "early-review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -675,6 +676,64 @@ class Machine:
             if len(got) != photos or photos and got[0]["distance"] != 1000:
                 faults.append(f"{what}: photos {[(g['us'], g['distance']) for g in got]}, not {photos} in focus")
         return self.say("shutter", faults)
+
+    def straight(self):
+        """The camera hears the shutter button before Android (mainline/initramfs/trigger.h). One press is one photo, and one file, whatever Android does meanwhile."""
+        faults, all_at_once, stop = [], "half:500 wait=70 full:300 wait=3000", "kill -STOP $app"
+        log = lambda: open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
+        busy = "for i in 1 2 3 4 5 6 7 8; do timeout 12 sh -c 'while :; do :; done' & done; sleep 1; "
+        stands = lambda end: f"(app=$(pgrep -f '^{APP}( |$)'); d=/dev/input/press-keys-gpio; until head -c 16 $d > /dev/null; do sleep 0.1; done; {stop}; sleep 3; {stop.replace('-STOP', end)}) > /dev/null 2>&1 & "  # from the half way on. Without the app live view stands still, too, and a second later the button does nothing by itself any more
+        for what, settings, before, steps, direct, want in [
+                ("quick", {}, "", all_at_once, True, {}),
+                ("half first", {}, "", "half:2500 wait=1500 full:300 wait=2500", True, {}),
+                ("one of a series", dict(drive=1), "", "half:400 wait=70 full:100 wait=3000", True, {}),
+                ("all processors busy", {}, busy, all_at_once, True, {}),
+                ("the app stands still", {}, stands("-CONT"), all_at_once, True, {}),
+                ("the app ends", {}, stands("-9"), all_at_once + " wait=5000", True, {}),
+                ("after the wheel", dict(mode=3), "", "wheel=4:200 " + all_at_once, None, dict(us=6250)),
+                ("a menu", {}, "", "menu wait=1500 " + all_at_once, False, {}),
+                ("the self-timer", dict(drive=2, timer=2), "", all_at_once + " wait=3000", False, {}),
+                ("a movie", {}, "", "movie wait=3000 " + all_at_once + " movie wait=1000", False, None)]:
+            self.first(**settings)
+            time.sleep(1)
+            photos, files, said = len(self.printed()), self.saved(), len(log())
+            if before:
+                self.beside(before + "true")
+            self.press(steps, 40)
+            self.come(photos + (want is not None))
+            if what == "the app ends":
+                self.begin()
+            wrong = self.after([], dict(ready="true", half="false", unsaved="0"), 20)
+            stop = until(8)
+            while time.time() < stop and self.saved() - files < (want is not None):
+                time.sleep(0.5)
+            got, new, text = self.printed()[photos:], self.saved() - files, log()[said:]
+            at_once = re.findall(r"press (\d+): photo (\d+) at once, after (\d+) ms", text)
+            claimed = re.findall(r"press (\d+): Android asks for photo (\d+), (\d+) ms", text)
+            settled = re.findall(r"another setting than Android wants[^\r\n]*", self.shell("logcat -d -t 400"))
+            print(f"   {what}: the camera began {[int(x[2]) for x in at_once]} ms after the button, Android asked after {[int(x[2]) for x in claimed]} ms", *re.findall(r"left to Android: [^\r\n]*", text), flush=True)
+            if len(got) != (want is not None) or new != len(got) or wrong:
+                faults.append(f"{what}: {len(got)} photos, {new} saved, {wrong}")
+            elif want and not all(near(got[0][k], v) for k, v in want.items()):
+                faults.append(f"{what}: {got}, not {want}")
+            if direct is not None and direct != bool(at_once) or [x[:2] for x in at_once] != [x[:2] for x in claimed]:
+                faults.append(f"{what}: at once {at_once}, asked for {claimed}")
+            if settled:
+                faults.append(f"{what}: {settled}")
+        return self.say("straight", faults)
+
+    def early_review(self):
+        """Auto Review shows the photo long before its file is there, and only once. The button that took it may still be pressed."""
+        self.first(review=2)
+        self.scene("8000 0 0 1000 12")
+        faults, files = [], self.saved()
+        self.press("half:6000 wait=70 full:5900 wait=100 > /dev/null 2>&1 & true")
+        if not self.shows("reviews: 1", 8) or self.saved() != files:
+            faults.append(f"nothing to see before the file: {self.look().get('reviews')} times, {self.saved() - files} saved")
+        if wrong := self.after([], dict(unsaved="0", reviews="1", reviewing="false"), 25):
+            faults.append(f"later: {wrong}")
+        self.scene("8000 0 0 1000 2")
+        return self.say("early-review", faults)
 
     def falling_asleep(self):
         """The button goes down just before, while or just after the app falls asleep. It takes its photo each time, and is up again."""

@@ -67,6 +67,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     static final String TAG = "a5100";
     static final int LIVE_WIDTH = 640, LIVE_HEIGHT = 360, FREE_WIDTH = 540, PHOTO_WIDTH = 6000, PHOTO_HEIGHT = 4000;
     private static final String RAW_FILES = "/dev/a5100/raw"; // mainline/android/camera/shared.h
+    private static final String REVIEW = "/dev/a5100/review"; // as above, 540 x 360 points
 
     static { // raw pictures that this app did not come to save when it was ended. They lie in memory
         File[] left = new File(RAW_FILES).listFiles();
@@ -131,7 +132,15 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private final Runnable sleep = this::sleep, save = () -> settings.save();
     private ImageView reviewed;
     private int reviews; // how often it was shown. A test on a busy computer can look too late to see it
-    private View closed; // black while the camera takes a photo, so that the photographer sees when it does
+    private long reviewBegan;
+    private int shown, quiet; // shown: Settings.SHOWN. quiet: so many of the next photos that are saved were on the screen already
+    private static final int LOST = 1000; // ms after which nothing will ask for a photo that the button has taken, so that we do
+    private int halfPress, focusPress, soonPress; // presses of the shutter button: the one that holds it half way down, the one that the camera focuses for, and the one that belongs to "soon"
+    private int seen, toldArmed; // when the last button or finger was handled that was not the shutter button, and what the camera was told about it
+    private final int[] ordered = new int[16]; // the last presses that a photo was asked for
+    private int orders;
+    private int[] direct = {}; // see Settings.PRESSED
+    private long sharpSince;
     private final Runnable endReview = this::endReview;
     private boolean soon; // the shutter button was pressed before the camera was ready: the photo comes as soon as it is
     private boolean waking; // by a button that is still pressed, or a finger. It does nothing else
@@ -189,9 +198,6 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         field = new WhiteField(this, settings, this::changed);
         scales = new Scales(this);
         status = new Status(this, settings, main, background);
-        closed = new View(this);
-        closed.setBackgroundColor(Color.BLACK);
-        closed.setVisibility(View.INVISIBLE);
         reviewed = new ImageView(this);
         reviewed.setBackgroundColor(Color.BLACK);
         reviewed.setVisibility(View.INVISIBLE);
@@ -213,7 +219,6 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         put(all, movie, Movie.WIDTH, Movie.HEIGHT, FREE_WIDTH - Movie.WIDTH, Views.Strip.HEIGHT);
         put(all, field, FREE_WIDTH, LIVE_HEIGHT - Views.Dial.HEIGHT, 0, 0);
         put(all, dial, FREE_WIDTH, Views.Dial.HEIGHT, 0, LIVE_HEIGHT - Views.Dial.HEIGHT);
-        put(all, closed, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, reviewed, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, menu, FREE_WIDTH, LIVE_HEIGHT, 0, 0);
         put(all, column, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, FREE_WIDTH, 0);
@@ -276,6 +281,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     @Override
     public void onWindowFocusChanged(boolean focus) {
         if (focus) hideBars();
+        arm();
     }
 
     @Override
@@ -437,11 +443,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             shut();
             return;
         }
-        try {
-            session.stopRepeating();
-        } catch (CameraAccessException | IllegalStateException e) {
-            shut();
-        }
+        rest();
     }
 
     private void shut() {
@@ -452,7 +454,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         camera = null;
         leaving = false;
         sent = taken = unsaved = 0;
-        if (closed != null) closed.setVisibility(View.INVISIBLE);
+        Arrays.fill(ordered, 0);
+        direct = new int[0];
+        quiet = 0;
         if (column != null) column.busy(0);
         if (isDestroyed()) thread.quitSafely();
     }
@@ -494,7 +498,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private void prepareStill() {
         if (session == null) return;
         try {
-            orderStill(Drive.PLAIN);
+            orderStill(new Drive.Photo());
         } catch (CameraAccessException | IllegalStateException e) {
             Log.w(TAG, "the camera is gone", e);
         }
@@ -542,16 +546,53 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         settings.into(preview, 0);
         boolean same = going && Drive.isBracket(settings); // the photos of a bracket only differ by what it changes
         int half = settings.lockHalf.value();
-        preview.set(CaptureRequest.CONTROL_AE_LOCK, held || same || halfPressed && (half == Settings.HALF_ON || half == Settings.HALF_AUTO && settings.focus.value() != Settings.FOCUS_FOLLOW && !follows));
+        boolean holds = half == Settings.HALF_ON || half == Settings.HALF_AUTO && settings.focus.value() != Settings.FOCUS_FOLLOW;
+        preview.set(CaptureRequest.CONTROL_AE_LOCK, held || same || halfPressed && holds && (half == Settings.HALF_ON || !follows));
+        preview.set(Settings.BUTTON, new int[] {toldArmed = armed(), holds ? 1 : 0, seen});
         preview.set(CaptureRequest.CONTROL_AWB_LOCK, same);
         if (held && settings.lock.value() != 0) preview.set(Settings.FOCUS_ON, 0); // the focus stays, in AF-C too
     }
 
+    /** What the shutter button may do by itself: the camera hears it long before we do. Only what we would do as well, so nothing if something else is in front of the picture. */
+    private int armed() {
+        Keys.Where where = where(); // a dial only closes, its value counts already
+        if (!resumed || !hasWindowFocus() || where != Keys.Where.PICTURE && where != Keys.Where.DIAL || isDark() || playing() || movie.running()) return 0;
+        boolean focuses = settings.canFocus && settings.focus.value() != Settings.FOCUS_BY_HAND && !(held && settings.lock.value() != 0);
+        int drive = settings.drive.value();
+        return (focuses ? Settings.ARM_FOCUS : 0) | (drive == Drive.ONE || drive == Drive.MANY ? Settings.ARM_PHOTO : 0) | (settings.review.value() > 0 ? Settings.ARM_REVIEW : 0);
+    }
+
+    /** Something may have changed what the shutter button may do. */
+    private void arm() {
+        if (preview != null && (toldArmed != 0 || armed() != 0)) tell();
+    }
+
+    /** A button or a finger did something, and what it changed is changed. Before the camera knows that, the shutter button does nothing by itself. */
+    private void handled(long when) {
+        seen = (int) when;
+        arm();
+    }
+
+    /** Whether the camera program takes this for its shutter button, too. All else counts as another button there. */
+    private static boolean isShutter(KeyEvent e) {
+        return pressOf(e) != 0 && e.getDevice() != null && "keys-gpio".equals(e.getDevice().getName());
+    }
+
+    /** The press of the shutter button that this event belongs to, or 0. The camera program knows it by the same number. It may come from a device that is gone by now. */
+    private static int pressOf(KeyEvent e) {
+        return e.getKeyCode() == KeyEvent.KEYCODE_FOCUS || e.getKeyCode() == KeyEvent.KEYCODE_CAMERA ? (int) e.getDownTime() : 0;
+    }
+
     private void trigger(int what) {
+        trigger(what, 0);
+    }
+
+    private void trigger(int what, int press) {
         if (session == null || !settings.canFocus || settings.focus.value() == Settings.FOCUS_BY_HAND) return;
         if (toTell) fill(); // live view hears of it afterwards: the photo is in a hurry
         try {
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, what);
+            preview.set(Settings.PRESS, press);
             session.capture(preview.build(), new Watch(), main);
             if (what == CaptureRequest.CONTROL_AF_TRIGGER_START) sounds.wake(); // after the camera has heard it
             asked = true;
@@ -568,15 +609,19 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             if (session != s) return;
             Integer focus = result.get(CaptureResult.CONTROL_AF_STATE);
             boolean found = focus != null && focus == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED; // first of all: after a quick press this may be the picture that ends the focus
+            if (found && !sharp) sharpSince = SystemClock.uptimeMillis();
             if (found && !sharp && !follows && settings.focus.value() != Settings.FOCUS_FOLLOW) sounds.play(Sounds.Tone.FOCUS);
             sharp = found;
-            int[] photo = result.get(Settings.TAKEN);
-            if (photo != null) {
-                Layers.show(closed, photo[1] > photo[0]);
-                if (photo[0] > taken) {
-                    taken = photo[0];
-                    proceed();
-                }
+            int[] photo = result.get(Settings.TAKEN), presses = result.get(Settings.PRESSED);
+            if (presses != null) pressed(presses);
+            Integer picture = result.get(Settings.SHOWN);
+            if (picture != null && picture != shown) {
+                if (lives) early();
+                shown = picture;
+            }
+            if (photo != null && photo[0] > taken) {
+                taken = photo[0];
+                proceed();
             }
             lives = true;
             if (request.get(CaptureRequest.CONTROL_AF_TRIGGER) != CaptureRequest.CONTROL_AF_TRIGGER_IDLE) asked = false;
@@ -653,7 +698,6 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         out.println("a5100 dark: " + isDark());
         out.println("a5100 sound: " + sounds);
         out.println("a5100 half: " + halfPressed);
-        out.println("a5100 closed: " + (closed.getVisibility() == View.VISIBLE));
         out.println("a5100 reviewing: " + (reviewed.getVisibility() == View.VISIBLE));
         out.println("a5100 reviews: " + reviews);
         out.println("a5100 flashSign: " + status.flash());
@@ -665,8 +709,32 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     // Taking photos
 
+    private boolean isOrdered(int press) {
+        for (int o : ordered) if (o == press) return true;
+        return false;
+    }
+
+    /** The presses with a photo that nobody has asked for. Usually the button is handled soon, and take() does it. If that did not happen, the photo is still there. */
+    private void pressed(int[] presses) {
+        direct = presses;
+        for (int press : presses) {
+            if (press == 0 || isOrdered(press)) continue;
+            boolean waits = false;
+            for (Drive.Photo p : waiting) waits |= p.press == press;
+            if (!waits && (int) SystemClock.uptimeMillis() - press > LOST) {
+                Drive.Photo p = new Drive.Photo();
+                p.press = press;
+                waiting.addFirst(p);
+                going = waits = true;
+            }
+            if (waits) next();
+            if (session == null) return;
+        }
+    }
+
     /** The shutter button, all the way down. */
-    private void take() {
+    private void take(int press) {
+        if (press != 0 && isOrdered(press)) return;
         if (countdown > 0) { // a second press stops the self-timer
             countdown = 0;
             marks.seconds(0);
@@ -675,6 +743,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         }
         if (session == null && resumed) {
             soon = true;
+            soonPress = press;
             return;
         }
         if (filming()) return;
@@ -688,7 +757,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             count();
             return;
         }
-        go(); // the camera itself waits until it has found the focus
+        go(press); // the camera itself waits until it has found the focus
     }
 
     /** The photographer does something else, or lets go of the half pressed button: of the presses that came before their time only one is still a photo. */
@@ -697,8 +766,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     }
 
     /** Takes the photos of the drive mode. */
-    private void go() {
+    private void go(int press) {
         List<Drive.Photo> photos = Drive.photos(settings);
+        photos.get(settings.drive.value() == Drive.BRACKET_ONE ? single : 0).press = press;
         if (settings.drive.value() == Drive.BRACKET_ONE) {
             waiting.add(photos.get(single));
             single = (single + 1) % photos.size();
@@ -719,7 +789,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
                 return;
             }
             marks.seconds(0);
-            go();
+            go(0);
         }, 1000);
     }
 
@@ -727,23 +797,34 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private void proceed() {
         if (again && taken >= sent) {
             again = halfPressed = false;
-            half(true);
+            half(true, halfPress);
         }
         if (going) next();
     }
 
     /** The next photo, if the camera has taken the last one. The file of that one is still being made, and as many wait as the camera has room for. */
     private void next() {
-        if (!going || session == null || unsaved > 0 && taken < sent || unsaved >= MOST_PHOTOS) return;
-        if (waiting.isEmpty() && settings.drive.value() == Drive.MANY && pressed) waiting.add(Drive.PLAIN);
+        if (!going || session == null || unsaved >= MOST_PHOTOS) return;
+        for (Drive.Photo p : waiting) for (int press : direct) if (press != 0 && press == p.press && !isOrdered(press)) { // it was taken already, so it need not wait until the camera is free
+            waiting.remove(p);
+            order(p);
+            next();
+            return;
+        }
+        if (unsaved > 0 && taken < sent) return;
+        if (waiting.isEmpty() && settings.drive.value() == Drive.MANY && pressed) waiting.add(new Drive.Photo());
         if (waiting.isEmpty()) {
             going = false;
             if (Drive.isBracket(settings)) tell();
-            if (letGo) half(false);
+            if (letGo) half(false, 0);
             return;
         }
         if (toTell && Drive.isBracket(settings)) tellNow(); // its photos need the light held first. Others have all settings with them
-        Drive.Photo photo = waiting.poll();
+        order(waiting.poll());
+    }
+
+    private void order(Drive.Photo photo) {
+        if (photo.press != 0) ordered[orders++ % ordered.length] = photo.press;
         sent++;
         column.busy(++unsaved);
         column.say(settings.drive.value() == Drive.BRACKET_ONE ? (single == 0 ? Drive.photos(settings).size() : single) + "/" + Drive.photos(settings).size() : "");
@@ -772,6 +853,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private void finished() {
         if (unsaved == 0) return; // it is from before the camera was closed
         column.busy(--unsaved);
+        if (quiet > 0) quiet--;
         if (leaving && unsaved == 0) {
             shut();
             start();
@@ -931,16 +1013,36 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         if (small != null) column.last(small);
     }
 
-    /** Auto Review: the photo that was just saved, for some seconds or until a button. Only its small picture, 240 points wide: to read all of it takes seconds. */
+    /** Auto Review: the photo that was just saved, for some seconds or until a button. Only its small picture, 240 points wide: to read all of it takes seconds. If the camera had a picture for it before, it was shown then. */
     private void review(Bitmap b) {
         main.post(() -> {
-            if (!resumed || unsaved > 1 || !waiting.isEmpty() || halfPressed || countdown > 0 || isDark() || playing() || where() != Keys.Where.PICTURE) return; // the photographer is already doing something else
-            reviewed.setImageBitmap(b);
-            reviewed.setVisibility(View.VISIBLE);
-            reviews++;
-            main.removeCallbacks(endReview);
-            main.postDelayed(endReview, settings.review.value() * 1000L);
+            if (quiet == 0 && unsaved <= 1 && !halfPressed) showReview(b);
         });
+    }
+
+    /** The camera has a picture of the photo that it has just taken, long before the file is there. The button may still be pressed for this photo, and we may not have heard of that yet. */
+    private void early() {
+        int unknown = 0;
+        for (int press : direct) if (press != 0 && !isOrdered(press)) unknown++;
+        Bitmap b = Bitmap.createBitmap(540, 360, Bitmap.Config.ARGB_8888);
+        try (FileInputStream in = new FileInputStream(REVIEW)) {
+            b.copyPixelsFromBuffer(in.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, b.getByteCount()));
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "nothing to look at yet", e);
+            return;
+        }
+        quiet = unsaved + unknown;
+        if ((!halfPressed || through || unknown > 0) && !(pressed && settings.drive.value() == Drive.MANY)) showReview(b);
+    }
+
+    private void showReview(Bitmap b) {
+        if (!resumed || settings.review.value() == 0 || !waiting.isEmpty() || countdown > 0 || isDark() || playing() || where() != Keys.Where.PICTURE) return; // the photographer is already doing something else
+        reviewed.setImageBitmap(b);
+        reviewed.setVisibility(View.VISIBLE);
+        reviews++;
+        reviewBegan = SystemClock.uptimeMillis();
+        main.removeCallbacks(endReview);
+        main.postDelayed(endReview, settings.review.value() * 1000L);
     }
 
     private void endReview() {
@@ -985,9 +1087,11 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     /** Nobody asks for pictures of live view. */
     private void rest() {
-        if (session == null) return;
+        if (session == null || preview == null) return;
         try {
             session.stopRepeating();
+            preview.set(Settings.BUTTON, new int[] {toldArmed = 0, 0, seen});
+            session.capture(preview.build(), null, null); // the shutter button waits for us again
         } catch (CameraAccessException | IllegalStateException e) {
             Log.w(TAG, "live view goes on", e);
         }
@@ -1149,9 +1253,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     // Fingers
 
     private void touchShutter() {
-        if (countdown == 0 && waiting.isEmpty()) half(true);
-        take();
-        if (countdown == 0) half(false);
+        if (countdown == 0 && waiting.isEmpty()) half(true, 0);
+        take(0);
+        if (countdown == 0) half(false, 0);
     }
 
     /** A touch on the picture focuses there. */
@@ -1182,7 +1286,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         if (filming()) return;
         close();
         endReview();
-        if (halfPressed) search(false);
+        if (halfPressed) search(false, focusPress);
         calm();
         rest();
         settings.save();
@@ -1249,13 +1353,19 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     /** The press that wakes the app does nothing else until the button is up again. */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        boolean used = dispatch(event);
+        if (event.getAction() == KeyEvent.ACTION_DOWN && settings != null && !isShutter(event)) handled(event.getEventTime());
+        return used;
+    }
+
+    private boolean dispatch(KeyEvent event) {
         if (isDark() || waking) {
             onUserInteraction();
             boolean shutter = event.getKeyCode() == KeyEvent.KEYCODE_FOCUS || event.getKeyCode() == KeyEvent.KEYCODE_CAMERA;
             waking = !shutter && event.getAction() == KeyEvent.ACTION_DOWN;
             if (!shutter) return true; // the shutter button wakes the camera and does its work, too
         }
-        if (event.getAction() == KeyEvent.ACTION_DOWN && reviewed != null) endReview();
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && event.getEventTime() > reviewBegan && reviewed != null) endReview(); // not the press that took the photo
         if (meter == null) return super.dispatchKeyEvent(event);
         meter.press(event);
         boolean used = super.dispatchKeyEvent(event);
@@ -1263,8 +1373,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         return used;
     }
 
-    /** The shutter button is half pressed, or not any more. */
-    private void half(boolean down) {
+    /** The shutter button is half pressed, or not any more. press: which time, or 0 if it is something else that does the same. */
+    private void half(boolean down, int press) {
+        if (down) halfPress = press;
         again = down && (letGo || again); // a held button repeats
         letGo = !down && (going || soon); // pressed all the way in between: the photo comes first, with its focus
         if (again) return;
@@ -1276,23 +1387,25 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         if (down) settings.focusBy = 0; // later the lens stays where it is
         tell();
         if (held && settings.lock.value() != 0) return; // the focus stays
-        search(down);
+        if (down) focusPress = press;
+        search(down, focusPress);
         frame();
     }
 
     /** The camera looks for the focus, or not any more. */
-    private void search(boolean on) {
-        trigger(on ? CaptureRequest.CONTROL_AF_TRIGGER_START : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
-        if (on && settings.canFocus && settings.focus.value() != Settings.FOCUS_BY_HAND) focusState = CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN; // until the camera says more
+    private void search(boolean on, int press) {
+        trigger(on ? CaptureRequest.CONTROL_AF_TRIGGER_START : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL, press);
+        boolean ready = press != 0 && sharp && (int) sharpSince - press > 0; // the camera was faster than we
+        if (on && !ready && settings.canFocus && settings.focus.value() != Settings.FOCUS_BY_HAND) focusState = CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN; // until the camera says more
     }
 
     /** Live view starts. The shutter button may have been pressed before that. */
     private void ready() {
-        if (halfPressed) search(true);
+        if (halfPressed) search(true, focusPress);
         if (!soon) return;
         soon = false;
-        take();
-        if (letGo && !going) half(false);
+        take(soonPress);
+        if (letGo && !going) half(false, 0);
     }
 
     private void zoom(int speed) {
@@ -1530,13 +1643,13 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         }
         if (field.shutter(key, first)) return true;
         switch (key) {
-            case KeyEvent.KEYCODE_FOCUS: half(true); return true; // a repeated one, too: it may have been pressed on another screen, and brought us here
+            case KeyEvent.KEYCODE_FOCUS: half(true, pressOf(event)); return true; // a repeated one, too: it may have been pressed on another screen, and brought us here
             case KeyEvent.KEYCODE_CAMERA:
             case KeyEvent.KEYCODE_VOLUME_DOWN:
                 if (first || !pressed) {
                     pressed = true;
-                    half(true);
-                    take();
+                    if (!halfPressed || letGo && !again) half(true, pressOf(event));
+                    take(pressOf(event));
                 }
                 return true;
             case KeyEvent.KEYCODE_ZOOM_IN: if (first) zoom(event.getScanCode() == FAST_IN ? 2 : 1); return true;
@@ -1557,12 +1670,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         switch (key) {
             case KeyEvent.KEYCODE_FOCUS:
                 if (!through) fewer();
-                half(false);
+                half(false, 0);
                 return true;
             case KeyEvent.KEYCODE_CAMERA:
             case KeyEvent.KEYCODE_VOLUME_DOWN:
                 pressed = false;
-                if (event.getDevice() == null || !event.getDevice().hasKeys(KeyEvent.KEYCODE_FOCUS)[0]) half(false); // no half way on this button
+                if (event.getDevice() == null || !event.getDevice().hasKeys(KeyEvent.KEYCODE_FOCUS)[0]) half(false, 0); // no half way on this button
                 return true;
             case KeyEvent.KEYCODE_ZOOM_IN:
             case KeyEvent.KEYCODE_ZOOM_OUT: zoom(0); return true;
@@ -1572,6 +1685,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
+        boolean used = dispatchTouch(e);
+        if (settings != null && (e.getActionMasked() == MotionEvent.ACTION_DOWN || e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN)) handled(e.getEventTime());
+        return used;
+    }
+
+    private boolean dispatchTouch(MotionEvent e) {
         if (playing() && !isDark() && !waking) {
             onUserInteraction();
             playback.dispatchTouchEvent(e);
@@ -1589,6 +1708,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     @Override
     public boolean onGenericMotionEvent(MotionEvent e) {
         if (settings == null || e.getAction() != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e);
+        boolean used = wheel(e);
+        handled(e.getEventTime());
+        return used;
+    }
+
+    private boolean wheel(MotionEvent e) {
         if (waking) { // this was the click that did it
             waking = false;
             return true;
