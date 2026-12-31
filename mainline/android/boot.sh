@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # First program of the small Alpine system that LineageOS runs in. It puts Android's file systems together and starts Android's init as the first process of its own namespace, as Waydroid does it, but without LXC and Python.
-# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android) a.start=long (nothing from the start before) a.zygote=two (see init.zygote_two.rc) a.lock=1 (a lock screen without a PIN too)
+# Kernel command line, or arguments: a.system=IMAGE a.vendor=IMAGE a.zram=MB a.log=1 (Android's log on the console) a.camera=test (a test picture in place of the camera) a.hold=1 (prepare everything, but do not start Android) a.start=long (nothing from the start before) a.zygote=two (see init.zygote_two.rc) a.lock=1 (a lock screen without a PIN too) a.google=off (without Google's apps)
 PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH; export WORDS="$*"
 bb=/bin/busybox; [ -e /bin/ls ] || { $bb mount -o remount,rw /; $bb --install -s; }
 [ -e /proc/self ] || mount -t proc proc /proc; mount -t sysfs sysfs /sys; [ -c /dev/null ] || mount -t devtmpfs dev /dev
@@ -16,7 +16,11 @@ for c in /dev/hvc1 $([ -z "$WORDS" ] && echo /dev/hvc0); do [ -c $c ] && { (whil
 
 # Android's file systems
 r=/run/android; mkdir -p $r /data
-mount -o ro "$(arg system)" $r && mount -o ro "$(arg vendor)" $r/vendor || say "NO ANDROID"
+# Google Photos and what it needs (tools/android_google.py) lie over the system image, if google.erofs is on the card. a.google=off: without them
+google=/card/google.erofs; [ -f $google ] && [ "$(arg google)" != off ] || google=
+if [ -n "$google" ] && mkdir -p /run/system /run/google && mount -o ro "$(arg system)" /run/system && mount -o ro $google /run/google && mount -t overlay -o ro,lowerdir=/run/google:/run/system android $r; then say "with Google's apps"
+else google=; mount -o ro "$(arg system)" $r; fi
+mount -o ro "$(arg vendor)" $r/vendor || say "NO ANDROID"
 loopdirect > /dev/null  # mainline/initramfs/loopdirect.c
 mount -t tmpfs -o mode=755 dev $r/dev
 for n in null zero full tty fuse; do [ -e /dev/$n ] && { touch $r/dev/$n; mount --bind /dev/$n $r/dev/$n; }; done
@@ -38,8 +42,8 @@ mkdir -p /dev/snd $r/dev/snd; touch /dev/snd/stays; mount --bind /dev/snd $r/dev
 chmod 666 /dev/dri/card0; chown 0:1004 /dev/input/event*; chmod 660 /dev/input/event*
 # Android remembers what is in each app and looks only whether a file is newer, but all files of the image have the same date. So it has to forget everything when the image is a new one. Each image has an ID of its own
 # (bytes 1072 to 1087), and Android's updatable parts (/system/apex) are all inside of the system image.
-uuid() { dd if="$(arg $1)" bs=16 skip=67 count=1 2> /dev/null | od -An -tx1 | tr -d ' '; }
-system=$(uuid system); id="$system $( { uuid vendor; cat /etc/android.prop; } | md5sum | cut -c1-32)"; old=$(cat /data/image-id 2> /dev/null)
+uuid() { dd if="$1" bs=16 skip=67 count=1 2> /dev/null | od -An -tx1 | tr -d ' '; }
+system=$(uuid "$(arg system)")${google:+$(uuid $google)}; id="$system $( { uuid "$(arg vendor)"; cat /etc/android.prop; } | md5sum | cut -c1-32)"; old=$(cat /data/image-id 2> /dev/null)
 d=/data/a5100; mkdir -p $d
 # Java code that Android made for an older system image goes too: it would win over the compiled code in the new one. Not if the old mark can't be read, then nobody knows that it is another image.
 case "$old" in "" | "$system"*) ;; *) rm -rf /data/dalvik-cache/arm/*;; esac
