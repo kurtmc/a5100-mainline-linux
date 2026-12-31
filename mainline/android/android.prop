@@ -37,5 +37,5 @@ ro.sf.blurs_are_expensive=1
 log.tag.CompositionEngine=S
 wifi.interface=wlan0
 media.metrics.enabled=0
-# zygote has the start for itself until it loads its classes, then the other services follow (init.rc). 0: all at once
-ro.a5100.zygote_first=1
+# 1: zygote has the start for itself until it loads its classes, then the other services follow (init.rc). On the camera it was not faster: 56.3 and 55.9 s without, 56.8 and 56.5 s with it
+ro.a5100.zygote_first=0
