@@ -21,5 +21,5 @@ while [ $n -lt 20 ]; do
 done
 echo "cores $cores, idle write counters $idle of 2, waited $n"
 [ "$cores" = 0-3 ] && [ "$idle" = 2 ] || { echo "STOPPED: needs four cores and no pending flash writes"; exit 1; }
-[ -x "$wv/goodnight" ] && "$wv/goodnight" # the lens sleeps, so that its next start does not have to cut its supply. From here on nothing else runs
+[ -x "$wv/goodnight" ] && "$wv/goodnight" # only for tests, it is not there otherwise (goodnight.c)
 echo "starting mainline"; insmod "$wv/mod.ko"; echo "insmod returned $?"
