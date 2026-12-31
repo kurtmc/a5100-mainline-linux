@@ -22,6 +22,10 @@
 #define SIMULATE
 #define REVIEW_FOLDER "."
 static int sim_play(const unsigned int *op, unsigned int count) { return 0; }
+static void sim_op_write(unsigned int what, unsigned int kind, unsigned int at, unsigned int value, unsigned int left) { }
+static int sim_op_true(unsigned int what, unsigned int at, unsigned int value, int set) { return 1; }
+static void queue_nice(int process, int nice) { }
+static unsigned int ticks(void) { return 0; }
 static void stop(const char *why, unsigned int a, unsigned int b) { printf("STOP: %s %x %x\n", why, a, b); exit(1); }
 static unsigned int now_us(void)
 {
