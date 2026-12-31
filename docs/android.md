@@ -22,15 +22,15 @@ The processor has four 504 MHz cores and no NEON, and a memory access that misse
 
 | | before | after |
 |---|---|---|
-| Android's start, from the start script to the home screen | 102 s | 63 s and 66 s, two starts, both the first one with a new image |
-| Flick through Settings, from one picture to the next | 34 ms | 20 ms, to be measured again. The screen shows 50 pictures a second |
-| Start of Settings, files in memory / from the card | 3.7 s / 4.9 s | 2.4 s / 3.5 s |
-| Start of Files | 3.0 s / 3.7 s | 2.6 s / 2.9 s |
-| Start of Gallery | 1.8 s / 2.7 s | 1.5 s / 1.8 s |
-| Start of the camera app | 1.7 s / 1.9 s | 1.6 s / 1.4 s |
-| Shutter button pressed to the order for the photo | 0.26 s | 0.15 s |
-| File of a photo with 24 megapixels ready | 3.0 to 3.8 s | 1.6 to 1.8 s, the photos were 18% smaller |
-| Processors busy while nobody touches it | 2.5% | 0.9% |
+| Android's start, from the start script to the home screen | 102 s | 56 s, five starts. The first one with a new image takes 63 to 66 s |
+| Flick through Settings, from one picture to the next | 34 ms | 21 ms. The screen shows 50 pictures a second |
+| Start of Settings, files in memory / from the card | 3.7 s / 4.9 s | 2.5 s / 3.5 s |
+| Start of Files | 3.0 s / 3.7 s | 2.1 s / 2.6 s |
+| Start of Gallery | 1.8 s / 2.7 s | 1.3 s / 1.7 s |
+| Start of the camera app | 1.7 s / 1.9 s | 1.4 s / 1.7 s |
+| Shutter button pressed to the order for the photo | 0.26 s | 0.14 s |
+| File of a photo with 24 megapixels ready | 3.0 to 3.8 s | 1.6 to 1.9 s, the photos were 28% smaller |
+| Processors busy while nobody touches it | 2.5% | 1.2% |
 
 What brought it, roughly in the order of the gain:
 
@@ -41,9 +41,12 @@ What brought it, roughly in the order of the gain:
 - **The kernel** decodes NEON traps on a short way, asks the clock without a slow register, has no high memory (`CONFIG_VMSPLIT_3G_OPT`: a program can have 2.75 GB) and no accounting of memory groups. A module only fits the memory layout it was built for, so after such a change all of them have to be built again. The kernel refuses the old ones.
 - **Photos.** Their files are made on all four cores.
 
-**Not solved:** with the kernel of 31 December the camera stopped twice in two sessions. Once it was 23 minutes after the start, when the lens was started again. The other time it was one or two seconds after Android was up, and the watchdog restarted it into Sony's software. The cause is not known.
+**Stops.** The camera stopped three times on 31 December 2026.
 
-**After a stop.** The kernel keeps its log and its last steps in 1 MB of memory at 0xbb800000 (`mainline/mach/recorder.c`), which is meant to outlive a restart. `tools/recorder.py` reads a copy of it. After a panic the camera restarts after 5 s, after a standstill the watchdog does it after up to 90 s. In the emulator the record survives both, and it has not been tried on the camera yet. If the camera takes no commands any more but its USB still answers, `tools/usb_restart.py` makes the kernel write down what every thread and timer does, and restarts it.
+- One or two seconds after Android was up. The likely cause is a Wi-Fi driver that had been built for another memory layout. In the emulator such a driver ends in a kernel panic with the first grouped transfer. With the right driver the camera took two grouped transfers and ran on.
+- Twice after the lens got its power, once 23 minutes after Android's start and once before it. **Not solved.** In the second one USB still took transfers, but no command was done any more and the watchdog did not come.
+
+**After a stop.** The kernel keeps its log and its last steps in 1 MB of memory at 0xbb800000 (`mainline/mach/recorder.c`), which is meant to outlive a restart. `tools/recorder.py` reads a copy of it. After a panic the camera restarts after 5 s, after a standstill the watchdog does it after up to 90 s. If the camera takes no commands any more but its USB still answers, `tools/usb_restart.py` makes the kernel write down what every thread and timer does, and restarts it. On the camera the record outlived that restart, and `RECORD=FILE tools/live_takeover.py` read it before mainline was started again, without a press. The power switch cuts the memory's supply, and the record is lost.
 
 An emulated machine cannot tell how fast the camera is. `tools/perf` counts instructions and memory accesses there and works out the time with prices that were measured on the camera.
 
