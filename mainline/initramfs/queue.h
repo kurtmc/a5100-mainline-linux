@@ -6,6 +6,7 @@
  * The hardware puts every picture in the same place, in memory that Linux does not use. When the next photo wants to go there, the processes that make the last one's file copy the lines that they still need
  * and go on with the copy. As long as nobody wants the place they read the picture where it is, so a single photo costs no copy.
  * A copy has up to 48 MB, for every size of the file, because it is the picture as the hardware made it. If the memory is short, the next photo waits until the file before it is finished. So a full queue makes the camera slower, and no photo is lost.
+ * The raw picture has a place of its own, so the sensor takes the next photo while they still copy the last one (queue_ready).
  * The files are made one after the other, in the order of the photos, because each needs all the cores it can get.
  */
 #include "../android/camera/shared.h"
@@ -24,6 +25,7 @@ struct place {
 	volatile int turn;			/* all older files are finished: go on */
 	volatile int leave;			/* the next photo wants the place */
 	volatile int left[QUEUE_PARTS];		/* 1: does not read there any more */
+	volatile int last;			/* they do nothing but the file any more, and that comes last of all */
 };
 
 /* What the processes that make a file tell each other. "Lines" here are those of the hardware's picture, blocks have PIECE of them */
@@ -43,6 +45,7 @@ struct queue {
 	unsigned int taken, done;		/* the last photo that came in, and the last one that is finished */
 	int process[LIVE_PHOTOS];		/* who makes the file. 0: the photo did not work */
 	unsigned int asked;			/* when somebody looked for the memory for a copy */
+	int nice[LIVE_PHOTOS];			/* what queue_nice() has set */
 };
 
 static const char *queue_memory = "/proc/meminfo";
@@ -81,7 +84,43 @@ static volatile struct place *queue_next(struct queue *q)
 static void queue_add(struct queue *q, int process)
 {
 	q->process[++q->taken % LIVE_PHOTOS] = process > 0 ? process : 0;
+	q->nice[q->taken % LIVE_PHOTOS] = 0;
 	q->asked = 0;
+}
+
+#if !PRETEND
+/* For a file's process and all that it has started: they are a group (taking_begin in serve.c) */
+static void queue_nice(int process, int nice) { syscall(__NR_setpriority, 1 /* PRIO_PGRP */, process, nice); }
+#endif
+
+/*
+ * What the photographer waits for goes before the files: the button, the focus, the light, live view, and the apps that show all of it. Most of a file is made in the time that these leave.
+ * But the more files wait the more they get, or the queue would be full at last and there would be no next photo. And while they make room for a photo that is taken now, live view waits for them.
+ */
+static void queue_order(struct queue *q)
+{
+	static const signed char nice[LIVE_PHOTOS + 1] = { 10, 10, 10, 5, 0, -5, -5 };	/* with so many photos on their way */
+
+	for (unsigned int n = q->done + 1; n - 1 != q->taken; n++) {
+		unsigned int at = n % LIVE_PHOTOS, waiting = q->taken - q->done;
+		volatile struct place *p = &q->place[at];
+		int to = nice[waiting > LIVE_PHOTOS ? LIVE_PHOTOS : waiting];
+
+		if (!q->process[at] || !p->last)
+			continue;
+		for (int i = 0; p->leave && i < QUEUE_PARTS; i++)
+			if (!p->left[i])
+				to = -5;
+		if (to != q->nice[at])
+			queue_nice(q->process[at], q->nice[at] = to);
+	}
+}
+
+/* A file's process calls this before the work that can wait. What comes before it does not hold back: the picture for Auto Review, and the raw picture that the next photo would write over */
+static void queue_last(volatile struct place *p)
+{
+	__sync_synchronize();
+	p->last = 1;
 }
 
 /* Tells Android about photos that are finished. Never waits. */
@@ -92,7 +131,7 @@ static void queue_step(struct queue *q, volatile struct live_shared *s)
 		int status = 1;
 
 		if (q->process[at] && !waitpid(q->process[at], &status, WNOHANG))
-			return;
+			break;
 		if (status)
 			s->photo_error[at] = number;
 		__sync_synchronize();
@@ -100,6 +139,7 @@ static void queue_step(struct queue *q, volatile struct live_shared *s)
 		wake(&s->photo_done);
 		q->place[(number + 1) % LIVE_PHOTOS].turn = 1;
 	}
+	queue_order(q);
 }
 
 /* Whether the next photo may go over the last one's place. If not, this asks for it. Never waits. */
@@ -121,7 +161,18 @@ static int queue_free(struct queue *q)
 		return 0;
 	q->asked = now;
 	p->leave = memory_left() > QUEUE_COPY + QUEUE_SPARE;
+	queue_order(q);
 	return 0;
+}
+
+/*
+ * Whether the sensor may take the next photo. Its developed picture needs the place only 0.1 s later (photo_take), and whoever reads there leaves it in that time. So this asks them, and does not wait for them.
+ * If there is no memory for a copy nobody leaves, and then it waits here until the file is finished: live view goes on meanwhile.
+ * raw: the last photo's file needs the raw picture, too. The sensor writes over that one at once.
+ */
+static int queue_ready(struct queue *q, int raw)
+{
+	return queue_free(q) || (!raw && q->place[q->taken % LIVE_PHOTOS].leave);
 }
 
 /* One of the processes that make a file */

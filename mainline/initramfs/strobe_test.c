@@ -206,7 +206,7 @@ static int photo_ends(void)
 	talk = shutter.time;
 	asks_now = asks_of(talk);
 	memset(&l.c, 0, sizeof(l.c));	/* live view has stopped */
-	r = shutter_begin(&shutter) || shutter_light(&shutter) || shutter_read(&shutter) || (clock_us += 67000, shutter_end(&shutter));
+	r = shutter_begin(&shutter) || talks(&shutter) || shutter_light(&shutter) || shutter_dark(&shutter) || shutter_read(&shutter) || reads(&shutter, 67000) || shutter_end(&shutter);
 	return r;
 }
 

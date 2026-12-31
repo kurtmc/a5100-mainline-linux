@@ -190,7 +190,7 @@ class Session:
         verdict("still" in still, "nothing has used the memory card for ten seconds")
         if os.environ.get("LENS_LOG"):  # somebody listens on the second line: the kernel's log goes there, and the last of it is not lost if the camera stands still
             self.run("stty raw -echo < /dev/ttyGS1; (setsid timeout 90 cat /proc/kmsg > /dev/ttyGS1 2>/dev/null < /dev/null &)")
-        self.run("(setsid /tmp/serve /tmp/lists > /tmp/serve.log 2>&1 < /dev/null &); sleep 1")
+        self.run(f"(setsid /tmp/serve /tmp/lists {os.environ.get('SERVE', '')} > /tmp/serve.log 2>&1 < /dev/null &); sleep 1")
         # The first minute of its log goes into the kernel's log, too: mach/recorder.c keeps that for the time after a stop
         self.run("echo on > /proc/sys/kernel/printk_devkmsg; (setsid sh -c 'timeout 60 tail -f -n +1 /tmp/serve.log | while read -r l; do echo \"serve: $l\"; done > /dev/kmsg' > /dev/null 2>&1 < /dev/null &)")
         say(self.run("cat /tmp/serve.log; ls -la /dev/a5100"))

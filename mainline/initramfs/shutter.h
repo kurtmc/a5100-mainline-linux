@@ -8,12 +8,16 @@
  * From 0.1 to 8 s nine photos on a camera had the brightness of live view, and the CA asked for CA_STATE as often as ca_light_end() expects at most.
  * If a talk breaks off, the CA resets this chip after 29 s, and the camera starts Sony's software. It took a minute when the CA waited for CA_STATE during the light.
  *
- *	shutter_begin(&s)	the talk before the light, 9 ms
+ *	shutter_begin(&s)	the photo is wanted
+ *	shutter_talk(&s)	the talk before the light, 7 ms, one message for each call. Sony's software stops live view meanwhile
  *	  then the front curtain's table and "wait for the outside signal" (0xf3120208 = 0, 0xf3120258 = 1), as recorded
- *	shutter_light(&s)	returns when the second curtain has closed
- *	  then the curtain off (0xfc0a1b80 = 0)
+ *	shutter_light(&s)	returns when the light's time is over and the second curtain runs
+ *	  then the curtain off (0xfc0a1b80 = 0) and the setup of the picture
+ *	shutter_dark(&s)	returns when the second curtain has closed
+ *	  then the picture's frame, at once
  *	shutter_read(&s)
- *	  then the picture's frame, at once, until all lines are read
+ *	shutter_talk(&s)	the talk after the light, 18 ms, while the lines are read
+ *	  until all lines are read
  *	shutter_end(&s)		only now, the CA probably opens the shutter again after it
  *
  * A photo with the built-in flash has four messages more. They come before shutter_begin, while live view still runs, because live view measures the light of the pre-flash:
@@ -22,7 +26,7 @@
  *	shutter_level(&s, MAIN)	how strong the flash is that lights the photo
  *	  then shutter_begin and so on. Once shutter_flash_step has gone past CA_PRE_START the photo has to be taken, or the CA keeps old levels for the next one.
  *
- * Each returns 0, or -1 after it has let go of all pins. Then no other of them may follow, and the curtain has to be switched off. The includer has rd(), wr() and now_us().
+ * Each returns 0, or -1 after it has let go of all pins. shutter_talk() returns 1 as long as there is more to say. Then no other of them may follow, and the curtain has to be switched off. The includer has rd(), wr() and now_us().
  * The two idle messages of front.h go over the same port. None of them may run from shutter_begin on, until shutter_rested() says 1 again, also after a -1.
  */
 #include "light.h"
@@ -85,6 +89,8 @@ struct shutter {
 	unsigned int asked;		/* how many of flash_order are done */
 	unsigned char pre, level;
 	unsigned int states;		/* how often the CA has asked for the state during the light */
+	int next, until, named;		/* shutter_talk: the message that comes now, and the last one. -1: it has nothing to say. named: the CA has said what it wants */
+	unsigned int light, dark;	/* when the light began and when the second curtain had closed, now_us() */
 };
 
 /* time in us. aperture as in light.h, it has to be one that the lens has. */
@@ -94,7 +100,7 @@ static int shutter_set(struct shutter *s, unsigned int time, int aperture)
 
 	if (time < SHUTTER_LEAST || time > SHUTTER_MOST || aperture < 0 || aperture > 10 * STOP)
 		return -1;
-	*s = (struct shutter){ .time = time };
+	*s = (struct shutter){ .time = time, .next = -1 };
 	tv = ((stops(1000000) - stops(time)) * 43691 + 32768) >> 16;	/* 256 to a stop, not 384 */
 	s->tv = SHUTTER_TV(0) + tv > SHUTTER_TV(12) ? SHUTTER_TV(12) : SHUTTER_TV(0) + tv;	/* never 0, that would hold the shutter open */
 	s->av = 4096 + ((aperture * 43691 + 32768) >> 16);
@@ -167,6 +173,14 @@ static int shutter_failed(struct shutter *s, const char *what, unsigned int a, u
 	return -1;
 }
 
+static int shutter_pins(struct shutter *s, unsigned int now)
+{
+	for (int pin = 0; pin < PINS; pin++)
+		if (s->high >> pin & 1 && now - s->since[pin] > shutter_pin[pin].most + (pin == READS ? 0 : s->time))
+			return shutter_failed(s, "a pin was high for too long", pin, now - s->since[pin]);
+	return 0;
+}
+
 /* Wait until some bits of a register are all set or all clear. */
 static int shutter_wait(struct shutter *s, const char *what, unsigned int at, unsigned int bits, int set, unsigned int most)
 {
@@ -174,9 +188,8 @@ static int shutter_wait(struct shutter *s, const char *what, unsigned int at, un
 
 	while (((v = rd(at)) & bits) != (set ? bits : 0)) {
 		t = now_us();
-		for (int pin = 0; pin < PINS; pin++)
-			if (s->high >> pin & 1 && t - s->since[pin] > shutter_pin[pin].most + (pin == READS ? 0 : s->time))
-				return shutter_failed(s, "a pin was high for too long", pin, t - s->since[pin]);
+		if (shutter_pins(s, t))
+			return -1;
 		if (t - from > most)
 			return shutter_failed(s, what, at, v);
 	}
@@ -379,16 +392,51 @@ static int shutter_flash_step(struct shutter *s)
 	return ++s->asked < sizeof(flash_order);
 }
 
+/* From now on shutter_talk() has these messages to say. */
+static void shutter_says(struct shutter *s, int next, int until)
+{
+	s->next = next;
+	s->until = until;
+	s->named = 0;
+}
+
 static int shutter_begin(struct shutter *s)
 {
 	if (s->flash && (s->flash != 2 || s->asked != sizeof(flash_order)))
 		return shutter_failed(s, "the flash is not prepared", s->flash, s->asked);
-	if (s->flash ? ca_step(s, CA_MAIN_LEVEL) : shutter_wanted(s))
+	if (!s->flash && shutter_wanted(s))
 		return -1;
-	for (int n = s->flash ? CA_LENS : CA_START; n <= CA_DEFOCUS; n++)
-		if (ca_step(s, n))
+	shutter_says(s, s->flash ? CA_MAIN_LEVEL : CA_START, CA_DEFOCUS);
+	return 0;
+}
+
+/* Goes on with the talk if the CA is ready for the next message, which takes up to 0.6 ms. Never waits for the CA. */
+static int shutter_talk(struct shutter *s)
+{
+	unsigned int now;
+	int said;
+
+	if (s->next < 0)
+		return 0;
+	ca_look(s);
+	now = now_us();
+	if (now - s->last < (s->turned ? CA_GAP : CA_TURN) || !(rd(PIN_BANK(0) + PIN_IN) & CA_WANTS)) {
+		if (shutter_pins(s, now))
 			return -1;
-	return s->got[CA_START][0] ? shutter_failed(s, "the CA refuses", s->got[CA_START][0], 0) : 0;
+		return now - s->last < 500000 ? 1 : shutter_failed(s, "the CA has no message", s->next, s->named);
+	}
+	if (!s->named) {
+		s->named = 1;
+		return ca_named(s, s->next, s->next) < 0 ? -1 : 1;
+	}
+	s->named = 0;
+	said = s->next;
+	if (ca_answer(s, said))
+		return -1;
+	s->next = said == s->until ? -1 : said == CA_MAIN_LEVEL ? CA_LENS : said + 1;
+	if (said == CA_DEFOCUS && s->got[CA_START][0])
+		return shutter_failed(s, "the CA refuses", s->got[CA_START][0], 0);
+	return s->next >= 0;
 }
 
 /*
@@ -413,28 +461,37 @@ static int shutter_light(struct shutter *s)
 	int failed;
 
 	shutter_pin_set(s, READY, 1);
-	failed = shutter_wait(s, "the CA does not begin", PIN_BANK(0) + PIN_IN, CA_LIGHT, 1, 500000) || ca_light_end(s, most);
-	if (!failed) {
+	failed = shutter_wait(s, "the CA does not begin", PIN_BANK(0) + PIN_IN, CA_LIGHT, 1, 500000);
+	s->light = now_us();
+	failed = failed || ca_light_end(s, most);
+	if (!failed)
 		shutter_pin_set(s, S2REQ, 0);
-		failed = shutter_wait(s, "the CA does not end", PIN_BANK(0) + PIN_IN, CA_LIGHT, 0, 200000);
-	}
 	if (most)
 		printf("shutter: the CA asked for the state %u times in %u us of light\n", s->states, s->time);
 	return failed ? -1 : 0;
+}
+
+static int shutter_dark(struct shutter *s)
+{
+	int failed = shutter_wait(s, "the CA does not end", PIN_BANK(0) + PIN_IN, CA_LIGHT, 0, 200000);
+
+	s->dark = now_us();
+	return failed;
 }
 
 static int shutter_read(struct shutter *s)
 {
 	shutter_pin_set(s, READS, 1);
 	shutter_pin_set(s, READY, 0);
+	s->last = now_us();	/* the CA has 0.5 s from here for its next message */
+	shutter_says(s, CA_CAPTURE, CA_BALANCE);
 	return 0;
 }
 
 static int shutter_end(struct shutter *s)
 {
-	for (int n = CA_CAPTURE; n < CA_PLAIN; n++)
-		if (ca_step(s, n))
-			return -1;
+	if (s->next >= 0)
+		return shutter_failed(s, "the talk is not over", s->next, s->named);
 	shutter_pin_set(s, READS, 0);
 	return 0;
 }
