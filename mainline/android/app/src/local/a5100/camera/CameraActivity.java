@@ -443,7 +443,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             shut();
             return;
         }
-        rest();
+        if (!rest()) shut();
     }
 
     private void shut() {
@@ -1085,15 +1085,17 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         rest();
     }
 
-    /** Nobody asks for pictures of live view. */
-    private void rest() {
-        if (session == null || preview == null) return;
+    /** Nobody asks for pictures of live view. Returns false if the camera is gone. */
+    private boolean rest() {
+        if (session == null || preview == null) return true;
         try {
             session.stopRepeating();
             preview.set(Settings.BUTTON, new int[] {toldArmed = 0, 0, seen});
             session.capture(preview.build(), null, null); // the shutter button waits for us again
+            return true;
         } catch (CameraAccessException | IllegalStateException e) {
             Log.w(TAG, "live view goes on", e);
+            return false;
         }
     }
 
