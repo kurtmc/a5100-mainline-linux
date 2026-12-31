@@ -15,6 +15,7 @@
 #include <linux/mm.h>
 #include <linux/moduleparam.h>
 #include <linux/percpu.h>
+#include <linux/recorder.h>
 #include <linux/seq_file.h>
 #include <linux/file.h>
 #include <asm/opcodes.h>
@@ -191,6 +192,7 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 	u32 i = thumb ? neon_from_thumb(insn) : insn, first = insn;
 	int rc = 0;
 
+	recorder_trap(start);
 	vfp_sync_hwstate(ti);
 	vfp_flush_hwstate(ti);
 	neon_upper_load(v);
@@ -242,6 +244,7 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 #endif
 	this_cpu_inc(neon_counts.traps); this_cpu_add(neon_counts.instructions, count);
 	vfp_state_release();
+	recorder_trap(0);
 	if (neon_profile && count) { unsigned long now = regs->ARM_pc; regs->ARM_pc = start; neon_note(regs, first, count); regs->ARM_pc = now; }
 	if (rc == NEON_FAULT) {
 		arm_notify_die("NEON emulation", regs, SIGSEGV, SEGV_MAPERR, (void __user *)regs->uregs[i >> 16 & 15], 0, 0);
@@ -268,6 +271,7 @@ bool neon_quick(struct pt_regs *regs, u32 insn)
 	unsigned int flags;
 
 	if (!neon_emulating || !neon_short || neon_profile || !home || !current->mm->context.neon || !access_ok((void __user *)home, NEON_SLOT) || (thumb && regs->ARM_cpsr & PSR_IT_MASK)) return false;
+	recorder_trap(regs->ARM_pc);
 	flags = uaccess_save_and_enable();
 	for (;;) {
 		unsigned long pc = regs->ARM_pc, d, at;
@@ -318,6 +322,7 @@ bool neon_quick(struct pt_regs *regs, u32 insn)
 		if (bad) break;
 	}
 	uaccess_restore(flags);
+	recorder_trap(0);
 	if (!count) return false;
 	this_cpu_inc(neon_counts.traps); this_cpu_inc(neon_counts.quick); this_cpu_add(neon_counts.instructions, count);
 	return true;

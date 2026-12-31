@@ -42,6 +42,16 @@
 			alloc-ranges = <0xa0000000 0x9800000>;
 			linux,cma-default;
 		};
+
+		/*
+		 * What the camera was doing when it stopped (mach/recorder.c). In two copies of the memory under Sony's software (tools/live_still.py) 0xbb000000 to 0xbc3fffff
+		 * has only the random contents that memory chips start with: Sony's start and live view do not write there.
+		 */
+		recorder@bb800000 {
+			compatible = "sony,cxd90014-recorder";
+			reg = <0xbb800000 0x100000>;
+			no-map;
+		};
 	};
 
 	/* Memory card. Settings 00f9043d to 00f90440. Sony switches the first one on, waits, then the second one, and off in the other order. */

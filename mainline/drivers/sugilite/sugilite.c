@@ -24,6 +24,7 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/recorder.h>
 #include <linux/sync_file.h>
 #include <uapi/drm/sugilite_drm.h>
 
@@ -183,6 +184,7 @@ static int sugilite_suspend(struct device *dev)
 	struct sugilite *s = dev_get_drvdata(dev);
 
 	disable_irq(s->irq);
+	recorder_note(RECORDER_CHIP_CLOCK, 0, 0);
 	clocks_off(s);
 	return 0;
 }
@@ -191,6 +193,7 @@ static int sugilite_resume(struct device *dev)
 {
 	struct sugilite *s = dev_get_drvdata(dev);
 
+	recorder_note(RECORDER_CHIP_CLOCK, 1, 0);
 	clocks_on(s);
 	core_setup(s);
 	enable_irq(s->irq);
@@ -226,6 +229,7 @@ static void job_start(struct sugilite *s, struct sugilite_job *job)
 
 	job->drawn = false;
 	job->companion = false;
+	recorder_note(RECORDER_CHIP, job->at << 16 | job->count << 8 | a->kind, a->fill.start);	/* the first address of any kind */
 	switch (a->kind) {
 	case SUGILITE_FILL:
 		fill_start(s, a->fill.start, a->fill.end, a->fill.value, a->fill.control | FILL_RUN);
@@ -310,6 +314,7 @@ static irqreturn_t sugilite_irq(int irq, void *data)
 
 	if (!status)
 		return IRQ_NONE;
+	recorder_note(RECORDER_CHIP | RECORDER_END, status, 0);
 	spin_lock(&s->job_lock);
 	if (status & STATUS_DRAW)
 		writel(0, s->core + DRAW_ACK);

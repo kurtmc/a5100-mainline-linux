@@ -12,6 +12,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/recorder.h>
 
 #define I2C_STATUS	0x00
 #define STATUS_ERROR		BIT(5)	/* no answer, or another master won. Write it back to clear it */
@@ -121,11 +122,12 @@ static int cxd90014_i2c_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, 
 	void __iomem *base = i2c->base;
 	int i, ret;
 
+	recorder_note(RECORDER_I2C, msgs->addr, num);
 	ret = cxd90014_i2c_write(i2c, I2C_ENABLE, 1);
 	if (!ret)
 		ret = cxd90014_i2c_ready(i2c, I2C_ENABLE);
 	if (ret)
-		return ret;
+		goto out;
 	writew(1, base + I2C_FLAG_ENABLE);
 	ret = cxd90014_i2c_write(i2c, I2C_CLOCK_HIGH, CLOCK_100KHZ);
 	if (!ret)
@@ -141,6 +143,8 @@ static int cxd90014_i2c_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, 
 	writew(1, base + I2C_FINISH);
 	writew(0, base + I2C_FLAG_ENABLE);
 	cxd90014_i2c_write(i2c, I2C_ENABLE, 0);
+out:
+	recorder_note(RECORDER_I2C | RECORDER_END, ret, 0);
 	return ret ?: num;
 }
 
