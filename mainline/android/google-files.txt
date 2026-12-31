@@ -13,8 +13,6 @@
 /system/etc/sysconfig/google-hiddenapi-package-allowlist.xml
 # Play services may use the network while the screen is off, and may be told that the check-in is done
 /system/product/etc/sysconfig/google.xml
-# all apps see Play services, and Android asks them for places and passwords
-/system/product/overlay/GmsConfigOverlayCommon.apk
 # the version of this image, so that Android notices the change and hands out permissions again
 /system/build.prop
 /system/product/etc/build.prop
