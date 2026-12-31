@@ -4,7 +4,9 @@
 #include "still.h"
 #include "shutter.h"
 
-struct photo_lists { struct list capture, shutter, develop, back; };	/* shutter: capture with the mechanical shutter. Without that file there are no times below PHOTO_LEAST */
+/* shutter: capture with the mechanical shutter. Without that file there are no times below PHOTO_LEAST.
+ * fix: the end of back.ops, it switches on the half of the raw engine that corrects pictures. develops: the entry of back.ops at which Sony's software begins with the development */
+struct photo_lists { struct list capture, shutter, develop, back, fix; unsigned int develops; };
 
 static struct list list_from(const char *dir, const char *name)
 {
@@ -18,6 +20,7 @@ static struct list list_from(const char *dir, const char *name)
 static void photo_prepare(struct photo_lists *p, const char *dir)
 {
 	char path[200];
+	int strips = 0;
 
 	p->capture = list_from(dir, "capture.ops");
 	snprintf(path, sizeof(path), "%s/shutter.ops", dir);
@@ -25,6 +28,20 @@ static void photo_prepare(struct photo_lists *p, const char *dir)
 		p->shutter = list_load(path);
 	p->develop = list_from(dir, "develop.ops");
 	p->back = list_from(dir, "back.ops");
+	for (unsigned int i = 0; i < p->develop.count; i++)
+		strips += p->develop.op[i].kind == MARK && p->develop.op[i].value == STRIP_BEGINS;
+	for (unsigned int i = 0; i < p->back.count; i++) {
+		const struct op *o = &p->back.op[i];
+
+		if (o->kind == MARK && o->value == 23)
+			p->develops = i;
+		if (o->kind == MARK && o->value == 21) {
+			p->fix = (struct list){ o, p->back.count - i, 0 };
+			p->back.count = i;
+		}
+	}
+	if (strips != 3 || !p->develops || !p->fix.count || p->back.last_wait >= p->back.count)
+		stop("the photo's lists are too old", p->develops, p->fix.count);
 	snprintf(path, sizeof(path), "%s/table.bin", dir);
 	if (load_file(TABLE, path) != 3 * 0x2760)
 		stop("the table for the development is not complete", 0, 0);
@@ -51,29 +68,241 @@ static void shutter_release(void)
 
 #include "strobe.h"
 
-/* The marks in shutter.ops */
-static int shutter_call(unsigned int what)
-{
-	static int (*const calls[])(struct shutter *) = { shutter_begin, shutter_light, shutter_read, shutter_end };
-	unsigned int begin = now_us();
+/* What of a photo goes on at the same time, as in Sony's software. tools/still_overlap.py proves that each overlap was recorded. serve's argument "together=" changes it, for tries on the camera. */
+enum { TOGETHER_BACK = 1 /* the development, with the way back to live view and with live view itself */, TOGETHER_TALK = 2 /* the talk with the power chip, with the end of live view and with the readout */,
+	TOGETHER_SYNC = 4 /* the way back begins with the last sync, and the first picture right behind it */, TOGETHER_ALL = 7 };
+static int photo_together = TOGETHER_ALL;
+static int photo_beside;	/* serve.c: photo_take() may return while the development still runs. It goes on in live_step(). */
 
-	if (what == CALLS && !strobe_photo.fires) {	/* with the flash the talk has begun already */
-		shutter_hold(1);
-		while (!shutter_rested() && now_us() - begin < 50000)
-			;
-	}
-	return what - CALLS >= 4 || calls[what - CALLS](&shutter);
+/* now_us() of what happened in the last photo. light: when the first line begins to collect it. dark: when the shutter has closed, or, without it, when the first line is read. developed: 0 as long as it is not */
+static struct { unsigned int light, dark, developed; } photo_times;
+
+/* The next photo */
+static struct {
+	const struct list *capture;	/* 0: it is not set up yet */
+	int talks;			/* 1: the power chip knows of it, -1: that did not work */
+	int held;			/* the driver of the buttons was asked to be silent */
+	unsigned int us, iso, begin;	/* us: of light */
+	int off;
+	struct white white;
+} coming;
+
+static unsigned int strip_begun;	/* now_us(), or 0 between the strips of the development */
+
+static int strip_call(int begins)
+{
+	if (begins && converting)	/* see STRIP_SAFE */
+		return 1;
+	strip_begun = begins ? now_us() | 1 : 0;
+	return 0;
 }
 
-/* serve.c: starts the process that makes the file, before the photo and not after it, because the units need another 75 ms after the development until live view can go on. That process sleeps until "done" is not 0:
- * 1 if the picture is there, 2 if there is none. Not with the flash: the power chip waits for the photo already, and only strobe_after() knows whether it is good. */
-static struct { void (*begin)(void); volatile int *done; } photo_file;
+/* The marks in shutter.ops and develop.ops. The first part of the talk can be over before the list begins. */
+static int shutter_call(unsigned int what)
+{
+	static unsigned int begin;
+	int r = 0;
 
-/* Take a photo and develop it, while live view rests. capture: one of the two lists for that. A second process keeps the last picture on the screen. Then live view can begin again, also after an error. Returns 0, or which step failed: 1 capture, 2 develop, 4 back. */
-static int photo_take(struct live *l, const struct photo_lists *p, const struct list *capture)
+	switch (what - CALLS) {
+	case 0:	/* live view is about to stop */
+		begin = now_us();
+		break;
+	case 4:	/* it has stopped */
+		if (!coming.talks) {
+			if (!coming.held && !strobe_photo.fires)
+				shutter_hold(1);
+			coming.held = 1;
+			if (!strobe_photo.fires && !shutter_rested() && now_us() - begin < 50000)
+				return 1;
+			coming.talks = shutter_begin(&shutter) ? -1 : 1;
+		}
+		r = coming.talks < 0 ? -1 : shutter_talk(&shutter);
+		break;
+	case 1:
+		r = shutter_light(&shutter);
+		photo_times.light = shutter.light;
+		break;
+	case 5:
+		r = shutter_dark(&shutter);
+		photo_times.dark = shutter.dark;
+		break;
+	case 2:
+		r = shutter_read(&shutter);
+		break;
+	case 3:
+		r = shutter_talk(&shutter);
+		r = r ? r : shutter_end(&shutter);
+		break;
+	case STRIP_BEGINS - CALLS:
+	case STRIP_ENDS - CALLS:
+		r = strip_call(what == STRIP_BEGINS);
+		break;
+	}
+	return r;
+}
+
+#if defined(SIMULATE) && !defined(SIM_CA)
+#define shutter_call sim_call	/* liveview_sim.h has no power chip: the light takes no time */
+static int sim_call(unsigned int what)
+{
+	if (what >= STRIP_BEGINS)
+		return strip_call(what == STRIP_BEGINS);
+	shutter.next = -1;
+	if (what == CALLS + 1)
+		photo_times.light = photo_times.dark = now_us();
+	return 0;
+}
+#endif
+
+/* serve.c: starts the process that makes the file, while the picture is read: nothing else is to be done then. That process sleeps until "done" is not 0:
+ * 1 if the picture is there, 2 if there is none. Not with the flash: the power chip waits for the photo already, and only strobe_after() knows whether it is good. */
+static struct {
+	void (*begin)(void);
+	volatile int *done;
+	int (*free)(void);	/* whether the photo before has left the place of the picture. 0: it has */
+} photo_file;
+#define PLACE_WAITS 10000000	/* us. Then something is wrong with the file before, and this photo takes its place */
+
+/* The raw picture. Returns 0 if it is there. */
+static int photo_capture(const struct list *l)
+{
+	struct player p;
+	int file = photo_file.begin && !strobe_photo.fires;
+
+	player_begin(&p, l);
+	while (player_step(&p, ~0u)) {
+		unsigned int rest = p.mark == 3 && !p.failed ? player_rest(&p) : 0;	/* 60 ms, while the lines are read */
+
+		if (photo_together & TOGETHER_TALK && shutter.next >= 0 && rest > 1500) {
+			if (shutter_talk(&shutter) < 0)
+				player_fails(&p);
+		} else if (file && rest > 20000) {
+			photo_file.begin();
+			file = 0;
+		}
+		if (p.mark == 3 && !photo_times.dark) {
+			photo_times.dark = now_us();	/* the electronic shutter */
+			photo_times.light = photo_times.dark - coming.us;
+		}
+	}
+	if (play_talks || p.failed)
+		player_tell(&p);
+	if (file)
+		photo_file.begin();
+	return p.failed;
+}
+
+/* The development, and what waits for a part of it */
+static struct {
+	const struct photo_lists *lists;	/* 0: there is none */
+	struct player list;
+	volatile int *done;		/* of photo_file, for this photo. 0: nobody waits for it */
+	int over, failed;
+	struct player fix;
+	int back, fixed;		/* back: the way back to live view is over. fixed: the engine for the correction is ready */
+} developing;
+
+static int photo_develops(void) { return !!developing.lists; }
+
+/* failed: there is nothing to develop. */
+static void develop_begin(const struct photo_lists *p, int failed)
+{
+	memset(&developing, 0, sizeof(developing));
+	developing.lists = p;
+	developing.failed = failed;
+	developing.done = strobe_photo.fires || !photo_file.begin ? 0 : photo_file.done;
+	player_begin(&developing.list, &p->develop);
+}
+
+static void develop_over(void)
+{
+	developing.over = 1;
+	strip_begun = 0;
+	photo_times.developed = now_us();
+	if (play_talks || developing.list.failed)
+		player_tell(&developing.list);
+	if (!developing.done)
+		return;
+	__sync_synchronize();
+	*developing.done = developing.failed ? 2 : 1;
+	wake(developing.done);
+}
+
+/*
+ * Does a part of the development, 0.1 ms at most, and says what live view must not start now.
+ * The correction: in the three developments that were recorded none ran before the first pass over the raw picture was over, and all of them had live view's corrections after it. Before its first one the engine needs the end of back.ops.
+ * The converter: it ran beside the strips, but never when one began or ended. It needs 4.5 ms and the shortest strip 41.7 ms. So a strip waits for it, and in the last part of a strip it waits for the end.
+ */
+#define STRIP_SAFE 36000
+static int develop_step(void)
+{
+	struct player *p = &developing.list;
+
+	if (!developing.lists)
+		return 0;
+	if (!developing.over && (developing.failed || !player_step(p, 100))) {
+		developing.failed |= p->failed ? 2 : 0;
+		develop_over();
+	}
+	if (!developing.fixed && developing.back && (developing.over || p->mark > 10)) {
+		if (!developing.fix.list)
+			player_begin(&developing.fix, &developing.lists->fix);
+		developing.fixed = !player_step(&developing.fix, 100);
+	}
+	if (developing.over && developing.fixed)
+		developing.lists = 0;
+	return (developing.fixed ? 0 : NO_CORRECTION) | (strip_begun && now_us() - strip_begun > STRIP_SAFE ? NO_CONVERTER : 0);
+}
+
+/* How long the program can sleep: live view and the development need nothing. While the development waits for a unit of the hardware it looks every 0.2 ms. */
+static unsigned int photo_free(const struct live *l)
+{
+	const struct player *p = developing.over ? &developing.fix : &developing.list;
+	unsigned int rest = cycle_free(&l->c), due;
+
+	if (!developing.lists || !p->list || p->next >= p->list->count)
+		return developing.lists ? 0 : rest;
+	due = player_rest(p);
+	if (!due && p->list->op[p->next].kind != WAIT && p->list->op[p->next].kind != CLEAR)
+		return 0;
+	due = due < 200 ? 200 : due;
+	return rest < due ? rest : due;
+}
+
+/*
+ * back.ops waits for a sync, which comes every 20 ms, and then has 15 ms without work. If the last one is younger than that it will do, as in Sony's software, where the readout ended 5 ms after one.
+ * It has to be one that begins half 1: live view's first picture begins 80 ms after it, and its pictures begin in half 1. After one of the other half the picture would come no sooner than after the next one.
+ */
+static void back_synced(struct player *p)
+{
+	const struct op *op = p->list->op;
+	unsigned int begin = now_us(), n = 0, at;
+
+	while (op[n].kind != WAIT)
+		n++;
+	do {
+		at = rd(0xf3c30038);
+		if (!(rd(HALF) & 1))
+			return;		/* the next one is good, and the list waits for it */
+	} while ((ticks() - at) / 2 > 15000 && now_us() - begin < 50000);
+	if (op[n].at != 0xf3c30004 || (ticks() - at) / 2 > 15000)
+		return;
+	for (unsigned int i = 0; i < n; i++)	/* that sync is over */
+		if (op[i].kind == 4)
+			op_write(p->list, &op[i]);
+	p->next = n + 1;
+	p->base = at;
+	p->from = op[n].us;
+}
+
+/* Take a photo while live view rests. A second process keeps the last picture on the screen. Then live view can begin again, also after an error. Returns 0, or which step failed: 1 capture, 2 develop, 4 back.
+ * With photo_beside the development may still run then: photo_develops().
+ * The development and the way back to live view belong together, so both wait until the photo before has left the place of the picture. */
+static int photo_take(struct live *l, const struct photo_lists *p)
 {
 	static volatile int *busy;
-	int child, status, failed;
+	struct player back;
+	int child, status, failed, begun = 0, beside = photo_beside && photo_together & TOGETHER_BACK && !strobe_photo.fires;
 
 	if (!busy)
 		busy = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -86,42 +315,66 @@ static int photo_take(struct live *l, const struct photo_lists *p, const struct 
 		_exit(0);
 	}
 	request();
-	failed = play(capture) ? 1 : play(&p->develop) ? 2 : 0;
-	if (photo_file.begin && !strobe_photo.fires) {
-		__sync_synchronize();
-		*photo_file.done = failed ? 2 : 1;
-		wake(photo_file.done);
+	photo_times.dark = photo_times.light = photo_times.developed = 0;
+	failed = !!photo_capture(coming.capture);
+	if (!photo_times.dark)
+		photo_times.dark = photo_times.light = now_us();	/* it did not come so far */
+	while (photo_file.free && !photo_file.free() && now_us() - photo_times.dark < PLACE_WAITS)
+		usleep(300);
+	if (!(photo_together & TOGETHER_BACK)) {
+		develop_begin(p, failed);
+		begun = 1;
+		while (!developing.over)
+			develop_step();
 	}
-	if (play(&p->back))
-		failed |= 4;
+	player_begin(&back, &p->back);
+	if (photo_together & TOGETHER_SYNC)
+		back_synced(&back);
+	while (player_step(&back, 100)) {
+		if (!begun && back.next > p->develops) {
+			develop_begin(p, failed);
+			begun = 1;
+		}
+		develop_step();
+	}
+	if (play_talks || back.failed)
+		player_tell(&back);
+	if (!begun)
+		develop_begin(p, failed);
+	develop_step();		/* without a picture it is over at once, and serve.c waits for the process that hears it */
+	developing.back = 1;
+	while (!beside && photo_develops())
+		develop_step();
+	cycle_is_ready = beside && photo_together & TOGETHER_SYNC && !back.failed;
 	*busy = 0;
 	if (child > 0)
 		waitpid(child, &status, 0);
-	return failed;
+	return failed | (photo_develops() ? 0 : developing.failed & 2) | (back.failed ? 4 : 0);
 }
 
 static struct { struct white white; int beyond; } photo_used;	/* what the last photo got, for dng.h: a raw picture has neither in it. beyond: the light that the development adds, in light.h's steps */
 
-/* Set the lists to what the photographer wants, and to the light and the white balance that live view found, then take the photo. */
-static int photo_take_automatic(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
+/* Set the lists to what the photographer wants, and to the light and the white balance that live view found. */
+static void photo_set(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
 {
-	int off, status;
+	int off;
 	struct exposure x = strobe_photo.fires ? strobe_photo.x : hdr_exposure(live_decide(l, w, &off), stops(l->lens ? l->lens->time_least : PHOTO_LEAST));
 	const struct list *capture = &p->capture;
 	struct light light = { amount(x.time), amount(x.gain - gain_beyond(x.gain) + 8 * STOP) };
 	struct white white = hdr_white(white_warmer(white_wished(w, strobe_photo.fires ? strobe_white(l->meter.white, strobe_photo.off, strobe_photo.share) : l->meter.white), w->warmer));
 	struct facts facts = { .iso = ISO(x.gain), .brighter = w->brighter, .flash = strobe_exif(w->flash, strobe_photo.fires), .white_chosen = w->kelvin || w->white_red };
-	unsigned int begin = now_us();
 
+	play_call = shutter_call;
+	coming.begin = now_us();
+	coming.talks = coming.held = 0;
 	if (strobe_photo.fires) {
 		off = strobe_photo.off;
 		capture = &p->shutter;
-		play_call = shutter_call;
 	} else if (light.time <= shutter_longest && p->shutter.count && !strobe_photo.electronic && !shutter_set(&shutter, light.time, l->lens && l->lens->able & ABLE_APERTURE ? x.aperture : 4 * STOP)) {
 		capture = &p->shutter;
-		play_call = shutter_call;
-	} else if (light.time < PHOTO_LEAST) {
-		light.time = PHOTO_LEAST;
+	} else {
+		light.time = light.time < PHOTO_LEAST ? PHOTO_LEAST : light.time;
+		shutter.next = -1;	/* no talk */
 	}
 	photo_light(capture, light);
 	finish_set(hdr_finish(finish_for(w->noise, w->range, x.gain)));
@@ -140,11 +393,66 @@ static int photo_take_automatic(struct live *l, const struct photo_lists *p, con
 	photo_white(capture, white);
 	photo_white(&p->develop, white);
 	photo_white(&p->back, live_gains(l));
+	photo_white(&p->fix, live_gains(l));
+	photo_back_light(&p->back, LIVE_LINES - l->meter.sensor.time * 3 / 40, SENSOR_GAIN(l->meter.sensor.gain));
 	photo_bend(&p->develop);
 	unbend = live_bends(l);
-	if (photo_file.begin && !strobe_photo.fires)
-		photo_file.begin();
-	status = photo_take(l, p, capture);
-	printf("photo taken in %u ms, %d: %u us of light, ISO %u, %d thirds off, white balance %u %u\n", (now_us() - begin) / 1000, status, light.time, ISO(x.gain), thirds(off), white.red, white.blue);
+	coming.us = light.time;
+	coming.iso = ISO(x.gain);
+	coming.off = off;
+	coming.white = white;
+	coming.capture = capture;
+}
+
+static struct { const struct photo_lists *lists; const struct live_wish *wish; struct exif *exif; } stopping;
+
+/*
+ * While live view comes to its end: sets the photo up, and lets the talk with the power chip begin. Both only where live view has a few ms of rest.
+ * In Sony's software live view stops after the third message, in which the CA asks for the time and the aperture. It needs 3 ms then until it takes them. So the talk begins TALK_FROM us after the sync at which live view stops (cycle_rests), and waits there.
+ */
+#define TALK_FROM 11500
+static void photo_meanwhile(struct live *l)
+{
+	int quiet = cycle_quiet(&l->c, 3000, HALF_PERIOD) > 5000;
+
+	if (!coming.capture) {
+		if (quiet)
+			photo_set(l, stopping.lists, stopping.wish, stopping.exif);
+	} else if (coming.capture != &stopping.lists->shutter || strobe_photo.fires || !(photo_together & TOGETHER_TALK)) {
+		return;
+	} else if (!coming.held) {
+		if (quiet) {
+			shutter_hold(1);
+			coming.held = 1;
+		}
+	} else if (!coming.talks) {
+		if (l->c.half && l->c.synced == 1 && l->c.next == plan_steps[1] - 1 && (ticks() - l->c.sync_at) / 2 >= TALK_FROM && shutter_rested())
+			coming.talks = shutter_begin(&shutter) ? -1 : 1;
+	} else if (coming.talks > 0 && !(shutter.next == CA_SETTING && shutter.named) && shutter_talk(&shutter) < 0) {
+		coming.talks = -1;
+	}
+}
+
+/* Stops live view for a photo. photo_take_automatic() has to follow. */
+static void photo_stop(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
+{
+	stopping.lists = p;
+	stopping.wish = w;
+	stopping.exif = e;
+	live_meanwhile = photo_meanwhile;
+	live_stop(l);
+	live_meanwhile = 0;
+}
+
+static int photo_take_automatic(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
+{
+	int status;
+
+	live_beside = develop_step;
+	if (!coming.capture)
+		photo_set(l, p, w, e);
+	status = photo_take(l, p);
+	coming.capture = 0;
+	printf("photo taken in %u ms, %d: %u us of light, ISO %u, %d thirds off, white balance %u %u\n", (now_us() - coming.begin) / 1000, status, coming.us, coming.iso, thirds(coming.off), coming.white.red, coming.white.blue);
 	return status;
 }

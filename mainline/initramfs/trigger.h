@@ -337,6 +337,7 @@ static void trigger_read(unsigned int n)
 		for (unsigned int i = 0; i < got / sizeof(*e); i++)
 			trigger_event(trigger.device[n].shutter, e[i].type, e[i].code, e[i].value, (unsigned int)e[i].s * 1000u + (unsigned int)e[i].us / 1000u);
 	if (!got || errno == ENODEV) {
+		syscall(__NR_epoll_ctl, trigger.ready_to_hear, 2 /* EPOLL_CTL_DEL */, trigger.device[n].fd, 0);	/* close() alone does not end the news while a process that makes a file has it open, too */
 		close(trigger.device[n].fd);
 		trigger.device[n].fd = 0;
 	}

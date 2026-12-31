@@ -174,7 +174,7 @@ static void sim_picture(void)
 		return;
 	if (silent++ > 50) { sim_sleeps++; lens = STUCK; return; }
 	sim_number = sim_number >= 0xef ? 0 : sim_number + 1;
-	sim_focus += left > 90 ? 90 : left < -90 ? -90 : left;
+	sim_focus += left > 90 ? 90 : left < -90 ? -90 : left;	/* the real one was quicker, 568 steps in 31 ms, and says at once where it goes to */
 	if (sim_aperture < (sim_wanted < 0x13c5 ? 0x13c5 : sim_wanted)) sim_aperture += 21;	/* a real lens moved 21 in a picture */
 	if (sim_aperture > (sim_wanted < 0x13c5 ? 0x13c5 : sim_wanted)) sim_aperture = sim_wanted < 0x13c5 ? 0x13c5 : sim_wanted;
 	if (sim_zoom) {	/* the real one took 135 pictures from end to end with 700 and 64 with 1465 */
@@ -186,6 +186,7 @@ static void sim_picture(void)
 	b[0] = b[2] = sim_aperture; b[1] = b[3] = sim_aperture >> 8;
 	sim_say(1, sim_number, 5, b, 96, 15000);
 	memcpy(b, real_06, 39);
+	b[1] = left ? 4 : 0;	/* it moves */
 	b[2] = b[20] = sim_focus; b[3] = b[21] = sim_focus >> 8;
 	b[0] = 0x82 | (sim_focus == SIM_FAR ? 0x10 : 0) | (sim_focus == SIM_NEAR ? 8 : 0);
 	sim_say(1, sim_number, 6, b, 39, 15000);

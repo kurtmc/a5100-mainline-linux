@@ -5,7 +5,7 @@
  * NEEDJOBS: the front end takes nothing if the writes of Sony's sync jobs did not come after the last sync. This is a guess too.
  * HIDDEN=US: something unknown that only Sony's software does, US after the start, and without which the front end takes nothing. BADCOPY: the front end refuses settings that were not copied by Sony's software.
  * PHASE: phase detect autofocus is on. Then the front end also needs its three outputs armed and the unit started, and without PHASE nobody may touch them.
- * The sensor gives a picture at every second start of its drive (build/live/take20). If that is not when a start waits in half 1, the start goes on waiting, and a new request may replace the unused one (take19). ODD: one start came before. The message registers are loaded in half 0 and cleared in half 1, and only software changes them.
+ * The sensor gives a picture at every second start of its drive (build/live/take20). If that is not when a start waits in half 1, the start goes on waiting, and a new request may replace the unused one (take19). ODD: one start came before. After a photo it gives one at every start, until live view's next message: then one comes at the sync behind that, and at every second one from there (Sony's second photo in build/live/still1). The message registers are loaded in half 0 and cleared in half 1, and only software changes them.
  * HALF0: the first sync begins half 0, not half 1.
  * LATE: after a freeze, Sony's software arms the next two starts and does not get the chain ready for them, as in build/live/take12.
  * The writer takes the picture only if it was started before, and must not be started again until that is acknowledged. NOCHAIN: a chain that never answers. sony_runs: Sony's software makes the pictures, for check_test.c. */
@@ -14,7 +14,7 @@
 #include <string.h>
 #include "chain.h"
 #include "white.h"
-static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done, phase_runs, odd, waited, sensor_light_us;
+static unsigned int t, reg_a[8192], reg_v[8192], next_sync = 5000, ran_at, armed_at, asked, messages, frames_done, pend8, expected_bank, sony_runs, sony_step, jammed, writer, written, filled[2], pend10, broken, pulses, helped, counted, own_copy, jobs_done, phase_runs, odd, waited, sensor_light_us, every_start;
 static const unsigned int phase_regs[5] = { 0xfc0a2710, 0xfc0a2610, 0xfc0a2310, 0xfc098280, 0xfc099110 };
 static unsigned int *reg(unsigned int a) { for (unsigned int n = 0, i = (a >> 2) * 2654435761u >> 19; n < 8192; n++, i = (i + 1) % 8192) { if (reg_a[i] == a) return &reg_v[i]; if (!reg_a[i]) { reg_a[i] = a; return &reg_v[i]; } } abort(); }
 #define getenv(name) ({ static const char *value; static int known; if (!known) { known = 1; value = (getenv)(name); } value; })	/* this is asked at every us */
@@ -40,7 +40,7 @@ static void sync_pulse(void)
 		*reg(0xfc080104) |= 0x10; *reg(0xfc0a2210) |= 1;
 	}
 	if (!getenv("NOCHAIN") && !jammed && !broken && *reg(0xfc0a2210) & 1 && *reg(0xf3000410) == 1 && *reg(0xf3020610) == 1 && *reg(0xf3002400) == 0x803 && *reg(0xf3020280) == 3 && *reg(0xf3120038) == 0x10101) {
-		if (!drives || odd) { waited = 1; return; }
+		if (!drives || (odd && !every_start)) { waited = 1; return; }
 		*reg(0xfc0a2210) = *reg(0xf3000410) = *reg(0xf3020610) = 0x10000;
 		*reg(0xf3c30030) = 2 * t + 1920; *reg(0xf3c30004) |= 0x10;
 		for (int i = phase_runs = 0; i < 3; i++) if (*reg(phase_regs[i]) == 1) { *reg(phase_regs[i]) = 0x10000; phase_runs++; }
@@ -157,7 +157,7 @@ static void wr(unsigned int a, unsigned int v)
 		if (half || since < 14500 || since > 15500) FAIL("light changed in the wrong place");
 		if ((m[5] | m[6] << 8) < 1 || (m[5] | m[6] << 8) > 1499 || (m[9] | m[10] << 8) > 0xf00) FAIL("shutter %x%02x, gain %x%02x", m[6], m[5], m[10], m[9]);
 		sensor_light_us = (1500 - (m[5] | m[6] << 8)) * 40 / 3 * 256 / (4096 - (m[9] | m[10] << 8)) * 16; }
-	else if (a == 0xfc088800 || a == 0xfc088808 || (a >= 0xfc088300 && a <= 0xfc0883c4)) { if (half) FAIL("message loaded in the wrong half"); if (a == 0xfc088300 && *reg(a)) FAIL("message loaded twice"); if (a == 0xfc088800 && !v && *reg(a) == 2) *reg(0xfc088300) = 0;	/* that one was sent at once */ *reg(a) = v; messages += a == 0xfc0883c4; }
+	else if (a == 0xfc088800 || a == 0xfc088808 || (a >= 0xfc088300 && a <= 0xfc0883c4)) { if (half) FAIL("message loaded in the wrong half"); if (a == 0xfc088300 && *reg(a)) FAIL("message loaded twice"); if (a == 0xfc088800 && !v && *reg(a) == 2) *reg(0xfc088300) = 0;	/* that one was sent at once */ *reg(a) = v; messages += a == 0xfc0883c4; if (a == 0xfc0883c4 && every_start) { every_start = 0; odd = 1; } }
 	else if (a == 0xfc0a0020 && v == *reg(a)) { *reg(a) = pend10 = 0; cleared = 1; }
 	else if (a == 0xfc0a1110) { if (since < 15000 || !(v & 1) || *reg(a) & 1) FAIL("drive started: %x", v); *reg(a) = v; }
 	else if (a == phase_regs[0] || a == phase_regs[1] || a == phase_regs[2]) { if (!getenv("PHASE") || half || since < 1700 || v != 1) FAIL("phase output %x = %x", a, v); *reg(a) = v; }

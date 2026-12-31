@@ -1,0 +1,170 @@
+/*
+ * Photos in the middle of live view on a PC, as serve.c takes them: live view, the way back to it, the development and the talk with the power chip at the same time. tools/still_overlap.py builds it, runs it and compares what was at the same time with the recordings.
+ * overlap_test LISTS TOGETHER LIGHT BUSY AT...	LISTS: of tools/still_replay.py. TOGETHER: photo_together in photo.h. LIGHT: the photos' time in us, 0: as live view thinks. AT: when each photo is wanted, in ms. BUSY: ms after a photo's order for which the photo before it needs the place of the picture
+ *
+ * The sensor, the capture chain and the correction are those of liveview_sim.h, which ends the test when live view does something too late or in the wrong place. The power chip is the one of shutter_test.c. Both have the same clock.
+ * For each photo it prints the line that serve.c prints, and at last what live view has missed.
+ */
+#define SIM_CA
+#define rd ca_rd
+#define wr ca_wr
+#define now_us ca_now_us
+#define main shutter_test_main
+#include "shutter_test.c"
+#undef main
+#undef now_us
+#undef wr
+#undef rd
+#define now_us view_now_us
+#include "liveview_sim.h"
+#undef now_us
+#undef wr
+#undef rd
+
+/* While the talk waits for the CA live view does nothing, and its syncs go on. */
+static void together(void)
+{
+	while (t < clock_us)
+		view_now_us();
+	clock_us = t;
+}
+
+static int of_talk(unsigned int a) { return (a >= CA_PORT && a < CA_BUFFER + CA_PIECE) || (a >= PIN_BANK(0) && a < PIN_BANK(0) + 0x4000) || a >> 4 == 0xf2a3003 || a == 0xf2a300b4; }
+
+static unsigned int rd(unsigned int a)
+{
+	unsigned int v;
+
+	together();
+	v = of_talk(a) && a != 0xf2a300b0 ? ca_rd(a) : view_rd(a);
+	clock_us = t > clock_us ? t : clock_us;
+	return v;
+}
+
+static void wr(unsigned int a, unsigned int v)
+{
+	together();
+	if (of_talk(a))
+		ca_wr(a, v);
+	else
+		view_wr(a, v);
+}
+
+static int copies[2];	/* the process that takes the small pictures needs 8 ms for one */
+
+static unsigned int now_us(void)
+{
+	static unsigned int until;
+
+	clock_us++;
+	together();
+	if (copies[0] && !until)
+		until = clock_us + 8000;
+	if (until && clock_us >= until)
+		copies[0] = until = 0;
+	return clock_us;
+}
+
+static int sleeps(unsigned int us) { clock_us += us; return now_us() * 0; }
+#define usleep sleeps
+#undef LAST
+#include "photo.h"	/* but shutter.h was compiled above, with the CA's clock */
+
+static struct live l;
+static struct photo_lists lists;
+static unsigned int busy_until_us;
+
+static void talk_seen(unsigned int a, unsigned int v)
+{
+	together();
+	sim_trace(30, 4, a, v);
+}
+
+static int place_is_free(void) { return (int)(now_us() - busy_until_us) >= 0; }
+
+static volatile int answer;	/* what the process hears that makes the file: 1 there is a picture, 2 there is none */
+static int files;
+
+static void file_begins(void)
+{
+	answer = 0;
+	files++;
+}
+
+static void ca_begins(void)
+{
+	light_from = light_to = dark_said = 0;
+	step = header = done = 0;
+	questions = states = 0;
+	busy_until = 0;
+	port[2] = port[3] = 0x7f000000;
+	pin_out[5] = CA_SELECT;
+	flash = 0;
+}
+
+int main(int argc, char **argv)
+{
+	unsigned int photos = argc - 5, n = 0, order = 0, view = 0, since = 0, end = 0;
+	static struct live_wish wish;
+	static struct exif details;
+	int waits = 0, bad = 0, status;
+
+	if (argc < 6)
+		return 2;
+	photo_together = atoi(argv[2]);
+	wish.time_us = atoi(argv[3]);
+	photo_prepare(&lists, argv[1]);
+	live_prepare(0);
+	port[0] = 0x18000000;
+	wr_seen = talk_seen;
+	ca_begins();
+	l.automatic = 1;
+	l.copy = copies;
+	photo_beside = 1;
+	photo_file.free = place_is_free;
+	photo_file.begin = file_begins;
+	photo_file.done = &answer;
+	live_begin(&l);
+	while (n < photos || waits || now_us() < end) {
+		unsigned int ready = live_step(&l);
+
+		if (ready && waits && !view)
+			view = now_us();
+		if (waits && view && !photo_develops()) {
+			if (answer != (getenv("NOPHOTO") || getenv("NODEVELOP") ? 2 : 1) || files != (int)n) {
+				(printf)("the file's process heard %d, and %d of them began for %u photos\n", answer, files, n);
+				bad++;
+			}
+			(printf)("times: order %u, light %u, dark %u, live view %u, developed %u\n", order / 1000, (photo_times.light - order) / 1000, (photo_times.dark - order) / 1000, (view - order) / 1000, (photo_times.developed - order) / 1000);
+			waits = 0;
+			end = now_us() + 300000;
+		}
+		if (n == photos || waits || now_us() < strtoul(argv[5 + n], 0, 10) * 1000 || l.corrected < 20 || (n && l.corrected - since < 3)) {
+			unsigned int rest = photo_free(&l);	/* as serve.c */
+
+			if (rest > 100)
+				usleep(rest < 1000 ? rest : 1000);
+			continue;
+		}
+		n++;
+		order = now_us();
+		busy_until_us = order + atoi(argv[4]) * 1000;
+		ca_begins();
+		sim_trace(40, 0, 0, n);
+		photo_stop(&l, &lists, &wish, &details);
+		if (!coming.capture)
+			photo_set(&l, &lists, &wish, &details);
+		talk = coming.us;	/* the power chip closes the shutter after that */
+		asks_now = asks_of(talk);
+		status = photo_take_automatic(&l, &lists, &wish, &details);
+		if (status & 3 && !answer)	/* serve.c waits for that process now */
+			bad += (printf)("photo %u did not work, and its process waits for ever\n", n);
+		bad += (!!status && !getenv("NOPHOTO") && !getenv("NOBACK")) || step != CA_PLAIN || is_high(S2REQ) || is_high(READY) || is_high(READS);
+		since = l.corrected;
+		view = 0;
+		waits = 1;
+		live_begin(&l);
+	}
+	(printf)("%u pictures taken, %u corrected, %u late, %u jammed, %u slips, %d wrong in the talks, %d photos failed\n", l.taken, l.corrected, l.c.late, l.c.jammed, l.c.slips, wrong, bad);
+	return bad || wrong || l.c.late || l.c.jammed;
+}

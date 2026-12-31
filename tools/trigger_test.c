@@ -13,6 +13,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -478,11 +479,47 @@ static unsigned int photographer(unsigned int with, int late, int presses, int h
 	return count ? quick * 100 / count : 0;
 }
 
+/* A button that goes away while the process that makes a file still has it open, as each such process has all that was open when it began. Nothing may come from it any more, and no other file may be closed for it. */
+static void gone(void)
+{
+	struct trigger_news e = { .events = 1 }, news[4];
+	int ends[2], hold[2], count;
+	pid_t file;
+
+	memset(&trigger, 0, sizeof(trigger));
+	trigger.ready_to_hear = syscall(__NR_epoll_create1, 0);
+	if (pipe(ends) || pipe(hold))
+		exit(2);
+	trigger.device[0].fd = ends[0];
+	syscall(__NR_epoll_ctl, trigger.ready_to_hear, 1, ends[0], &e);
+	file = fork();
+	if (!file) {
+		close(ends[1]);
+		close(hold[1]);
+		_exit(read(hold[0], news, 1));
+	}
+	close(ends[1]);
+	if (syscall(__NR_epoll_wait, trigger.ready_to_hear, news, 4, 1000) != 1)
+		exit(2);
+	trigger_read(0);
+	count = syscall(__NR_epoll_wait, trigger.ready_to_hear, news, 4, 0);
+	if (count || trigger.device[0].fd) {
+		puts("WRONG: a button that is gone is still heard");
+		failed++;
+	}
+	close(hold[1]);
+	waitpid(file, 0, 0);
+	close(hold[0]);
+	close(trigger.ready_to_hear);
+	memset(&trigger, 0, sizeof(trigger));
+}
+
 int main(void)
 {
 	static const struct { const char *name; int late, hasty, dies; } sort[] = { { "Android is quick", 30, 0, 0 }, { "Android is late", 1400, 0, 0 }, { "Android is late, the photographer is not", 1400, 1, 0 }, { "Android is very late", 2500, 1, 0 }, { "the app ends and is back", 1400, 0, 1 }, { "the service ends and is back", 300, 0, 2 } };
 	int all;
 
+	gone();
 	seldom();
 	printf("%s what happens seldom\n", failed ? "FAIL" : "PASS");
 	all = failed;
