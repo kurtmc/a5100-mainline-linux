@@ -34,6 +34,7 @@ struct lens {
 	unsigned int focus_flags, distance;	/* as the lens sends them: 06 byte 0 and 05 bytes 20 and 21 */
 	unsigned int focal, focal_marked;	/* mm * 10 */
 	unsigned char able[33];		/* part n is known to the lens: able[n - 1 >> 3 + 1] bit n - 1 & 7 */
+	unsigned int clock_reads;	/* how often lens_open() had to ask whether the port has its clock */
 	unsigned int pictures, sent, bad, lost, tries;	/* messages 05, messages of the camera, damaged ones, pictures without an answer from us, starts */
 	unsigned int faults;		/* messages in which the lens reports a fault of its own, the last one is in fault[] */
 	unsigned char fault[7];
@@ -155,8 +156,9 @@ static void lens_open(struct lens *l, int fast)
 	lens_dma_stop(0);
 	for (unsigned int i = 0; i < sizeof(pins) / 8; i++)
 		wr(pins[i][0], pins[i][1]);
-	for (int i = 0; i < 300 && rd(0xf2a31030); i++)	/* until the clock has its new speed. Sony waits without an end */
-		;
+	for (l->clock_reads = 0; rd(0xf2a31030); l->clock_reads++)	/* until the clock has its new speed, without an end, as Sony does. A touch of the port before that is never answered, and this processor is gone for good */
+		if (l->clock_reads > 1000)
+			usleep(100);
 	wr(0xf2a300a4, 0x400);
 	wr(0xf2a30044, 0x200);
 	wr(0xf2a30064, 0x1000000);

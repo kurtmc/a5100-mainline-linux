@@ -315,7 +315,7 @@ static void wr(unsigned int a, unsigned int v)
 		return;
 	}
 	for (unsigned int i = 0; i < sizeof(plain) / 8; i++)
-		if (plain[i][0] == a && plain[i][1] == v) { if (a == 0xf2a31030) clock_busy = 30; 
+		if (plain[i][0] == a && plain[i][1] == v) { if (a == 0xf2a31030) clock_busy = getenv("CLOCK") ? atoi(getenv("CLOCK")) : 30; 
 			if (a == 0xf2a30068 && port_clocked && now < moving) FAIL("the port loses its clock while the DMA controller reads it");
 			if (a == 0xf2a30064 || a == 0xf2a30068) port_clocked = a == 0xf2a30064;
 			return;
@@ -329,7 +329,7 @@ static unsigned int port_rd(unsigned int r)
 
 	accesses++;
 	sim_time(2);
-	if (!port_clocked) FAIL("read of the port at %02x without its clock", r);
+	if (!port_clocked || clock_busy) FAIL("read of the port at %02x without its clock", r);
 	if (r == 0x18) return fifo_count ? 0x80 : 0x90;
 	if (r) return port[r / 4];
 	if (!fifo_count) FAIL("read of the empty port");
@@ -343,7 +343,7 @@ static void port_wr(unsigned int r, unsigned int v)
 
 	accesses++;
 	sim_time(2);
-	if (!port_clocked) FAIL("write to the port at %02x without its clock", r);
+	if (!port_clocked || clock_busy) FAIL("write to the port at %02x without its clock", r);
 	if (option("LOG")) printf("w16 %08x %x\n", 0xf2001000 + r, v);
 	if (!fine) FAIL("port register %x = %x", r, v);
 	if (r == 0x30 && port[r / 4] & 0x100 && !(v & 0x100) && body_size && now < body_until) FAIL("the sender goes off before the last byte");
@@ -376,4 +376,5 @@ static int sim_supply(int on)
 #define LENS_SUPPLY sim_supply
 
 static unsigned int now_us(void) { return now / 10; }
+#define usleep(us) (now += (us) * 10, clock_busy -= clock_busy > (us) ? (us) : clock_busy)
 static unsigned int ticks(void) { return now / 5; }

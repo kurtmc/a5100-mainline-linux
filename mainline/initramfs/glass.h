@@ -266,7 +266,7 @@ static void glass_work(struct glass *g, volatile struct live_shared *s)
 		now = now_us();
 		if (l.state != state) {
 			if (l.state == LENS_RUNS || state == LENS_RUNS || l.state == LENS_GONE || l.state == LENS_NONE || l.state == LENS_CUT)
-				printf("lens: state %d after %u ms, id %04x, try %u, %u reports of a fault\n", l.state, (now - since) / 1000, l.id, l.tries, l.faults);
+				printf("lens: state %d after %u ms, id %04x, try %u, %u reports of a fault, clock after %u reads\n", l.state, (now - since) / 1000, l.id, l.tries, l.faults, l.clock_reads);
 			state = l.state;
 			since = now;
 		}
