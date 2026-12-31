@@ -4,6 +4,15 @@ done=/data/a5100/settings
 if [ ! -e $done/2 ]; then
 	# At the first start of each day Android reads every installed app to the end for a report to Google about known bad addresses, which nobody gets here: 4 thousand million instructions
 	cmd settings put global network_watchlist_enabled 0
+	# Of Android's own sounds five of each kind are left (system-remove.txt). A sound that a person chose before and that is gone would be silence. It becomes the default one
+	media=content://media/internal/audio/media
+	for k in ringtone:ringtones notification_sound:notifications alarm_alert:alarms; do
+		s=${k%:*}; u=$(cmd settings get system $s)
+		case $u in $media/*) ;; *) continue;; esac  # none, or a file of the person's own
+		[ "$(content read --uri "$u" 2> /dev/null | head -c 4)" = OggS ] && continue
+		id=$(content query --uri $media --projection _id --where "_data='/system/product/media/audio/${k#*:}/$(getprop ro.config.$s)'" | sed -n 's/.*_id=//p')
+		[ -n "$id" ] && cmd settings put system $s "$media/$id"
+	done
 	touch $done/2
 fi
 [ -e $done/1 ] && exit
