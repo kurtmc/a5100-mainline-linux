@@ -1,5 +1,5 @@
 # Runs on Sony's system, started by livesnap once live view is up: livejump.sh DIR. Lets Sony's live view develop raw pictures, samples the picture hardware, then starts mainline from memory.
-# DIR is a RAM disk. Next to it: develop, picture1 and picture2 if there are any, regsnap, regs.txt, regs2.txt, regs3.txt, payload.bin, mod.ko. Writes nothing to flash.
+# DIR is a RAM disk. Next to it: goodnight, develop, picture1 and picture2 if there are any, regsnap, regs.txt, regs2.txt, regs3.txt, payload.bin, mod.ko. Writes nothing to flash.
 snap=$1; wv=${1%/*}; mem=/dev/mem
 if [ -f "$wv/picture1" ]; then # raw pictures that mainline took before
   "$wv/develop" "$mem" "$wv"/picture[12]; echo "develop returned $?"
@@ -21,4 +21,5 @@ while [ $n -lt 20 ]; do
 done
 echo "cores $cores, idle write counters $idle of 2, waited $n"
 [ "$cores" = 0-3 ] && [ "$idle" = 2 ] || { echo "STOPPED: needs four cores and no pending flash writes"; exit 1; }
+[ -x "$wv/goodnight" ] && "$wv/goodnight" # the lens sleeps, so that its next start does not have to cut its supply. From here on nothing else runs
 echo "starting mainline"; insmod "$wv/mod.ko"; echo "insmod returned $?"

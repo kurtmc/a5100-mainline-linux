@@ -63,6 +63,9 @@ done
 # The Java code of Android and of our app, compiled for this processor. What did not change since the last time is not compiled again. Hard links: these files are large.
 "$p/tools/android_dex.py"
 cp -rlf "$o/compiled/." "$o/system-files/"
+# The camera compiles apps by itself as well, those that are installed later. Its compiler must not make NEON instructions either: each of them would be imitated, every time
+x=system/apex/com.android.art/lib/libart-compiler.so; debugfs -R "dump /$x $o/new/compiler.was" "$o/img/system.img" 2> /dev/null
+python3 -c "import sys; sys.path.insert(0, '$p/tools'); import android_dex as d; open('$o/new/compiler', 'wb').write(d.without_neon(open('$o/new/compiler.was', 'rb').read()))"; put "$o/new/compiler" "$o/system-files/$x"
 (cd "$o/system-files" && find . -path "*/arm/*" -type f) | while read -r x; do [ -e "$o/compiled/$x" ] || rm "$o/system-files/$x"; done
 "$n/clang" $f -static -Wl,-s -o "$o/new/stand_in" "$m/camera/stand_in.c"; put "$o/new/stand_in" "$o/host-files/usr/share/camera/stand_in"
 [ "$o/host-files/usr/share/camera/test.jpg" -nt "$p/tools/test_photo.c" ] || { gcc -O2 -o "$o/new/test_photo" "$p/tools/test_photo.c"; ffmpeg -loglevel error -f lavfi -i testsrc2=size=6000x4000 -frames:v 1 -pix_fmt uyvy422 -f rawvideo - | "$o/new/test_photo" "$o/host-files/usr/share/camera/test.jpg"; }
