@@ -1,0 +1,22 @@
+The kernel refuses modules that were built for another memory layout.
+--- a/arch/arm/include/asm/vermagic.h
++++ b/arch/arm/include/asm/vermagic.h
+@@ -23,9 +23,17 @@
+ #define MODULE_ARCH_VERMAGIC_ARMTHUMB ""
+ #endif
+ 
++/*
++ * A module turns addresses into pages with the constant PAGE_OFFSET, in
++ * sg_set_buf() for example. With another kernel's constant it names the wrong
++ * memory to the hardware.
++ */
++#define MODULE_ARCH_VERMAGIC_OFFSET __stringify(CONFIG_PAGE_OFFSET) " "
++
+ #define MODULE_ARCH_VERMAGIC \
+ 	MODULE_ARCH_VERMAGIC_ARMVSN \
+ 	MODULE_ARCH_VERMAGIC_ARMTHUMB \
+-	MODULE_ARCH_VERMAGIC_P2V
++	MODULE_ARCH_VERMAGIC_P2V \
++	MODULE_ARCH_VERMAGIC_OFFSET
+ 
+ #endif /* _ASM_VERMAGIC_H */
