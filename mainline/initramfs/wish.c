@@ -2,6 +2,7 @@
  * Does what Android's camera service does, by hand: tells the camera program (serve) what the photographer wants, and takes photos. For tests, while serve runs.
  *
  * wish [NAME=VALUE ..] [photo ..]   NAME: a field of struct live_wish (android/camera/shared.h). They stay for the next call. photo: take one, it is /dev/a5100/photo.jpg then
+ * armed=N: what the shutter button may do without anybody's order, ARM_ in shared.h. 3: focus and take photos, while this program or Android looks at live view. by_android=1: the button only works through Android, until by_android=0. For comparisons
  * series=N: take N photos as fast as the queue (queue.h) takes them, and say when each was taken and when its file was finished. The last one is photo.jpg.
  * It prints the state at the end. If no app looks at live view, it keeps it going while it runs: "wait=MS" lets it run for longer.
  */
@@ -27,6 +28,16 @@ static const struct { const char *name; unsigned int at; } fields[] = {
 
 static volatile struct live_shared *s;
 
+/* Changes one word of what the service says */
+static void ask(volatile unsigned int *at, unsigned int value)
+{
+	s->asks++;
+	__sync_synchronize();
+	*at = value;
+	__sync_synchronize();
+	s->asks++;
+}
+
 static void look(unsigned int ms)
 {
 	for (unsigned int begin = now_us(); now_us() - begin < ms * 1000; usleep(20000))
@@ -43,10 +54,16 @@ static unsigned int photos(unsigned int count)
 	first = wanted = taken = done = s->photo_done;
 	while (done != first + count) {
 		if (wanted != first + count && wanted - done < LIVE_PHOTOS && wanted == taken) {	/* as the camera app does it */
-			for (unsigned int k = 0; k < sizeof(s->wish) / 4; k++)
-				((volatile unsigned int *)&s->photo[(wanted + 1) % LIVE_PHOTOS])[k] = ((volatile unsigned int *)&s->wish)[k];
+			unsigned int order = s->orders + 1;
+
+			for (unsigned int k = 0; k < sizeof(s->asked) / 4; k++)
+				((volatile unsigned int *)&s->order[order % LIVE_PHOTOS].wish)[k] = ((volatile unsigned int *)&s->asked)[k];
+			s->order[order % LIVE_PHOTOS].press = 0;
 			__sync_synchronize();
-			s->photo_wanted = ++wanted;
+			s->orders = order;
+			while (s->orders_heard != order)
+				usleep(1000);
+			wanted++;
 		}
 		look(10);
 		for (; taken != s->photo_taken; taken++)
@@ -103,6 +120,13 @@ int main(int argc, char **argv)
 			look(atoi(v));
 			continue;
 		}
+		if (!strcmp(argv[i], "armed") || !strcmp(argv[i], "by_android")) {
+			if (argv[i][0] == 'a')
+				ask(&s->ready.armed, atoi(v));
+			else
+				s->by_android = atoi(v);
+			continue;
+		}
 		if (!strcmp(argv[i], "series")) {
 			if (photos(atoi(v)))
 				return 1;
@@ -114,11 +138,7 @@ int main(int argc, char **argv)
 			printf("there is no wish %s\n", argv[i]);
 			return 2;
 		}
-		s->wishes++;
-		__sync_synchronize();
-		((volatile unsigned int *)&s->wish)[fields[f].at] = atoi(v);
-		__sync_synchronize();
-		s->wishes++;
+		ask((volatile unsigned int *)&s->asked + fields[f].at, atoi(v));
 	}
 	tell();
 	return 0;

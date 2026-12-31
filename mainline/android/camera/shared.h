@@ -2,15 +2,18 @@
  * What the camera program (outside Android, it works the hardware) and the camera service (inside Android) share: a folder on a RAM disk with
  *   live       this structure, then three pictures of live view, from LIVE_START on
  *   photo-K.jpg  finished photos. Number n has K = n % LIVE_PHOTOS. The camera program writes another file and renames it, the reader deletes it.
+ *   review       the last photo, REVIEW_WIDTH points of red, green, blue and 255 in each of REVIEW_HEIGHT lines. It is there before the photo's file is made, and replaced like that one
  *   raw/K.dng    the raw picture of a photo, if that was wanted. It is complete before the photo counts as done. The reader deletes it: everybody may, in that folder
  */
 #pragma once
 #define LINES_16_9 3376	/* as Sony's software does it */
-#define LIVE_MAGIC 0x4a76694d
+#define LIVE_MAGIC 0x4a76694e	/* another one whenever this file changes, so that two programs that do not fit do not talk */
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 #define LIVE_BARS 64
 #define LIVE_PHOTOS 6	/* so many can be on their way at once, from the wish to the finished file */
+#define REVIEW_WIDTH 540	/* as wide as our app shows live view */
+#define REVIEW_HEIGHT 360
 #define LIVE_FACES 8	/* as many as Sony's software shows */
 #define FOCUS_ON_ONE 0x8000	/* in focus_windows: on a face, or on what is followed */
 struct live_face { unsigned int x, y, size; };	/* the middle, and the width: thousandths of the picture's width, and of its height for y */
@@ -24,6 +27,7 @@ enum { RANGE_OFF, RANGE_AUTO = 6, RANGE_HDR = 10 };	/* D-Range Optimizer, and be
 enum { RAW_NONE, RAW_ALONE, RAW_AND_JPEG };	/* ALONE: then photo.jpg is only to look at, with half of the width and height */
 enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS, FLASH_SLOW };	/* SLOW: always, and in the dark the time gets as long as without the flash, so that the background is seen, too */
 enum { FLASH_IS_DOWN, FLASH_IS_EMPTY, FLASH_IS_READY };	/* flash_ready. EMPTY: it is up, but it was not charged since then or since the last photo. The camera charges it when the focus is asked for or a photo */
+enum { ARM_FOCUS = 1, ARM_PHOTO = 2, ARM_REVIEW = 4 };	/* what the camera program may do by itself when the shutter button is pressed. REVIEW: somebody wants to see each photo at once */
 enum { ABLE_APERTURE = 1, ABLE_FOCUS = 2, ABLE_ZOOM = 4, ABLE_FLASH = 8, ABLE_SHUTTER = 16 };	/* what this camera program can do. SHUTTER: times below 1/70 s */
 
 /* What the photographer set. */
@@ -65,6 +69,20 @@ struct live_wish {
 	unsigned int closer, closer_x, closer_y;	/* 2 to 8: live view shows a part, so many times larger, around this place in thousandths. The exposure is not measured meanwhile */
 };
 
+/* What the service says about the shutter button. A press is known by the time when the button went down, in ms, by the clock that nobody sets: the input driver gives each reader the same one. 0: no press */
+struct live_ready {
+	unsigned int armed;			/* ARM_ */
+	unsigned int hold;			/* HOLD_, as long as the button is half pressed, besides those of the wish */
+	unsigned int seen;			/* the wish knows about all buttons, clicks of the wheel and touches up to this time */
+	unsigned int start_press, stop_press;	/* the press that the last focus_start and the last focus_stop belong to */
+};
+
+/* A photo that Android asks for */
+struct live_order {
+	struct live_wish wish;
+	unsigned int press;
+};
+
 /* What the camera does. */
 struct live_state {
 	unsigned int exposure_us, iso, aperture;		/* of the last picture of live view */
@@ -93,8 +111,8 @@ struct live_shared {
 	volatile unsigned int newest;		/* counts pictures. The last complete one is number newest % LIVE_PICTURES. 0: none yet */
 	volatile unsigned int picture_us[LIVE_PICTURES];	/* when each of them was complete, by a clock that nobody sets */
 	volatile struct live_state state;
-	/* The service writes these. */
-	volatile unsigned int wanted;		/* counts up while somebody looks at live view */
+	volatile unsigned int wanted;		/* the service counts up while somebody looks at live view */
+	/* Only initramfs/trigger.h writes these four. The service has its own place below. */
 	volatile unsigned int wishes;		/* one more before and after each change of "wish": odd while it is not complete */
 	volatile struct live_wish wish, photo[LIVE_PHOTOS];	/* for live view, and for the photos: number n has [n % LIVE_PHOTOS] */
 	volatile unsigned int photo_wanted;	/* one more for each photo, after its wish was filled in. Never more than LIVE_PHOTOS above photo_done */
@@ -103,4 +121,18 @@ struct live_shared {
 	volatile unsigned int photo_taken;	/* the last one that needs the sensor no more, whether it worked or not */
 	volatile unsigned int photo_done;	/* the last one that is finished, whether it worked or not */
 	volatile unsigned int photo_error[LIVE_PHOTOS];	/* [n % LIVE_PHOTOS] is n if number n did not work. Then there is no file */
+	/* The service writes these. How they become the ones above, together with the shutter button: initramfs/trigger.h */
+	volatile unsigned int asks;		/* one more before and after each change of the next two: odd while they are not complete */
+	volatile struct live_wish asked;
+	volatile struct live_ready ready;
+	volatile struct live_order order[LIVE_PHOTOS];	/* number k has [k % LIVE_PHOTOS] */
+	volatile unsigned int orders;		/* one more for each, after it was filled in. Never more than LIVE_PHOTOS above orders_heard */
+	/* The camera program answers. */
+	volatile unsigned int orders_heard;	/* the last one that has become a photo .. */
+	volatile unsigned int order_photo[LIVE_PHOTOS];	/* .. with this number */
+	volatile unsigned int start_heard;	/* the last asked.focus_start that has become one of "wish", or was the button's */
+	volatile unsigned int ahead;		/* the press that the camera already focuses for, and Android has not said so yet */
+	volatile unsigned int press[LIVE_PHOTOS];	/* [n % LIVE_PHOTOS]: the press that photo n was taken for, while Android has not asked for it yet */
+	volatile unsigned int shown;		/* counts the small pictures of photos, for a look at once: the last one is the file "review" */
+	volatile unsigned int by_android;	/* 1: the button always goes the long way. For comparisons (wish.c) */
 };
