@@ -78,6 +78,11 @@ static int glass_beside(const struct lens *l, int place, int by, unsigned int cl
 enum how { NOT_ASKED, BY_HAND, FOUND, WAS_READY, NOT_FOUND, STILL_SEARCHES, BROKEN_OFF };
 static const char *const how_says[] = { "nobody asked for it", "by hand", "found", "ready from before", "not found", "GIVEN UP, the search still runs", "BROKEN OFF before it was found" };
 
+#define RESTS		100000		/* us. The longest that the lens said that it moves was 60 ms */
+
+/* Sony gives the lens an order while it sweeps, but none was recorded that went out while the lens was on its way to a place, two syncs or three. 1: we do that, and a search is 20 ms shorter. Not proved on the camera */
+static int focus_hasty;
+
 /* The focus. Three things happen to it: the photographer wants something else, the lens arrives, and there is a new picture. */
 struct finder {
 	enum how how;
@@ -89,7 +94,7 @@ struct finder {
 	int checks;			/* the next picture of the lens at rest shows whether the place is right. 2: nobody is told about it before that */
 	int trust;			/* a check that is good adds 1, one that is not takes 8. Above 0 a search is believed before its check, below -8 all are careful */
 	int goal, from;			/* where the lens was sent, and where it was before */
-	int waits;			/* that order has not gone out yet */
+	int waits;			/* that order has not gone out yet. 2: the lens still goes to the place before, and gets it after that */
 	struct { unsigned int at; int from, to; } gone[4];	/* the last orders, the newest first */
 	unsigned int sent, there;	/* when it was sent, and since when it is there. 0: it is on its way */
 	unsigned int ahead;		/* the number of the last picture after which the lens was sent on */
@@ -126,13 +131,17 @@ static void finder_send(struct finder *f, struct lens *l, int to)
 	f->there = f->fresh = f->rested = 0;
 	for (int i = 0; i < 4; i++)
 		f->recent[i] = 0;
-	f->waits = lens_focus_to(l, to);
+	f->waits = !focus_hasty && l->focus_moves && now_us() - l->order_at < RESTS ? 2 : lens_focus_to(l, to);
 }
 
 /* Remembers when each order went out. */
-static void finder_went(struct finder *f, const struct lens *l)
+static void finder_went(struct finder *f, struct lens *l)
 {
-	if (!f->waits || l->order_size)
+	if (f->waits == 2 && (!l->focus_moves || now_us() - l->order_at > RESTS)) {
+		f->waits = lens_focus_to(l, f->goal);
+		return;
+	}
+	if (f->waits != 1 || l->order_size)
 		return;
 	for (int i = 3; i; i--)
 		f->gone[i] = f->gone[i - 1];
@@ -228,7 +237,7 @@ static void finder_goes_on(struct finder *f, struct lens *l, volatile struct liv
 		finder_step(f, l, state, f->search.count ? search_decide(&f->search, f->goal, 1) : search_ends(&f->search, SEARCH_FAILED, f->search.begin));
 		return;
 	}
-	if (f->careful || f->waits || f->ahead == f->picture || since < PAUSE || (since > PERIOD - PAUSE && since < PERIOD + PAUSE))
+	if (f->careful || f->waits || (l->focus_moves && !focus_hasty) || f->ahead == f->picture || since < PAUSE || (since > PERIOD - PAUSE && since < PERIOD + PAUSE))
 		return;
 	f->ahead = f->picture;
 	to = search_ahead(&f->search, f->goal);

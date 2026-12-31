@@ -39,6 +39,7 @@ struct lens {
 	unsigned int faults;		/* messages in which the lens reports a fault of its own, the last one is in fault[] */
 	unsigned char fault[7];
 	int leaves;			/* it was told to sleep: lens_leaves() */
+	unsigned int focus_moves;	/* 4: it goes to a place, 2: it sweeps, 0: it rests. "focus" is already the place where it goes to (Sony's recording lens2) */
 	unsigned int order_at;		/* when the last order for the focus went out, now_us(). It is on its way while order_size is not 0 */
 	int zoom, zooms;		/* what lens_zoom() was told, and what the motor was told last. 0: rests */
 
@@ -269,6 +270,7 @@ static void lens_heard(struct lens *l, const unsigned char *m, unsigned int leng
 		l->pictures++;
 	} else if (m[3] == 1 && m[5] == 6 && length >= 6 + 11 + 3) {
 		l->focus_flags = p[0];
+		l->focus_moves = p[1];
 		l->focus = two(p + 2);
 		l->focus_far = two(p + 7);
 		l->focus_near = two(p + 9);
@@ -484,8 +486,10 @@ static void lens_speak(struct lens *l, unsigned int sync_at)
 
 		for (unsigned int i = 0; i < l->order_size; i++)	/* [1967c8] */
 			p[n++] = l->order[i];
-		if (l->order_size)
+		if (l->order_size) {
 			l->order_at = now_us();
+			l->focus_moves = 4;	/* that is what its next report will say */
+		}
 		lens_send(l, 1, l->number, p, n);
 		l->order_size = 0;
 		l->turn = 2;

@@ -22,7 +22,9 @@ static void use_cores(unsigned long mask) { }
 #include "../mainline/initramfs/glass.h"
 
 #ifndef ORDER_GONE
-#define ORDER_GONE glass.order_at = now	/* lens.h does that */
+#define ORDER_GONE glass.order_at = now, glass.focus_moves = 4	/* lens.h does that */
+#define LENS_SAYS(x) glass.focus_moves = (x)
+#define MOVES moves_for
 #endif
 
 static double noise(void) { double s = 0; for (int i = 0; i < 12; i++) s += rand() / (double)RAND_MAX; return s - 6; }
@@ -83,6 +85,7 @@ static struct { unsigned int at; double to; } on_the_way[8];
 static unsigned int sent_n, moves;
 static double jitter;	/* ms: serve.c is not always on time */
 static int missed;	/* of 100 orders so many go out a sync later than they could */
+static int moves_for;	/* so many reports still say that the lens moves */
 static int stuck;	/* there are no more pictures */
 
 static double noise_of_pictures = 0.005;
@@ -121,14 +124,19 @@ static void pass(int ms)
 
 			if (v < FAR || v > NEAR)
 				CHECK(0, "sent outside: %u", v);
+			CHECK(!MOVES || focus_hasty || (int)(half_ms - on_the_way[(sent_n - 1) % 8].at) > 200, "sent while the lens still moves");
 			on_the_way[sent_n % 8].at = half_ms + 2 * late;
 			on_the_way[sent_n++ % 8].to = sent_to = v;
 			glass.order_size = 0;
 			ORDER_GONE;
+			moves_for = rand() % 100 < 25 ? 2 : 1;	/* it said so for two syncs in 11 of 15 moves, for three in 4 */
 			moves++;
 		}
-		if (after == 5 && glass.order_size == 0)
+		if (after == 5) {
 			glass.focus = sent_to;
+			LENS_SAYS(moves_for ? 4 : 0);
+			moves_for -= moves_for > 0;
+		}
 		if (glass.zooms != glass.zoom)
 			glass.zooms = glass.zoom;
 		for (unsigned int i = 0; i < 8; i++)	/* the newest order that has reached the lens */
@@ -156,7 +164,7 @@ static void put(int at)
 {
 	glass.focus = at;
 	sent_to = at;
-	sent_n = moves = 0;
+	sent_n = moves = moves_for = 0;
 	memset(on_the_way, 0, sizeof(on_the_way));
 	for (int i = 0; i < 4096; i++)
 		is_at[i] = at;
@@ -625,7 +633,10 @@ int main(void)
 	how_long("50 mm, now and then later", 485, 4096 + 1274, 67, 0, 0.005, 3, 0, 500);
 	jitter = 0, missed = 30;
 	how_long("50 mm, orders miss their turn", 485, 4096 + 1274, 67, 0, 0.005, 3, 0, 600);
-	missed = 0, trusted = 0;
+	missed = 0, focus_hasty = 1;
+	how_long("16 mm, hasty", 165, 4096 + 925, 400, 60, 0.005, 3, 0, 150);
+	how_long("50 mm, hasty", 485, 4096 + 1274, 67, 0, 0.005, 3, 0, 260);
+	focus_hasty = 0, trusted = 0;
 	how_long("16 mm, the first search", 165, 4096 + 925, 400, 0, 0.005, 3, 0, 500);
 	trusted = -20;
 	how_long("50 mm, careful", 485, 4096 + 1274, 67, 0, 0.005, 3, 0, 700);
