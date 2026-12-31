@@ -8,11 +8,11 @@
  *   A press is known by the time when the button went down. The kernel gives each reader the same time, so the app sends it back with what it asks for (KeyEvent.getDownTime()), and both sides know that they mean the same press.
  *
  * All the way down, for one press P. A photo never belongs to two presses, and a press never gets two photos:
- *   NEW      the button went down. May the camera take the photo itself (trigger_may() and trigger_press())?  yes: TAKEN, no: LEFT
+ *   NEW      the button went down. May the camera take the photo itself (trigger_may_not() and trigger_press())?  yes: TAKEN, no: LEFT
  *   TAKEN    photo n was begun with the settings that Android had told last. press[n] is P
  *              Android asks for a photo for P, soon or late:  CLAIMED, order_photo is n, nothing more is taken. What this order says about the settings does not count any more
  *              Android does not ask within a second (the app was busy with something else, or it was ended and is back):  the app sees press[] in each result and asks then. The file waits in the folder. CLAIMED
- *              LIVE_PHOTOS photos later nobody has asked:  the file is replaced. FORGOTTEN
+ *              LIVE_PHOTOS photos later nobody has asked:  the button takes no more, and Android's next photo replaces the file. FORGOTTEN
  *   LEFT     only Android decides, as if this file did not exist. It asks for a photo for P:  a new photo. It does not (a menu used the button, or too many presses came at once):  no photo
  *   Android can be faster than this program, which hears nothing while it takes a photo. That needs no state: Android has the press before it can ask, so the press is there when the order is, and trigger_step() looks at the
  *   orders first. With the order's photo still to be taken, the press is LEFT.
@@ -30,9 +30,8 @@
  *   - Live view was looked at within the last second: app and service live.
  *   - Android has seen all other buttons, clicks and touches before the press. They may have changed the settings, opened a menu or started a movie. After UNSEEN_LONGEST one that it has not seen went elsewhere.
  *   - No other photo waits. Of several presses during one photo the first is the next photo, and for the others the app has its own rules.
- *   - There is room, and nobody loses a file that was not fetched.
+ *   - The file that lies where this one will go was fetched. So there is room, too.
  */
-#include <linux/eventpoll.h>
 #include "../android/camera/shared.h"
 
 #ifndef TRIGGER_FOLDER
@@ -41,6 +40,16 @@
 #define TRIGGER_NAME "keys-gpio"	/* the input device with the shutter button, and the one that press.c makes */
 enum { TRIGGER_HALF = 0x210, TRIGGER_FULL = 212, TRIGGER_DEVICES = 16 };
 enum { UNSEEN_LONGEST = 3000, AHEAD_LONGEST = 3000, LOOKED_AT = 1000 };	/* ms */
+
+/* struct epoll_event. Android's C library has it with other names, and nolibc has not */
+struct trigger_news {
+	unsigned int events;
+	unsigned long long device;
+}
+#ifdef __x86_64__
+__attribute__((packed))
+#endif
+;
 
 static struct trigger {
 	volatile struct live_shared *s;
@@ -53,6 +62,7 @@ static struct trigger {
 	unsigned int focus_press;
 	unsigned int start, stop;		/* what the lens hears as focus_start and focus_stop */
 	int let_go;				/* the next focus_stop waits */
+	unsigned int gone[LIVE_PHOTOS];		/* fetched[], as far as the files are deleted */
 	int ready_to_hear, watched;		/* epoll, and the news about /dev/input */
 	struct { int fd, shutter; unsigned int is; } device[TRIGGER_DEVICES];
 } trigger;
@@ -195,6 +205,22 @@ static void trigger_orders(void)
 	}
 }
 
+/* Files that were fetched. They lie in memory. If the next one with this name is on its way already, it takes the place. */
+static void trigger_tidy(void)
+{
+	volatile struct live_shared *s = trigger.s;
+	char file[60];
+
+	for (unsigned int i = 0; i < LIVE_PHOTOS; i++) {
+		if (s->fetched[i] == trigger.gone[i])
+			continue;
+		trigger.gone[i] = s->fetched[i];
+		snprintf(file, sizeof(file), TRIGGER_FOLDER "/photo-%u.jpg", i);
+		if (!trigger_later(s->photo_wanted + 1, trigger.gone[i] + LIVE_PHOTOS))
+			unlink(file);
+	}
+}
+
 /* A photo is wanted and not taken yet, or an order waits for room */
 static int trigger_busy(void) { return trigger.s->photo_taken != trigger.s->photo_wanted || trigger.s->orders_heard != trigger.s->orders; }
 
@@ -214,7 +240,6 @@ static void trigger_press(int full, unsigned int when)
 	volatile struct live_shared *s = t->s;
 	unsigned int half = t->half ? t->half : when, next = s->photo_wanted + 1;
 	const char *why = trigger_may_not(when);
-	char file[60];
 
 	if (!why && t->ready.armed & ARM_FOCUS && t->focus_press != half) {
 		trigger_focus(half);
@@ -224,9 +249,8 @@ static void trigger_press(int full, unsigned int when)
 	}
 	if (!full)
 		return;
-	snprintf(file, sizeof(file), TRIGGER_FOLDER "/photo-%u.jpg", next % LIVE_PHOTOS);
 	if (!why)
-		why = !(t->ready.armed & ARM_PHOTO) ? "no photo now" : next - s->photo_done > LIVE_PHOTOS ? "no room" : !access(file, F_OK) ? "a file waits" : 0;
+		why = !(t->ready.armed & ARM_PHOTO) ? "no photo now" : next > LIVE_PHOTOS && s->fetched[next % LIVE_PHOTOS] != next - LIVE_PHOTOS ? "a file waits" : 0;
 	if (why) {
 		printf("press %u: left to Android: %s\n", when, why);
 		return;
@@ -279,7 +303,7 @@ static void trigger_open(const char *name)
 	char path[80], is[20] = "";
 	int fd, clock = CLOCK_MONOTONIC, n = 0;
 	struct stat about;
-	struct epoll_event e = { .events = EPOLLIN };
+	struct trigger_news e = { .events = 1 /* EPOLLIN */ };
 
 	snprintf(path, sizeof(path), "/dev/input/%s", name);
 	fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
@@ -299,8 +323,8 @@ static void trigger_open(const char *name)
 	trigger.device[n].fd = fd;
 	trigger.device[n].is = about.st_rdev;
 	trigger.device[n].shutter = !strcmp(is, TRIGGER_NAME);
-	e.data = n;
-	syscall(__NR_epoll_ctl, trigger.ready_to_hear, EPOLL_CTL_ADD, fd, &e);
+	e.device = n;
+	syscall(__NR_epoll_ctl, trigger.ready_to_hear, 1 /* EPOLL_CTL_ADD */, fd, &e);
 }
 
 /* Reads what a device has to say. It is closed when it is gone. */
@@ -321,14 +345,14 @@ static void trigger_read(unsigned int n)
 /* Before the first trigger_step(). shared is filled with zeros and has its magic. */
 static void trigger_begin(volatile struct live_shared *s)
 {
-	struct epoll_event e = { .events = EPOLLIN, .data = TRIGGER_DEVICES };
+	struct trigger_news e = { .events = 1, .device = TRIGGER_DEVICES };
 	char name[20];
 
 	trigger.s = s;
-	trigger.ready_to_hear = syscall(__NR_epoll_create1, EPOLL_CLOEXEC);
+	trigger.ready_to_hear = syscall(__NR_epoll_create1, O_CLOEXEC);
 	trigger.watched = syscall(__NR_inotify_init1, O_NONBLOCK | O_CLOEXEC);
 	syscall(__NR_inotify_add_watch, trigger.watched, "/dev/input", 0x180 /* IN_CREATE | IN_MOVED_TO */);
-	syscall(__NR_epoll_ctl, trigger.ready_to_hear, EPOLL_CTL_ADD, trigger.watched, &e);
+	syscall(__NR_epoll_ctl, trigger.ready_to_hear, 1 /* EPOLL_CTL_ADD */, trigger.watched, &e);
 	for (int i = 0; i < TRIGGER_DEVICES; i++) {
 		snprintf(name, sizeof(name), "event%d", i);
 		trigger_open(name);
@@ -340,7 +364,7 @@ static void trigger_step(void)
 {
 	struct trigger *t = &trigger;
 	volatile struct live_shared *s = t->s;
-	struct epoll_event e[4];
+	struct trigger_news e[4];
 	int count;
 
 	if (s->wanted != t->wanted) {
@@ -349,14 +373,15 @@ static void trigger_step(void)
 	}
 	trigger_asked();
 	trigger_orders();
+	trigger_tidy();
 	count = syscall(__NR_epoll_wait, t->ready_to_hear, e, 4, 0);
 	for (int i = 0; i < count; i++) {
 		static char news[600] __attribute__((aligned(4)));
 		struct { int watch; unsigned int mask, cookie, length; } *one;
 		int got;
 
-		if (e[i].data < TRIGGER_DEVICES) {
-			trigger_read(e[i].data);
+		if (e[i].device < TRIGGER_DEVICES) {
+			trigger_read(e[i].device);
 			continue;
 		}
 		got = read(t->watched, news, sizeof(news));

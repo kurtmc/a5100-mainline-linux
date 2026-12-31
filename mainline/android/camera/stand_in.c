@@ -1,6 +1,6 @@
 /*
  * Plays the camera program in the emulator, where there is no camera: stand_in PHOTO.jpg WIDTH HEIGHT [PICTURES-A-SECOND [SECONDS-FOR-A-FILE [LIGHT [ABLE]]]]
- * Photos are taken while the files of the photos before them are still made, as serve.c does it.
+ * Photos are taken while the files of the photos before them are still made, as serve.c does it. The shutter button works it directly, as the camera (trigger.h). Each photo's picture for Auto Review is violet.
  * Live view is a grey ramp with coloured bars below it and a white bar that moves one step to the right with every picture. The steps are 16 pixels.
  * The scene looks as described if the sensor gets LIGHT us of light at ISO 100 and f/1, and brighter or darker with more or less. Its lamp has 5200 K. Everything is 1 m away, so the picture is only sharp if the lens is set to that.
  * With PHOTO.jpg goes PHOTO.dng, for photos with a raw picture (tools/dng_test.c).
@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -23,6 +24,8 @@
 #include "decide.h"
 #include "../../initramfs/people.h"
 #include "../../initramfs/follow.h"
+#include "../../initramfs/trigger.h"
+#include "../../initramfs/review.h"
 #include "drawn_face.h"
 
 enum { W = 640, H = 360 };
@@ -140,6 +143,19 @@ static void follow(struct live_shared *l, const struct live_wish *w, const unsig
 	l->state.lock = f.number;
 }
 
+static void review(struct live_shared *l, unsigned number)
+{
+	char name[40];
+	unsigned *p = l->ready.armed & ARM_REVIEW && l->photo_wanted == number ? review_new(number, name, sizeof(name)) : 0;
+
+	if (!p)
+		return;
+	for (int i = 0; i < REVIEW_WIDTH * REVIEW_HEIGHT; i++)
+		p[i] = 0xffc04080;
+	review_done(l, p, name);
+	printf("photo %u: to look at\n", number);
+}
+
 int main(int n, char **a)
 {
 	unsigned count = 0, seen = 0, heard = 0, size = LIVE_START + W * H * 2 * LIVE_PICTURES, focus_from = 0, focus_seen = 0, focus_stop = 0, flash_from = 0, finished[LIVE_PHOTOS] = { 0 };
@@ -165,12 +181,19 @@ int main(int n, char **a)
 	l->state.focal = 160;
 	l->magic = LIVE_MAGIC;
 	unlink("/dev/a5100/scene");
-	for (;; usleep(1000000 / rate)) {
+	trigger_begin(l);
+	for (unsigned next = now_ms();; next += 1000 / rate) {
 		struct exposure e;
 		int focal;
 		unsigned at;
-		FILE *scene = fopen("/dev/a5100/scene", "r");
+		FILE *scene;
 
+		for (next = (int)(next - now_ms()) < 0 ? now_ms() : next; ; usleep(4000)) {	/* until it is time for the next picture, or for a photo */
+			trigger_step();
+			if ((int)(now_ms() - next) >= 0 || (l->photo_wanted != l->photo_taken && l->state.focus != FOCUS_SEARCHES && focus_seen == l->wish.focus_start))
+				break;
+		}
+		scene = fopen("/dev/a5100/scene", "r");
 		if (scene) {
 			unsigned light = 0;
 
@@ -210,6 +233,7 @@ int main(int n, char **a)
 			usleep(100000 + amount(e.time));
 			finished[number % LIVE_PHOTOS] = (number > 1 && (int)(before - now_ms()) > 0 ? before : now_ms()) + wait * 1000;
 			l->photo_taken = number;
+			review(l, number);
 		}
 		{
 			struct live_wish old = wish;

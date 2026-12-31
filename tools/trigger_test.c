@@ -19,7 +19,7 @@
 static unsigned int now;	/* ms */
 static int file_there[8];	/* the file in each place */
 static int pretend_clock(int which, struct timespec *t) { t->tv_sec = now / 1000; t->tv_nsec = now % 1000 * 1000000l; return 0; }
-static int pretend_access(const char *file, int how) { return file_there[atoi(strrchr(file, '-') + 1)] ? 0 : -1; }
+static int pretend_unlink(const char *file) { file_there[atoi(strrchr(file, '-') + 1)] = 0; return 0; }
 static struct { const char *why; int times; } left[12];	/* what trigger.h says about the presses that were left to Android */
 static int hear(const char *form, ...)
 {
@@ -40,11 +40,11 @@ static int hear(const char *form, ...)
 	return 0;
 }
 #define clock_gettime pretend_clock
-#define access pretend_access
+#define unlink pretend_unlink
 #define printf hear
 #include "../mainline/initramfs/trigger.h"
 #undef printf
-#undef access
+#undef unlink
 #undef clock_gettime
 
 static struct live_shared shared;
@@ -217,7 +217,7 @@ static void camera_step(void)
 	for (; shared.photo_done != shared.photo_taken && (int)(now - file_at[shared.photo_done + 1]) >= 0; ) {
 		unsigned int n = shared.photo_done + 1;
 
-		if (file_there[n % LIVE_PHOTOS] && (!back || photo[file_there[n % LIVE_PHOTOS]].taken > back))	/* what the app had asked for when it ended is lost, as before */
+		if (file_there[n % LIVE_PHOTOS] && (int)shared.fetched[n % LIVE_PHOTOS] != file_there[n % LIVE_PHOTOS] && (!back || photo[file_there[n % LIVE_PHOTOS]].taken > back))	/* what the app had asked for when it ended is lost, as before */
 			bad("a file is lost", n, file_there[n % LIVE_PHOTOS]);
 		file_there[n % LIVE_PHOTOS] = n;
 		shared.photo_done = n;
@@ -230,7 +230,8 @@ static void camera_step(void)
 		if ((int)(now - fetched_at) >= 0) {
 			if (file_there[n % LIVE_PHOTOS] != (int)n && photo[n].taken > back)
 				bad("a file is not there", n, file_there[n % LIVE_PHOTOS]);
-			file_there[n % LIVE_PHOTOS] = fetched_at = 0;
+			shared.fetched[n % LIVE_PHOTOS] = n;
+			fetched_at = 0;
 			app.saved++;
 		}
 	}
@@ -328,11 +329,20 @@ static void seldom(void)
 	trigger_event(1, 1, TRIGGER_FULL, 1, now);
 	if (shared.photo_wanted != LIVE_PHOTOS)
 		bad("the button takes the place of a file", shared.photo_wanted, 1);
-	file_there[1] = 0;
+	shared.fetched[1] = 1;
+	trigger_step();
+	if (file_there[1])
+		bad("the file stays", 1, 0);
 	now += 10;
 	trigger_event(1, 1, TRIGGER_FULL, 1, now);
 	if (shared.photo_wanted != LIVE_PHOTOS + 1 || shared.press[1] != now)
 		bad("the button does not work when the file is gone", shared.photo_wanted, shared.press[1]);
+	file_there[2] = LIVE_PHOTOS + 2;	/* the service says late that it has read the one before */
+	shared.photo_wanted = LIVE_PHOTOS + 2;
+	shared.fetched[2] = 2;
+	trigger_step();
+	if (!file_there[2])
+		bad("a file is deleted that nobody has read", LIVE_PHOTOS + 2, 0);
 
 	begin();	/* the settings of the photo */
 	app.wish.hold = HOLD_WHITE;

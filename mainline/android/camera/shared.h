@@ -127,6 +127,7 @@ struct live_shared {
 	volatile struct live_ready ready;
 	volatile struct live_order order[LIVE_PHOTOS];	/* number k has [k % LIVE_PHOTOS] */
 	volatile unsigned int orders;		/* one more for each, after it was filled in. Never more than LIVE_PHOTOS above orders_heard */
+	volatile unsigned int fetched[LIVE_PHOTOS];	/* [n % LIVE_PHOTOS] is n when nobody needs the file of number n any more. The camera program deletes it: the service may not */
 	/* The camera program answers. */
 	volatile unsigned int orders_heard;	/* the last one that has become a photo .. */
 	volatile unsigned int order_photo[LIVE_PHOTOS];	/* .. with this number */
