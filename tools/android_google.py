@@ -2,7 +2,7 @@
 """Google's part of Android as one more image for the memory card: android_google.py PHOTOS.apk OUT.erofs
 
 mainline/android/boot.sh lays it over the system image, which stays as it is. So a camera has Google Photos while google.erofs is on its card, and does not have it without.
-mainline/android/google-files.txt says which files of the GAPPS image (vendor/android/gapps/system.img) go into it, and mainline/android/google-own has files of ours, in the folders of the system image.
+mainline/android/google-files.txt says which files of the GAPPS image (vendor/android/gapps/system.img) go into it. Nothing in it answers for the user: Google Photos asks for its permissions itself.
 Google's files stay as they are, to the last byte: after the image is made, each one is read back and compared with where it came from. The programs in them use NEON, so the camera's kernel has to imitate it (mainline/neon).
 The compiled Java code beside them is made here, as for all other apps (android_dex.py). Without it Android compiles each of these apps at the first start, before the home screen comes."""
 import concurrent.futures, filecmp, hashlib, os, shutil, subprocess, sys, tarfile, tempfile, zipfile
@@ -71,7 +71,7 @@ def main():
     photos, out = sys.argv[1:3]
     collect(photos)
     compiled()
-    files = {**tree(dex.GOOGLE), **tree(COMPILED), **tree(A + "/google-own")}
+    files = {**tree(dex.GOOGLE), **tree(COMPILED)}
     with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(out))) as t:
         maker = subprocess.Popen(["mkfs.erofs", "--quiet", "--tar=f", "-zlz4hc,12", "-C", "16384", "-Eztailpacking,fragments", "-T1230768000", "--all-time", out + ".new"], stdin=subprocess.PIPE)
         with tarfile.open(fileobj=maker.stdin, mode="w|", format=tarfile.PAX_FORMAT, bufsize=1 << 20) as tar:
