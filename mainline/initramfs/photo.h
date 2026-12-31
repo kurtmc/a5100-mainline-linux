@@ -20,6 +20,7 @@ static struct list list_from(const char *dir, const char *name)
 static void photo_prepare(struct photo_lists *p, const char *dir)
 {
 	char path[200];
+	int strips = 0;
 
 	p->capture = list_from(dir, "capture.ops");
 	snprintf(path, sizeof(path), "%s/shutter.ops", dir);
@@ -27,6 +28,8 @@ static void photo_prepare(struct photo_lists *p, const char *dir)
 		p->shutter = list_load(path);
 	p->develop = list_from(dir, "develop.ops");
 	p->back = list_from(dir, "back.ops");
+	for (unsigned int i = 0; i < p->develop.count; i++)
+		strips += p->develop.op[i].kind == MARK && p->develop.op[i].value == STRIP_BEGINS;
 	for (unsigned int i = 0; i < p->back.count; i++) {
 		const struct op *o = &p->back.op[i];
 
@@ -37,7 +40,7 @@ static void photo_prepare(struct photo_lists *p, const char *dir)
 			p->back.count = i;
 		}
 	}
-	if (!p->develops || !p->fix.count || p->back.last_wait >= p->back.count)
+	if (strips != 3 || !p->develops || !p->fix.count || p->back.last_wait >= p->back.count)
 		stop("the photo's lists are too old", p->develops, p->fix.count);
 	snprintf(path, sizeof(path), "%s/table.bin", dir);
 	if (load_file(TABLE, path) != 3 * 0x2760)
@@ -84,7 +87,17 @@ static struct {
 	struct white white;
 } coming;
 
-/* The marks in shutter.ops. The first part of the talk can be over before the list begins. */
+static unsigned int strip_begun;	/* now_us(), or 0 between the strips of the development */
+
+static int strip_call(int begins)
+{
+	if (begins && converting)	/* see STRIP_SAFE */
+		return 1;
+	strip_begun = begins ? now_us() | 1 : 0;
+	return 0;
+}
+
+/* The marks in shutter.ops and develop.ops. The first part of the talk can be over before the list begins. */
 static int shutter_call(unsigned int what)
 {
 	static unsigned int begin;
@@ -120,6 +133,10 @@ static int shutter_call(unsigned int what)
 		r = shutter_talk(&shutter);
 		r = r ? r : shutter_end(&shutter);
 		break;
+	case STRIP_BEGINS - CALLS:
+	case STRIP_ENDS - CALLS:
+		r = strip_call(what == STRIP_BEGINS);
+		break;
 	}
 	return r;
 }
@@ -128,6 +145,8 @@ static int shutter_call(unsigned int what)
 #define shutter_call sim_call	/* liveview_sim.h has no power chip: the light takes no time */
 static int sim_call(unsigned int what)
 {
+	if (what >= STRIP_BEGINS)
+		return strip_call(what == STRIP_BEGINS);
 	shutter.next = -1;
 	if (what == CALLS + 1)
 		photo_times.light = photo_times.dark = now_us();
@@ -198,6 +217,7 @@ static void develop_begin(const struct photo_lists *p, int failed)
 static void develop_over(void)
 {
 	developing.over = 1;
+	strip_begun = 0;
 	photo_times.developed = now_us();
 	if (play_talks || developing.list.failed)
 		player_tell(&developing.list);
@@ -209,9 +229,11 @@ static void develop_over(void)
 }
 
 /*
- * Does a part of the development, 0.1 ms at most. Returns 1 as long as the raw engine must not correct a picture: in the three developments that were recorded no correction ran before the first pass
- * over the raw picture was over, and all of them had live view's corrections after it. Before its first one the engine needs the end of back.ops.
+ * Does a part of the development, 0.1 ms at most, and says what live view must not start now.
+ * The correction: in the three developments that were recorded none ran before the first pass over the raw picture was over, and all of them had live view's corrections after it. Before its first one the engine needs the end of back.ops.
+ * The converter: it ran beside the strips, but never when one began or ended. It needs 4.5 ms and the shortest strip 41.7 ms. So a strip waits for it, and in the last part of a strip it waits for the end.
  */
+#define STRIP_SAFE 36000
 static int develop_step(void)
 {
 	struct player *p = &developing.list;
@@ -229,7 +251,22 @@ static int develop_step(void)
 	}
 	if (developing.over && developing.fixed)
 		developing.lists = 0;
-	return !developing.fixed;
+	return (developing.fixed ? 0 : NO_CORRECTION) | (strip_begun && now_us() - strip_begun > STRIP_SAFE ? NO_CONVERTER : 0);
+}
+
+/* How long the program can sleep: live view and the development need nothing. While the development waits for a unit of the hardware it looks every 0.2 ms. */
+static unsigned int photo_free(const struct live *l)
+{
+	const struct player *p = developing.over ? &developing.fix : &developing.list;
+	unsigned int rest = cycle_free(&l->c), due;
+
+	if (!developing.lists || !p->list || p->next >= p->list->count)
+		return developing.lists ? 0 : rest;
+	due = player_rest(p);
+	if (!due && p->list->op[p->next].kind != WAIT && p->list->op[p->next].kind != CLEAR)
+		return 0;
+	due = due < 200 ? 200 : due;
+	return rest < due ? rest : due;
 }
 
 /*
@@ -280,6 +317,8 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 	request();
 	photo_times.dark = photo_times.light = photo_times.developed = 0;
 	failed = !!photo_capture(coming.capture);
+	if (!photo_times.dark)
+		photo_times.dark = photo_times.light = now_us();	/* it did not come so far */
 	while (photo_file.free && !photo_file.free() && now_us() - photo_times.dark < PLACE_WAITS)
 		usleep(300);
 	if (!(photo_together & TOGETHER_BACK)) {
@@ -302,6 +341,7 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 		player_tell(&back);
 	if (!begun)
 		develop_begin(p, failed);
+	develop_step();		/* without a picture it is over at once, and serve.c waits for the process that hears it */
 	developing.back = 1;
 	while (!beside && photo_develops())
 		develop_step();

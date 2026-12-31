@@ -6,7 +6,7 @@
  * LIGHT=US: the small colour picture is as bright as the one in the memory when the sensor gets this much light, and changes with its square root. Without it the light changes nothing.
  * WHITE=RED,BLUE: the scene is as grey as in the memory with these gains, and has more red or blue with higher ones.
  * A full-size photo is only its order here: the capture at a time when live view rests, and live view may touch nothing before the way back is over. The waits in its lists end when they did in the recording, only the syncs are those of this camera.
- * No correction while the first pass over the raw picture runs, and none before the end of back.ops. The developed picture is in the memory from the start. NOPHOTO, NODEVELOP: the capture, the development fails.
+ * No correction while the first pass over the raw picture runs, and none before the end of back.ops. The developed picture is in the memory from the start. NOPHOTO, NODEVELOP, NOBACK: the capture, the development, the way back fails.
  * WRONG: these two rules do not count, to see whether tools/still_overlap.py finds it.
  * TRACE=FILE: all writes, for tools/still_overlap.py: time in us, what it belongs to (0 live view, 1 capture, 10 development, 20 way back, 21 its end), bytes, address, value.
  */
@@ -204,7 +204,7 @@ static int sim_op_true(unsigned int what, unsigned int a, unsigned int v, int se
 {
 	if (a == 0xf3c30004)
 		return ((*reg(a) & v) != 0) == set;
-	return !(what == 1 && getenv("NOPHOTO")) && !(what == 10 && getenv("NODEVELOP"));
+	return !(what == 1 && getenv("NOPHOTO")) && !(what == 10 && getenv("NODEVELOP")) && !(what == 20 && getenv("NOBACK"));
 }
 
 static void wr(unsigned int a, unsigned int v)

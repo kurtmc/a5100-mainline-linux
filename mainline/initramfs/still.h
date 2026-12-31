@@ -114,8 +114,8 @@ static struct list list_load(const char *path)
 /* Marks in capture.ops and shutter.ops: the value after it is one that the light changes. */
 enum { GAIN_LOW = 100, GAIN_HIGH, CURTAIN_LINE, LATER };
 enum { SHUTTER_LOW = 104, SHUTTER_HIGH };	/* in back.ops: how long live view's first picture gets light, as the gain above */
-/* Marks in shutter.ops: the list waits there for a function, play_call, and its own times go on after it. */
-enum { CALLS = 200 };
+/* Marks in shutter.ops and develop.ops: the list waits there for a function, play_call, and its own times go on after it. Those of a strip can do without. */
+enum { CALLS = 200, STRIP_BEGINS = CALLS + 6, STRIP_ENDS };
 static int (*play_call)(unsigned int what);	/* 0: go on, 1: ask again, -1: it did not work */
 #define PHOTO_LONG	80000	/* us of light if the front curtain starts at its first line */
 #define PHOTO_LINE	16	/* us */
@@ -268,7 +268,7 @@ static int player_step(struct player *p, unsigned int most)
 			int more = 0;
 
 			if (o->value >= CALLS && !p->failed) {
-				more = play_call ? play_call(o->value) : -1;
+				more = play_call ? play_call(o->value) : o->value < STRIP_BEGINS ? -1 : 0;
 				if (more > 0)
 					return 1;
 				if (more < 0) {

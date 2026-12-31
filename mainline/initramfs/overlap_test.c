@@ -82,6 +82,15 @@ static void talk_seen(unsigned int a, unsigned int v)
 
 static int place_is_free(void) { return (int)(now_us() - busy_until_us) >= 0; }
 
+static volatile int answer;	/* what the process hears that makes the file: 1 there is a picture, 2 there is none */
+static int files;
+
+static void file_begins(void)
+{
+	answer = 0;
+	files++;
+}
+
 static void ca_begins(void)
 {
 	light_from = light_to = dark_said = 0;
@@ -100,7 +109,6 @@ int main(int argc, char **argv)
 	static struct exif details;
 	int waits = 0, bad = 0, status;
 
-
 	if (argc < 6)
 		return 2;
 	photo_together = atoi(argv[2]);
@@ -114,6 +122,8 @@ int main(int argc, char **argv)
 	l.copy = copies;
 	photo_beside = 1;
 	photo_file.free = place_is_free;
+	photo_file.begin = file_begins;
+	photo_file.done = &answer;
 	live_begin(&l);
 	while (n < photos || waits || now_us() < end) {
 		unsigned int ready = live_step(&l);
@@ -121,12 +131,21 @@ int main(int argc, char **argv)
 		if (ready && waits && !view)
 			view = now_us();
 		if (waits && view && !photo_develops()) {
+			if (answer != (getenv("NOPHOTO") || getenv("NODEVELOP") ? 2 : 1) || files != (int)n) {
+				(printf)("the file's process heard %d, and %d of them began for %u photos\n", answer, files, n);
+				bad++;
+			}
 			(printf)("times: order %u, light %u, dark %u, live view %u, developed %u\n", order / 1000, (photo_times.light - order) / 1000, (photo_times.dark - order) / 1000, (view - order) / 1000, (photo_times.developed - order) / 1000);
 			waits = 0;
 			end = now_us() + 300000;
 		}
-		if (n == photos || waits || now_us() < strtoul(argv[5 + n], 0, 10) * 1000 || l.corrected < 20 || (n && l.corrected - since < 3))
+		if (n == photos || waits || now_us() < strtoul(argv[5 + n], 0, 10) * 1000 || l.corrected < 20 || (n && l.corrected - since < 3)) {
+			unsigned int rest = photo_free(&l);	/* as serve.c */
+
+			if (rest > 100)
+				usleep(rest < 1000 ? rest : 1000);
 			continue;
+		}
 		n++;
 		order = now_us();
 		busy_until_us = order + atoi(argv[4]) * 1000;
@@ -138,7 +157,9 @@ int main(int argc, char **argv)
 		talk = coming.us;	/* the power chip closes the shutter after that */
 		asks_now = asks_of(talk);
 		status = photo_take_automatic(&l, &lists, &wish, &details);
-		bad += !!status || step != CA_PLAIN || is_high(S2REQ) || is_high(READY) || is_high(READS);
+		if (status & 3 && !answer)	/* serve.c waits for that process now */
+			bad += (printf)("photo %u did not work, and its process waits for ever\n", n);
+		bad += (!!status && !getenv("NOPHOTO") && !getenv("NOBACK")) || step != CA_PLAIN || is_high(S2REQ) || is_high(READY) || is_high(READS);
 		since = l.corrected;
 		view = 0;
 		waits = 1;

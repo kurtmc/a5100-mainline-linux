@@ -64,7 +64,7 @@ GAIN, FRONT, LATER, SHUTTER = 100, 102, 103, 104  # marks for photo_light() in m
 CURTAIN, READOUT = (0xfc0a1b90, 0xfc0a1c10), 863  # the time from one line to the next of the electronic front curtain, in clocks of 54 MHz, minus one. With 864 it is a clock slower than the readout, and where its pulses meet the readout a photo has a thin bright and a thin dark line, again after 864 lines
 AT_ONCE = {0xf3120208: 1, 0xf3120258: 0}  # start modes of the frame generator (181a5a): 1, 0 at once, 0, 1 with a signal from outside
 FRONT_ON, FRONT_LINE = 0xfc0a1b80, 0xfc0a1b84  # the front curtain: on, and in the lower half the line of its frame at which it starts
-BEGIN, LIGHT, READ, END, TALKED, DARK = range(200, 206)  # marks: shutter_begin() and so on. TALKED: the first part of the talk is over
+BEGIN, LIGHT, READ, END, TALKED, DARK, STRIP, STRIP_END = range(200, 208)  # marks: shutter_begin() and so on. TALKED: the first part of the talk is over
 def capture(w, names, mechanical=False):
     """Two frames of the sensor: the electronic front curtain, which lets the lines collect light one after the other, and the picture.
     Sony's curtain is as fast as the mechanical one that ends the light, 5 ms. Without that one the light ends when a line is read, so here the curtain is as slow as the readout.
@@ -113,7 +113,7 @@ def back(w, names):
     changes = {i: GAIN + k for i, k in gains(l)}; changes.update({i: SHUTTER + k for i, k in times(l) if (l[i - k][3], l[i - k + 1][3]) != (1, 0)}); assert len(changes) == 24 + 4, changes  # the first message has no time
     return [y for i, x in enumerate(l) for y in ([(MARK, x[1], 0, changes[i]), x] if i in changes else [x])]
 def develop(w, names, first=(149.0, 380.3), pause=False):
-    """The three strips of the first photo. Mark 15: the first pass over the raw picture is over.
+    """The three strips of the first photo. Mark 15: the first pass over the raw picture is over. STRIP and STRIP_END: live view's converter must not be at work then (photo.h).
     pause: in this photo Sony's software computed for 33 ms between that and the first strip, without a write. In the second photo of the recording the strip began 20 ms after the pass and not 43, so here it does, too."""
     strip = {names.get(int(t), '%x' % t) for t in np.unique(w['task'][(w['at'] == 0xf38912a0) & (w['us'] < first[1] * 1000)])}; skip = lambda r: int(r['at']) == 0xf3100038
     out = ops(w, names, *first, DEVELOP, {'liro-kliro_115'} | strip, skip)
@@ -123,6 +123,8 @@ def develop(w, names, first=(149.0, 380.3), pause=False):
     out = [(MARK, out[0][1], 0, 10)] + out; us, i = max((y[1] - x[1], i) for i, (x, y) in enumerate(zip(out, out[1:]), 1) if passed < i < passed + 60); begun = lambda after: float(w['us'][(w['us'] > after) & (w['at'] == 0xf3891200) & (w['value'] & 1 == 1)][0]) - after
     less = begun(197600) - begun(494070); assert 32000 < us < 34000 and 23000 < less < 24000, (us, less)
     if not pause: out[i:] = shift(out[i:], -less)
+    begins = [i for i, x in enumerate(out) if x[0] == 4 and x[2] == 0xf3891200 and x[3] & 1]; ends = [i + 1 for i, x in enumerate(out) if x[0] == 4 and x[2:] == (0xf3100048, 0x2000000)][1:]; assert len(begins) == len(ends) == 3 and all(b < e for b, e in zip(begins, ends))
+    for b, e in reversed(list(zip(begins, ends))): out.insert(e, (MARK, out[e - 1][1], 0, STRIP_END)); out.insert(b, (MARK, out[b][1], 0, STRIP))
     return out + [(MARK, out[-1][1], 0, 14)]
 def save(path, l):
     start = l[0][1]; open(path, 'wb').write(b''.join(struct.pack('<4I', k, int(t - start), a, v) for k, t, a, v in l))
