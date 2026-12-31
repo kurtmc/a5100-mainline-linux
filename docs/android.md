@@ -43,7 +43,7 @@ What brought it, roughly in the order of the gain:
 
 **Not solved:** with the kernel of 31 December the camera stopped twice in two sessions. Once it was 23 minutes after the start, when the lens was started again. The other time it was one or two seconds after Android was up, and the watchdog restarted it into Sony's software. The cause is not known.
 
-**After a stop.** The kernel keeps its log and its last steps in 1 MB of memory at 0xbb800000 (`mainline/mach/recorder.c`), which is meant to outlive a restart. `tools/recorder.py` reads a copy of it. After a panic the camera restarts after 5 s, after a standstill the watchdog does it after up to 90 s. In the emulator the record survives both, and it has not been tried on the camera yet.
+**After a stop.** The kernel keeps its log and its last steps in 1 MB of memory at 0xbb800000 (`mainline/mach/recorder.c`), which is meant to outlive a restart. `tools/recorder.py` reads a copy of it. After a panic the camera restarts after 5 s, after a standstill the watchdog does it after up to 90 s. In the emulator the record survives both, and it has not been tried on the camera yet. If the camera takes no commands any more but its USB still answers, `tools/usb_restart.py` makes the kernel write down what every thread and timer does, and restarts it.
 
 An emulated machine cannot tell how fast the camera is. `tools/perf` counts instructions and memory accesses there and works out the time with prices that were measured on the camera.
 

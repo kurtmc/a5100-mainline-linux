@@ -16,8 +16,10 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/recorder.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
+#include <linux/usb/cdc.h>
 #include <linux/usb/ch9.h>
 #include <linux/usb/gadget.h>
 
@@ -114,6 +116,7 @@ struct hdc_udc {
 	enum ep0_stage stage;
 	struct hdc_req reply;	/* for requests answered here */
 	__le16 reply_data;
+	unsigned int asked;	/* changes of the serial line so far, see restart_asked() */
 };
 
 #define to_ep(e)	container_of(e, struct hdc_ep, ep)
@@ -367,6 +370,25 @@ static bool ep0_standard(struct hdc_udc *udc, const struct usb_ctrlrequest *ctrl
 	}
 }
 
+/*
+ * The camera can stop so that no thread goes on, but this driver's interrupt does. tools/usb_restart.py then sets a serial line to RTS without DTR and back to nothing, four times
+ * in turn. No program does that by itself: opening a line sets both, closing it none.
+ */
+static bool restart_asked(struct hdc_udc *udc, const struct usb_ctrlrequest *ctrl)
+{
+	unsigned int lines = le16_to_cpu(ctrl->wValue);
+
+	if (ctrl->bRequestType != (USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE) || ctrl->bRequest != USB_CDC_REQ_SET_CONTROL_LINE_STATE)
+		return false;
+	if (lines == USB_CDC_CTRL_RTS)
+		udc->asked |= 1;
+	else if (lines)
+		udc->asked = 0;
+	else if (udc->asked & 1)
+		udc->asked++;
+	return udc->asked == 8;
+}
+
 static void ep0_setup(struct hdc_udc *udc)
 {
 	struct hdc_ep *ep = &udc->eps[0];
@@ -385,6 +407,11 @@ static void ep0_setup(struct hdc_udc *udc)
 		udc->stage = ctrl.bRequestType & USB_DIR_IN ? EP0_DATA_IN : EP0_DATA_OUT;
 	if (ep0_standard(udc, &ctrl))
 		return;
+	if (restart_asked(udc, &ctrl)) {
+		spin_unlock(&udc->lock);
+		recorder_asked();
+		spin_lock(&udc->lock);
+	}
 	if (!udc->driver)
 		return ep0_stall(udc);
 	spin_unlock(&udc->lock);

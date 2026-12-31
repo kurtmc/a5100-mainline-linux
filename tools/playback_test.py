@@ -83,7 +83,7 @@ class Machine:
         self.user("content call --uri content://media --method scan_volume --arg external_primary")
 
     def fill(self, name, path):
-        self.host(f"wget -q -O - http://10.0.2.2:{self.server.server_port}/{name} > {path}")
+        self.host(f"wget -q -O - http://10.0.2.2:{self.server.server_port}/{name} > {path}; chown 1023:1023 {path}; chmod 660 {path}")  # Android writes into it when a photo is rotated
 
     def keep_log(self, name):
         """What Android said until this case failed, for whoever looks for the reason."""
@@ -216,8 +216,8 @@ def moves(m):
 def display(m):
     """The up button: facts, then the histogram with the white part blinking, then only the picture."""
     m.start()
-    facts = m.see(every(shows("cyan"), strips), "strips with facts above and below")
-    facts.save(f"{a.ROOT}/playback-facts.png")
+    sharp_edge = lambda s: near(s, 317, 90, COLOURS["cyan"]) and near(s, 323, 90, GREY)  # not the small picture that comes first
+    facts = m.see(every(shows("cyan"), strips, sharp_edge), "strips with facts above and below")
     m.keys("up")
     histogram = lambda s: near(s, 100, 60, COLOURS["cyan"]) and near(s, 400, 8, (40, 40, 40)) and near(s, 300, 300, BLACK)
     m.see(every(histogram, lambda s: near(s, 300, 200, WHITE)), "the histogram")

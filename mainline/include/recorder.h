@@ -24,6 +24,7 @@ struct recorder_event { u32 when, what, a, b; };	/* what: running number << 16 |
 #if defined(CONFIG_ARCH_CXD90014) && defined(CONFIG_TRACEPOINTS)
 extern u32 __iomem *recorder_traps;		/* one word for each processor: where the program is whose instruction the kernel does, or 0 */
 void recorder_note(unsigned int kind, u32 a, u32 b);
+void recorder_asked(void);	/* writes down what everybody does, and restarts the camera */
 
 static inline void recorder_trap(u32 pc)
 {
@@ -34,6 +35,7 @@ static inline void recorder_trap(u32 pc)
 }
 #else
 static inline void recorder_note(unsigned int kind, u32 a, u32 b) {}
+static inline void recorder_asked(void) {}
 static inline void recorder_trap(u32 pc) {}
 #endif
 #endif

@@ -10,8 +10,11 @@
  * recorder.on=0 on the command line: nothing of this. recorder.traps=0: not the traps, which are the most frequent.
  * /sys/module/recorder/parameters/fed: init.sh writes to it whenever it feeds the watchdog. After 45 s without that the memory, the threads that wait and all processors go into
  * the log, because at 90 s the camera restarts.
+ * recorder_asked() is for a camera whose threads do not go on any more, but whose USB still takes requests: tools/usb_restart.py asks for it (drivers/usb/gadget/udc). Writing to
+ * /sys/module/recorder/parameters/ask does the same.
  */
 #include <linux/atomic.h>
+#include <linux/hrtimer.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/mm.h>
@@ -21,6 +24,7 @@
 #include <linux/nmi.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/reboot.h>
 #include <linux/recorder.h>
 #include <linux/sched/clock.h>
 #include <linux/sched/debug.h>
@@ -164,10 +168,34 @@ static unsigned long vm_events(enum vm_event_item item)	/* all_vm_events() may s
 	return sum;
 }
 
+static void processors(void)
+{
+	int cpu;
+
+	for_each_online_cpu(cpu) {
+		struct task_struct *t = cpu_curr_snapshot(cpu);
+
+		pr_warn("recorder: processor %d has %s, %d\n", cpu, t->comm, t->pid);
+	}
+}
+
+/* Can come in an interrupt, and when the clock stands still: nothing here waits for time to pass. That is why the other processors are not asked for their stacks. */
+void recorder_asked(void)
+{
+	u64 then = local_clock();
+
+	for (u32 i = 0; i < 1000000; i++)
+		cpu_relax();
+	pr_warn("recorder: asked. A million rounds take %llu ns, jiffies %lu\n", local_clock() - then, jiffies);
+	processors();
+	sysrq_timer_list_show();
+	show_state_filter(nr_threads > 300 ? TASK_UNINTERRUPTIBLE : 0);	/* Android's 1500 would push everything else out of the log */
+	do_kernel_restart(NULL);
+}
+
 static void beat_now(struct timer_list *timer)
 {
 	char text[160];
-	int cpu;
 
 	mod_timer(timer, jiffies + num_possible_cpus() * HZ);
 	line(text, scnprintf(text, sizeof(text), "beat: free %lu available %ld swap %ld MB, runs %u waits %u, in %lu out %lu MB, faults %lu, fed %lu s ago", global_zone_page_state(NR_FREE_PAGES) >> 8,
@@ -180,11 +208,7 @@ static void beat_now(struct timer_list *timer)
 		return;
 	late = true;
 	pr_warn("recorder: nobody has fed the watchdog for 45 s\n");
-	for_each_online_cpu(cpu) {
-		struct task_struct *t = cpu_curr_snapshot(cpu);
-
-		pr_warn("recorder: processor %d has %s, %d\n", cpu, t->comm, t->pid);
-	}
+	processors();
 	show_mem();
 	trigger_all_cpu_backtrace();
 	show_state_filter(TASK_UNINTERRUPTIBLE);
@@ -198,6 +222,14 @@ static int fed_set(const char *text, const struct kernel_param *kp)
 }
 static const struct kernel_param_ops fed_ops = { .flags = KERNEL_PARAM_OPS_FL_NOARG, .set = fed_set };
 module_param_cb(fed, &fed_ops, NULL, 0200);
+
+static int ask_set(const char *text, const struct kernel_param *kp)
+{
+	recorder_asked();
+	return 0;
+}
+static const struct kernel_param_ops ask_ops = { .flags = KERNEL_PARAM_OPS_FL_NOARG, .set = ask_set };
+module_param_cb(ask, &ask_ops, NULL, 0200);
 
 static int __init recorder_begin(void)
 {
