@@ -85,6 +85,11 @@ class Machine:
     def fill(self, name, path):
         self.host(f"wget -q -O - http://10.0.2.2:{self.server.server_port}/{name} > {path}")
 
+    def keep_log(self, name):
+        """What Android said until this case failed, for whoever looks for the reason."""
+        with open(f"{a.ROOT}/playback-{self.name}-{name}-{time.strftime('%H%M')}.log", "w") as f:
+            f.write(self.host(f"/usr/bin/nsenter -t {a.INIT} -r -m -p -i -u /system/bin/logcat -d -v time -b all -t 3000"))
+
     def look(self):
         path = f"{self.folder}/screen.png"
         subprocess.run([sys.executable, f"{HERE}/android_shell.py", self.name, "screen", path], timeout=30, check=True, stdout=subprocess.DEVNULL)
@@ -487,5 +492,6 @@ if __name__ == "__main__":
             bad += 1
             m.fresh = False
             print("BAD ", name, e, flush=True)
+            m.keep_log(name)
     print(f"{len(names) - bad} of {len(names)} good")
     sys.exit(bad > 0)
