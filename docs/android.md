@@ -6,15 +6,32 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 |---|---|
 | Start | about a minute from the start script to the home screen, see [How fast it is](#how-fast-it-is) |
 | Touch, home screen, Settings, Files, Gallery | work |
-| Camera app of this repository | works, see [The camera app](#the-camera-app). A photo begins 0.2 to 0.6 s after the shutter button is pressed, its 24 megapixel file is ready about 2 s later |
+| Camera app of this repository | works, see [The camera app](#the-camera-app). A photo begins 0.08 s after the shutter button is pressed if the focus is still right, 0.3 s if the lens has to search. Its 24 megapixel file is ready about 3 s after the press |
 | Photo viewer of this repository ("Playback") | works |
-| The camera's buttons | the shutter button works everywhere, also from the home screen and while the app sleeps. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
+| The camera's buttons | the shutter button works the camera directly while the camera app shows live view, and Android gets the photo afterwards ([The shutter button](#the-shutter-button)). It works everywhere, also from the home screen and while the app sleeps. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
 | Wi-Fi | Android's own settings page finds networks on the camera. Joining one with a password works in the emulator, not tried on the camera yet |
-| Google Play services and Google Photos | not on the camera yet. In the emulator Google Photos opens, signing in fails |
+| Google Play services and Google Photos | installed on the camera since 1 January 2027, nobody has signed in yet. Google's services keep the processors busy for more than half an hour after their first start, work on that goes on |
 | Sound | the driver works on the camera. Android's beeps, volume and microphones ran in the emulator only |
 | Videos | play in the emulator, with sound |
 | Flash | not yet |
 | Sleep | the camera app stops live view and blackens the screen, the camera itself stays on |
+
+## The shutter button
+
+In the camera app the program that drives the camera (`mainline/initramfs/serve.c` with `trigger.h`) hears the button itself. It focuses and takes the photo without asking Android, which hears of it afterwards. In a menu, in playback or in another app the button goes through Android.
+
+Measured on the camera on 1 January 2027 with presses made by software, which hold the button half way for 70 ms. Times in ms after the half press, medians with the range, from the log of the camera program:
+
+| | before | after | presses |
+|---|---|---|---|
+| Photo begins, the focus is still right | 242 (229 to 331), the button through Android | 78 (72 to 131) | 10 |
+| Photo begins, the lens has to search | 796 (267 to 1421), some without a search | 287 (244 to 538) | 15 |
+| Live view is back, no search | 1286 (761 to 1892), some with a search | 312 (297 to 335) | 10 |
+| Photo begins, all processors busy | not measured | 76 (73 to 214) | 10 |
+
+The light falls 17 to 50 ms after the photo begins. A test of Sony's software by Imaging Resource found 235 ms from the press to the photo with autofocus, 21 ms after a half press. In a row of five photos they are 0.55 to 0.75 s apart. The presses by software go around the driver of the real button (`mainline/drivers/ilce5100-keys.c`), which looks every 4 ms.
+
+Whether photos are whole has to be seen in the photos: the first version of this gave the right number of files, no error, and four bands of noise in each photo (`docs/hardware.md`, "Each picture on its way between two units needs a link of its own").
 
 ## How fast it is
 

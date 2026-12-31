@@ -36,6 +36,7 @@ Addresses are physical. "Measured" means seen on a camera, "traced" means read f
 ## Buttons
 
 Most buttons are resistor ladders on converter 1 (0xf2407000), channels 0, 1 and 3. The values are in the device tree.
+The shutter button (half and full) and the movie button are pins. `ilce5100-keys.c` reads them every 4 ms from a timer interrupt: two equal looks make a press, ten a release.
 Menu, playback, the switch of the raised flash and the battery level come from the power chip, `front-cxd90014.c`. The wheel is a counter of the main chip at 0xf2404000 +0x14, 4 counts for each click, upwards when it turns clockwise. All of this was pressed and turned by hand on 30 December 2026, 10 clicks each way without a lost one. The flash button is mechanical: the flash pops up with the camera off, too. The bit says that the flash is up. It was on for 4 s until the flash was pushed down, the other buttons for about 0.4 s.
 
 ## Touch panel
