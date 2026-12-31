@@ -21,6 +21,10 @@ static void port_wr(unsigned int r, unsigned int v) { }
 static void use_cores(unsigned long mask) { }
 #include "../mainline/initramfs/glass.h"
 
+#ifndef ORDER_GONE
+#define ORDER_GONE glass.order_at = now	/* lens.h does that */
+#endif
+
 static double noise(void) { double s = 0; for (int i = 0; i < 12; i++) s += rand() / (double)RAND_MAX; return s - 6; }
 
 /* The lens, the pictures, and what glass_work() does about them */
@@ -34,12 +38,13 @@ static double peak;	/* where the subject is sharp */
 static double behind;	/* 0, or where the background is sharp: then the picture has 15 windows, and the subject is only in the three of "front" */
 static const unsigned int front = 7 << 6;
 static int one;		/* there is a face, and only it counts */
-static double width = 110;	/* of the peak: half of the contrast */
+static double width = 110, height = 3;	/* of the peak: half of the contrast. And how much more there is to see at it than what is always there */
 static double shake;	/* the camera moves, so every picture is different */
-static unsigned int target, begun;	/* of the lens; and when the last search did */
+static unsigned int begun;	/* when the last search did */
 static int searches, wrong;
 #define CHECK(ok, ...) do { if (!(ok)) { printf("line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); wrong++; } } while (0)
 
+static void put(int at);
 static void rig(int focus, double subject)
 {
 	now = 1000000;
@@ -52,45 +57,109 @@ static void rig(int focus, double subject)
 	wish = (struct live_wish){ .focus = focus };
 	peak = subject;
 	behind = shake = one = 0;
-	searches = target = begun = 0;
+	searches = begun = 0;
+	put(FAR + 300);
 	finder_turn(&finder, &glass, &box, &shared, &wish, 1);
 }
 
 static void tell(void) { finder_turn(&finder, &glass, &box, &shared, &wish, 1); }
 static int awaited(void) { return shared.state.focus_number != wish.focus_start || box.searching; }	/* serve.c's focus_awaited() */
 
+/*
+ * Time as the camera has it. The sensor gives a sync every 20 ms, a picture is two of them long. Light falls on a line of the picture for up to 20 ms, until it is read, and all lines are read in the first 9 ms after the
+ * sync of half 1. ready_ms after that sync the small copy is complete, looked_ms later its sharpness is known (docs/hardware.md, "The cycle").
+ * An order for the lens goes out ORDER ms after a sync, and the lens says where it is just after the next one.
+ * How the lens moves is measured in Sony's recording lens2, 28 moves of 194 to 568 steps: 11 ms after the order 8 to 12% of the way are left, 31 ms after it at most 1%. LATE: if it was 40 ms later in truth, because the lens
+ * says where it was measured with a delay of two rounds, and only our reading of that says that it is the message that is late.
+ */
+enum { SYNC_MS = 20, ORDER_MS = 10, READ_MS = 5 };
+static int ready_ms = 22, looked_ms = 5, trusted = 1;	/* trusted: what finder.trust is before a search */
+static double light_ms = 20;
+static int late;	/* ms */
+static double is_at[4096];	/* where the lens was in each half ms */
+static unsigned int half_ms;
+static double sent_to;
+static struct { unsigned int at; double to; } on_the_way[8];
+static unsigned int sent_n, moves;
+static double jitter;	/* ms: serve.c is not always on time */
+static int missed;	/* of 100 orders so many go out a sync later than they could */
+static int stuck;	/* there are no more pictures */
+
+static double noise_of_pictures = 0.005;
+
+static double where(unsigned int h) { return is_at[h % 4096]; }
+
+static void take_picture(unsigned int sync)	/* its light ends READ_MS after this sync */
+{
+	unsigned int count = behind && !one ? 15 : 1, end = sync + 2 * READ_MS, begin = end - 2 * light_ms;
+	double swing = 1 - shake * fabs(sin(now / 1e5 * 7));	/* it makes nothing sharper */
+
+	for (unsigned int i = 0; i < count; i++) {
+		double sum = 0, subject = count > 1 && !(front >> i & 1) ? behind : peak;
+
+		for (unsigned int h = begin; h < end; h++) {
+			double d = (where(h) - subject) / width;
+
+			sum += 1 + (count > 1 && !(front >> i & 1) ? 5 : height) / (1 + d * d);
+		}
+		box.sharp[i] = 40000 * sum / (end - begin) * (1 + noise_of_pictures * noise()) * swing;
+	}
+	box.places = one ? ONE : count;
+}
+
+/* Half a millisecond at a time */
 static void pass(int ms)
 {
-	for (int left = ms; left > 0; left--, now += 1000) {
-		if (now / 1000 % 20 == 0) {	/* the lens hears and says something */
-			int left;
+	static unsigned int ready, looked;
 
-			if (glass.order_size)
-				target = glass.order[1] | glass.order[2] << 8;
+	for (int left = 2 * ms; left > 0; left--, now += 500, half_ms++) {
+		unsigned int after = half_ms % (2 * SYNC_MS), sync = half_ms - after, odd = half_ms / (2 * SYNC_MS) & 1;
+		double to = sent_to;
+
+		if (after == 2 * ORDER_MS + 1 && glass.order_size && rand() % 100 >= missed) {
+			unsigned int v = glass.order[1] | glass.order[2] << 8;
+
+			if (v < FAR || v > NEAR)
+				CHECK(0, "sent outside: %u", v);
+			on_the_way[sent_n % 8].at = half_ms + 2 * late;
+			on_the_way[sent_n++ % 8].to = sent_to = v;
 			glass.order_size = 0;
-			left = target ? (int)(target - glass.focus) : 0;
-			glass.focus += left > 90 ? 90 : left < -90 ? -90 : left;
-			if (target && (target < FAR || target > NEAR))
-				CHECK(0, "sent outside: %d", target);
+			ORDER_GONE;
+			moves++;
 		}
-		if (now / 1000 % 40 == 7 && !box.resting) {
-			unsigned int count = behind && !one ? 15 : 1;
-
-			for (unsigned int i = 0; i < count; i++) {
-				double d = (glass.focus - (count > 1 && !(front >> i & 1) ? behind : peak)) / width;
-
-				box.sharp[i] = 40000 * (1 + (count > 1 && !(front >> i & 1) ? 5 : 3) / (1 + d * d)) * (1 + 0.005 * noise() + shake * sin(now / 1e5 * 7));
-			}
-			box.places = one ? ONE : count;
-			box.picture_at = now;
-			box.picture++;
-		}
-		if (glass.zooms != glass.zoom)	/* the motor's order has gone out */
+		if (after == 5 && glass.order_size == 0)
+			glass.focus = sent_to;
+		if (glass.zooms != glass.zoom)
 			glass.zooms = glass.zoom;
+		for (unsigned int i = 0; i < 8; i++)	/* the newest order that has reached the lens */
+			if (i < sent_n && (int)(half_ms - on_the_way[(sent_n - 1 - i) % 8].at) >= 0) { to = on_the_way[(sent_n - 1 - i) % 8].to; break; }
+			else if (i < sent_n) to = i + 1 < sent_n ? on_the_way[(sent_n - 2 - i) % 8].to : where(half_ms - 1);
+		is_at[half_ms % 4096] = where(half_ms - 1) + (to - where(half_ms - 1)) * 0.099;	/* 10% left after 11 ms */
+		if (!odd && after == 2 * (ready_ms - SYNC_MS) && !box.resting && !stuck) {	/* two ms into the half after the one in which it was read */
+			take_picture(sync - 2 * SYNC_MS);
+			ready = now + jitter * 1000 * rand() / RAND_MAX;
+			looked = ready + looked_ms * 1000;
+		}
+		if (looked && (int)(now - looked) >= 0) {
+			box.picture_at = ready;
+			box.picture++;
+			looked = 0;
+		}
 		finder_turn(&finder, &glass, &box, &shared, &wish, 0);
 		searches += finder.begun && finder.begun != begun;
 		begun = finder.begun;
 	}
+}
+
+/* The lens is here now, and nothing is on its way */
+static void put(int at)
+{
+	glass.focus = at;
+	sent_to = at;
+	sent_n = moves = 0;
+	memset(on_the_way, 0, sizeof(on_the_way));
+	for (int i = 0; i < 4096; i++)
+		is_at[i] = at;
 }
 
 static int off(double from) { return (int)fabs(glass.focus - from); }
@@ -251,34 +320,118 @@ static void photos(void)
 	CHECK(finder.how == STILL_SEARCHES, "given up: %s", how_says[finder.how]);
 }
 
-/* From half a press until it is sharp */
-static void how_long(int focal, int stop, int wide)
+/* From half a press until the photo may be taken. steps: how far from where it is sharp the lens is at most, 0: anywhere */
+static void how_long(const char *what, int focal, int stop, int wide, int steps, double wobble, double contrast, double hand, int most_ms)
 {
-	double sum = 0, most = 0, lost = 0;
-	int runs = 0;
+	double sum = 0, most = 0, off_sum = 0;
+	int runs = 0, blurred = 0, lost = 0, fine = wide / 6, checked = 0;
 
 	width = wide;
-	for (int subject = FAR; subject <= NEAR; subject += 37)
-		for (int from = FAR; from <= NEAR; from += 61, runs++) {
+	for (int subject = FAR + 15; subject <= NEAR - 15; subject += 37)
+		for (int from = FAR; from <= NEAR; from += steps ? 17 : 61) {
 			unsigned int begin;
+			double e;
 
+			if (steps && abs(from - subject) > steps)
+				continue;
 			rig(FOCUS_ONCE, subject);
-			glass.focus = finder.goal = from;
+			finder.trust = trusted;
+			noise_of_pictures = wobble, height = contrast, shake = hand;
+			put(from);
+			finder.goal = from;
 			glass.focal = focal;
 			glass.aperture = stop;
 			finder.sent = now;
-			pass(200 + runs % 40);
+			pass(400 + runs % 40);
 			begin = now;
 			wish.focus_start++; tell();
 			while (awaited())
-				pass(5);
+				pass(1);
 			sum += (now - begin) / 1000;
 			most = fmax(most, (now - begin) / 1000);
-			lost += shared.state.focus != FOCUS_SHARP || off(peak) > wide / 2.5;
+			pass(30);	/* the photo's first light does not come sooner */
+			e = fabs(where(half_ms - 1) - subject);
+			off_sum += e;
+			blurred += e > 2 * fine;
+			lost += shared.state.focus != FOCUS_SHARP;
+			pass(300);
+			checked += finder.trust < trusted;	/* and a good check adds to that */
+			runs++;
 		}
-	width = 110;
-	printf("half pressed, %d mm: sharp after %.0f ms, at most %.0f ms, %.1f%% missed\n", focal / 10, sum / runs, most, 100 * lost / runs);
-	CHECK(sum / runs < (focal > 250 ? 900 : 750) && lost <= runs * 0.01, "too slow or missed");
+	width = 110, noise_of_pictures = 0.005, height = 3, shake = 0;
+	printf("%-34s %4.0f ms, at most %4.0f; %4.1f steps off, sharp within %d; blurred %4.1f%%, not found %4.1f%%, wrongly caught by the check %4.1f%% of %d\n", what, sum / runs, most, off_sum / runs, fine, 100. * blurred / runs, 100. * lost / runs, 100. * checked / runs, runs);
+	CHECK(sum / runs < most_ms && blurred + lost <= runs * 0.02, "%s: too slow or missed", what);
+}
+
+/* Pre-AF has found it, and the hand is not quite still: the button needs no other search. Then the camera is turned, and it needs one */
+static void ready(double hand, double wobble)
+{
+	int waited = 0, runs = 60, kept = 0;
+
+	width = 200;
+	for (int i = 0; i < runs; i++) {
+		rig(FOCUS_ONCE, FAR + 100 + i * 13);
+		finder.trust = 1;
+		wish.focus_early = 1; tell(); pass(1500);
+		shake = hand, noise_of_pictures = wobble;
+		pass(500 + i * 7);
+		wish.focus_start++; tell(); pass(1);
+		waited += awaited();
+		pass(1000);
+		wish.focus_stop++; tell(); pass(200);
+		peak += peak > FAR + 500 ? -160 : 160;	/* 40% less sharp */
+		pass(150);
+		wish.focus_start++; tell(); pass(1);
+		kept += !awaited();
+	}
+	width = 110, shake = 0, noise_of_pictures = 0.005;
+	printf("Pre-AF, hand %.2f, noise %.3f: %d of %d waited, and %d did not after a turn\n", hand, wobble, waited, runs, kept);
+	CHECK(waited <= runs / 10 && !kept, "Pre-AF");
+}
+
+/* Live view stops in the middle of a search: the photo does not wait for ever */
+static void no_pictures(void)
+{
+	unsigned int begin;
+
+	rig(FOCUS_ONCE, FAR + 700);
+	pass(500);
+	wish.focus_start++; tell();
+	begin = now;
+	pass(60);
+	stuck = 1;
+	while (awaited() && now - begin < 5000000)
+		pass(1);
+	stuck = 0;
+	printf("no more pictures: waited %u ms, state %u\n", (now - begin) / 1000, shared.state.focus);
+	CHECK(now - begin < 900000, "no more pictures");
+}
+
+/* If the lens is in truth where it says only 40 ms later, the first searches go wrong. The checks have to find that out */
+static void late_lens(int focal, int stop, int wide)
+{
+	int trust = 0, blurred = 0, runs = 0;
+
+	late = 40, width = wide;
+	for (int i = 0; i < 60; i++) {
+		rig(FOCUS_ONCE, FAR + 100 + i * 337 % 800);
+		finder.trust = trust;
+		put(FAR + 20 + i * 541 % 940);
+		finder.goal = glass.focus;
+		glass.focal = focal, glass.aperture = stop;
+		pass(400 + i % 40);
+		wish.focus_start++; tell();
+		while (awaited())
+			pass(1);
+		pass(30);
+		if (i >= 6)
+			runs++, blurred += off(peak) > wide / 3;
+		pass(400);
+		trust = finder.trust;
+	}
+	late = 0, width = 110;
+	printf("the lens is late, width %d: %d of %d blurred, trust %d\n", wide, blurred, runs, trust);
+	CHECK(blurred <= runs / 6, "the lens is late");
 }
 
 /* The camera chooses among several places: what is nearest. If the lens is where the background is sharp, and the subject is so far from that that nothing of it is to be seen, it stays with the background */
@@ -289,7 +442,7 @@ static void several(void)
 	for (int from = FAR; from <= NEAR; from += 23, runs++) {
 		rig(FOCUS_ONCE, FAR + 650);
 		behind = FAR + 100;
-		glass.focus = from;
+		put(from);
 		pass(200);
 		wish.focus_start++; tell(); pass(3000);
 		CHECK(shared.state.focus == FOCUS_SHARP && (off(peak) < 35 ? shared.state.focus_windows == front : off(behind) < 35), "from %d: %d away from the subject, %d from what is behind it, windows %x", from - FAR, off(peak), off(behind), shared.state.focus_windows);
@@ -316,7 +469,7 @@ static void early(void)
 	CHECK(shared.state.focus == FOCUS_SHARP && off(peak) < 30 && searches == 2, "early again: %d away, %d searches", off(peak), searches);
 	pass(60000);
 	CHECK(searches == 2, "nothing happens, but %d searches", searches);
-	peak = FAR + 800; shake = 0.4; pass(5000);
+	peak = FAR + 800; shake = 0.7; pass(5000);
 	CHECK(searches == 2, "not while the camera moves: %d searches", searches);
 	shake = 0; pass(2500);
 	CHECK(off(peak) < 30 && searches == 3, "calm again: %d away, %d searches", off(peak), searches);
@@ -393,6 +546,30 @@ static void places(void)
 	CHECK(n == 1 && sharp[0], "one thing: %u places, %u", n, sharp[0]);
 }
 
+/* A search without a lens: each picture is known one picture late. Returns SEARCH_FOUND or SEARCH_FAILED */
+static int search(struct focus_search *f, int from, int far, int near, int wide, double wobble, double (*look)(int at), int *pictures)
+{
+	int at = from, next, is;
+
+	search_begin(f, from, far, near, 1, wide, wobble * 1130);
+	for (*pictures = 0; ; at = next) {
+		unsigned int sharp[WINDOWS] = { 40000 * look(at) * (1 + wobble * noise()) };
+
+		if (at < far || at > near) { printf("outside: %d\n", at); exit(1); }
+		next = *pictures ? search_ahead(f, at) : 0;
+		is = search_picture(f, at, sharp);
+		if (is != SEARCH_GOES_ON)
+			return is;
+		if (++*pictures > 40) { printf("no end\n"); exit(1); }
+		if (*pictures == 1)
+			next = f->target;
+	}
+}
+
+static double top, broad, high;
+static double hill(int at) { double d = (at - top) / broad; return 1 + high / (1 + d * d); }
+static double wall(int at) { return 1; }
+
 int main(void)
 {
 	const int far = 0x3ef4, near = 0x42c6;
@@ -405,45 +582,59 @@ int main(void)
 			for (int n = 0; n < 2; n++) {
 				int runs = 0, found = 0, wrong = 0, pictures = 0; double sum = 0, most = 0, limit = fmax(widths[w] / 3, 28);
 
+				broad = widths[w], high = heights[h];
 				for (int peak = far; peak <= near; peak += 13)
 					for (int from = far; from <= near; from += 163) {
-						struct focus_search f; int is = SEARCH_GOES_ON, count = 0;
+						struct focus_search f; int is, count;
 
-						search_begin(&f, from, far, near, 1, 0);
-						while (is == SEARCH_GOES_ON && ++count < 40) {
-							double d = (f.target - peak) / widths[w], s = 40000 * (1 + heights[h] / (1 + d * d)) * (1 + (n ? 0.02 : 0.003) * noise());
-							unsigned int sharp[WINDOWS] = { s };
-
-							if (f.target < far || f.target > near) { printf("outside: %d\n", f.target); return 1; }
-							is = search_picture(&f, sharp);
-						}
+						top = peak;
+						is = search(&f, from, far, near, widths[w], n ? 0.02 : 0.003, hill, &count);
 						runs++; pictures += count; found += is == SEARCH_FOUND;
 						if (is == SEARCH_FOUND) { double e = fabs(f.target - peak); sum += e; most = fmax(most, e); wrong += e > limit; }
-						if (count >= 40) { printf("no end\n"); return 1; }
 					}
 				int good = found >= runs * 0.95 && wrong <= runs * 0.02;
 				if (heights[h] < 1 && (n || widths[w] > 300)) good = 1;	/* hardly any contrast: it may fail, but see below */
 				printf("%5.0f %6.1f %5.3f  %4.0f%%  %4.1f%%  %7.1f %6.0f  %5.1f  %s\n", widths[w], heights[h], n ? 0.02 : 0.003, 100.0 * found / runs, 100.0 * wrong / runs, sum / (found + !found), most, (double)pictures / runs, good ? "good" : "BAD");
 				bad += !good;
 			}
-	for (int n = 0, wall = 0; n < 1; n++) {	/* a wall without anything on it */
+	for (int n = 0; n < 3; n++) {	/* a wall without anything on it */
+		int seen = 0, count;
+
 		for (int i = 0; i < 1000; i++) {
-			struct focus_search f; int is = SEARCH_GOES_ON;
+			struct focus_search f; int from = far + i % (near - far), is = search(&f, from, far, near, 0, n == 0 ? 0.003 : n == 1 ? 0.01 : 0.03, wall, &count);
 
-			search_begin(&f, far + i % (near - far), far, near, 1, 0);
-			while (is == SEARCH_GOES_ON) {
-				unsigned int sharp[WINDOWS] = { 40000 * (1 + 0.01 * noise()) };
-
-				is = search_picture(&f, sharp);
-			}
-			wall += is == SEARCH_FOUND;
-			if (is == SEARCH_FAILED && f.target != far + i % (near - far)) { printf("does not go back\n"); return 1; }
+			seen += is == SEARCH_FOUND;
+			if (is == SEARCH_FAILED && f.target != from) { printf("does not go back\n"); return 1; }
 		}
-		printf("a wall: %d of 1000 found\n", wall);
-		bad += wall > 100;
+		printf("a wall, noise %d: %d of 1000 found\n", n, seen);
+		bad += seen > 100;
 	}
-	how_long(500, 4096 + 1274, 67);	/* f/5.6, and what the depth of field makes of it */
-	how_long(160, 4096 + 925, 400);	/* f/3.5 */
+	/* The width of the peak is what the depth of field makes of it */
+	how_long("16 mm f/3.5, near", 165, 4096 + 925, 400, 60, 0.005, 3, 0, 170);
+	how_long("16 mm f/3.5, anywhere", 165, 4096 + 925, 400, 0, 0.005, 3, 0, 300);
+	how_long("16 mm f/3.5, near, by hand", 165, 4096 + 925, 400, 60, 0.005, 3, 0.05, 300);
+	how_long("16 mm f/3.5, dim, near", 165, 4096 + 925, 400, 60, 0.03, 1, 0.03, 500);
+	how_long("16 mm f/3.5, dim, anywhere", 165, 4096 + 925, 400, 0, 0.03, 1, 0.03, 500);
+	how_long("50 mm f/5.6, near", 485, 4096 + 1274, 67, 60, 0.005, 3, 0, 300);
+	how_long("50 mm f/5.6, anywhere", 485, 4096 + 1274, 67, 0, 0.005, 3, 0, 500);
+	how_long("50 mm f/5.6, dim, anywhere", 485, 4096 + 1274, 67, 0, 0.03, 1, 0.03, 600);
+	ready_ms = 26, looked_ms = 8;	/* a slow copy: the order for the next place misses its turn */
+	how_long("16 mm, all known later", 165, 4096 + 925, 400, 60, 0.005, 3, 0, 200);
+	how_long("50 mm, all known later", 485, 4096 + 1274, 67, 0, 0.005, 3, 0, 500);
+	ready_ms = 22, looked_ms = 5, jitter = 4;
+	how_long("50 mm, now and then later", 485, 4096 + 1274, 67, 0, 0.005, 3, 0, 500);
+	jitter = 0, missed = 30;
+	how_long("50 mm, orders miss their turn", 485, 4096 + 1274, 67, 0, 0.005, 3, 0, 600);
+	missed = 0, trusted = 0;
+	how_long("16 mm, the first search", 165, 4096 + 925, 400, 0, 0.005, 3, 0, 500);
+	trusted = -20;
+	how_long("50 mm, careful", 485, 4096 + 1274, 67, 0, 0.005, 3, 0, 700);
+	trusted = 1;
+	late_lens(165, 4096 + 925, 400);
+	late_lens(485, 4096 + 1274, 67);
+	ready(0, 0.005);
+	ready(0.08, 0.01);
+	no_pictures();
 	by_hand();
 	much_later();
 	photos();

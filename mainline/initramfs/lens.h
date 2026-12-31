@@ -39,6 +39,7 @@ struct lens {
 	unsigned int faults;		/* messages in which the lens reports a fault of its own, the last one is in fault[] */
 	unsigned char fault[7];
 	int leaves;			/* it was told to sleep: lens_leaves() */
+	unsigned int order_at;		/* when the last order for the focus went out, now_us(). It is on its way while order_size is not 0 */
 	int zoom, zooms;		/* what lens_zoom() was told, and what the motor was told last. 0: rests */
 
 	unsigned int since, stepped, sending, fast, asked, answer, number, heard, news, stale, sync, said, turn, order_size, wanted, wide_open, aim, zoom_focal, zoom_still, pin_7_11, polite, refused, cold;
@@ -483,6 +484,8 @@ static void lens_speak(struct lens *l, unsigned int sync_at)
 
 		for (unsigned int i = 0; i < l->order_size; i++)	/* [1967c8] */
 			p[n++] = l->order[i];
+		if (l->order_size)
+			l->order_at = now_us();
 		lens_send(l, 1, l->number, p, n);
 		l->order_size = 0;
 		l->turn = 2;

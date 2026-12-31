@@ -18,7 +18,7 @@
 
 #define FOLDER "/dev/a5100"
 #define BETWEEN	8	/* 25 a second. After a photo the sensor and the raw engine need a moment to be back in step with live view, and the light is measured again */
-#define SEARCH_LONGEST	90	/* pictures. A photo waits so long at most until the focus is found, or the lens would be somewhere on its way. In AF-C this also happens between the photos of a series */
+#define SEARCH_LONGEST	30	/* pictures. A photo waits so long at most until the focus is found, or the lens would be somewhere on its way. A search ends itself after SEARCH_MOST, glass.h, this is for one that does not. In AF-C this also happens between the photos of a series */
 #define LIVE_LIGHTER	(4 * STOP)	/* more than that shows nothing but noise */
 #define FACES_EVERY 250000	/* us of rest between two looks for faces. A look takes a few hundredths of a second */
 
@@ -88,24 +88,39 @@ static void copy_lighter(unsigned int *picture, int steps)
 	tone_words(picture, COLOUR_SIZE / 4, &tone);
 }
 
+static void copier_looks(const unsigned int *picture, const struct live_face *one, unsigned int ready, unsigned int number)
+{
+	struct window places[WINDOWS];
+	unsigned int count = places_wished(&shared->wish, one, places);
+
+	sharpness(picture, places, count, glass->sharp);
+	glass->places = one->size ? ONE : count;
+	glass->picture_at = ready;
+	__sync_synchronize();
+	glass->picture = number;
+}
+
 static void copier(volatile int *copy)
 {
 	unsigned int *to, ready;
-	const volatile unsigned int *cached = picture_cached(COLOUR, COLOUR_SIZE);
-	struct window places[WINDOWS];
+	const volatile unsigned int *cached = picture_cached(COLOUR, COLOUR_SIZE), *from;
 	struct live_face one = { 0 };
 	int lighter;
 
 	use_cores(7);
 	for (;;) {
-		unsigned int next = shared->newest + 1, count;
+		unsigned int next = shared->newest + 1, early;
 
 		while (!*copy)
 			sleep_while(copy, 0);
 		__sync_synchronize();
 		ready = now_us();
 		to = (unsigned int *)((char *)shared + LIVE_START + next % LIVE_PICTURES * COLOUR_SIZE);
-		copy_lines(to, cached && !picture_fresh(COLOUR, COLOUR_SIZE) ? cached : small_picture, COLOUR_SIZE);
+		from = cached && !picture_fresh(COLOUR, COLOUR_SIZE) ? cached : small_picture;
+		early = glass->searching && from == cached;
+		if (early)	/* the next order for the lens goes out in a few ms: one that comes later waits for 20 ms */
+			copier_looks((const unsigned int *)from, &one, ready, next);
+		copy_lines(to, from, COLOUR_SIZE);
 		shared->picture_us[next % LIVE_PICTURES] = ready;
 		lighter = copy[1];
 		__sync_synchronize();
@@ -117,18 +132,14 @@ static void copier(volatile int *copy)
 		follow(to);
 		if (!glass->searching)	/* one search looks at one thing */
 			one = shared->state.lock ? *(const struct live_face *)&shared->state.locked : place_parts(&shared->wish) && shared->state.face_main ? *(const struct live_face *)&shared->state.face[shared->state.face_main - 1] : (struct live_face){ 0 };
-		count = places_wished(&shared->wish, &one, places);
-		sharpness(to, places, count, glass->sharp);
-		glass->places = one.size ? ONE : count;
+		if (!early)
+			copier_looks(to, &one, ready, next);
 		if (lighter) {
 			copy_lighter(to, lighter);
 			__sync_synchronize();
 			shared->newest = next;
 			wake(&shared->newest);
 		}
-		glass->picture_at = ready;
-		__sync_synchronize();
-		glass->picture = next;
 	}
 }
 
