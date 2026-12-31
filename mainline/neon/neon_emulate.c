@@ -6,7 +6,7 @@
  * The upper registers live in the memory of the program, where code that a translator put in place of NEON instructions can reach them, too: at exec every
  * program gets an area with NEON_SLOT bytes for each thread there can be, and the thread's TPIDRURW register points to its part.
  *
- * /sys/kernel/debug/neon/stats counts; with the parameter neon.profile=1, /sys/kernel/debug/neon/profile tells which files and places the instructions are in.
+ * /sys/kernel/debug/neon/stats counts; with the parameter neon.profile=1, /sys/kernel/debug/neon/profile tells how often each instruction ran and in which file it is. Each one is a trap of its own then.
  */
 #include <linux/debugfs.h>
 #include <linux/hashtable.h>
@@ -144,6 +144,7 @@ static void neon_unit_give(void)
 	neon_unit_give(); \
 } while (0)
 #include "neon.h"
+#include "often.h"
 
 static bool neon_emulates(struct pt_regs *regs, u32 insn)
 {
@@ -201,7 +202,9 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 			struct neon_regs s = { v->fpregs, (u32 *)regs->uregs, &v->fpscr };
 			unsigned long pc = regs->ARM_pc;
 
-			if ((i & 0xff000000) == 0xf4000000) {
+			if (neon_often(&s, i)) {
+				rc = 0;
+			} else if ((i & 0xff000000) == 0xf4000000) {
 				rc = neon_memory(&s, i);
 			} else if ((i & 0x0f000f10) == 0x0e000b10) {
 				rc = neon_transfer(&s, i);
@@ -219,7 +222,7 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 		}
 		regs->ARM_pc += 4;
 		if (thumb) regs->ARM_cpsr = it_advance(regs->ARM_cpsr);
-		if (++count == 64 || !many) break;
+		if (++count == 64 || !many || neon_profile) break;
 		if (thumb) {
 			u16 high, low;
 

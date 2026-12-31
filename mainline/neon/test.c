@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Compares neon.h with a processor that has NEON: test SEED COUNT. Random instructions run once for real and once through neon_exec(), from the same registers and memory. */
+/* Compares neon.h with a processor that has NEON: test SEED COUNT. Random instructions run once for real and once through neon_exec(), or neon_often() if it knows them, from the same registers and memory. */
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <stdbool.h>
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64; typedef int32_t s32; typedef int64_t s64;
 #include "float.h"
 static int peek(u32 at, int size, u64 *x) { *x = 0; memcpy(x, (void *)(uintptr_t)at, size); return 0; }
@@ -15,6 +16,7 @@ static int poke(u32 at, int size, u64 x) { memcpy((void *)(uintptr_t)at, &x, siz
 #define NEON_WRITE(at, size, x) poke(at, size, x)
 #define NEON_VFP(b, text, s) (void)(b)	/* test_upper.c checks these */
 #include "neon.h"
+#include "often.h"
 
 struct state { u64 d[32]; u32 r[16], fpscr; };	/* the code below knows the offsets */
 static sigjmp_buf undefined;
@@ -40,7 +42,7 @@ static u64 value(void)
 
 int main(int argc, char **argv)
 {
-	long count = argc > 2 ? atol(argv[2]) : 100000, real = 0, known = 0, bad = 0;
+	long count = argc > 2 ? atol(argv[2]) : 100000, real = 0, known = 0, quick = 0, bad = 0;
 	u32 *code = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	static struct state start, hard, soft;
 	static u8 memory[256] __attribute__((aligned(16))), before[256], after[256];
@@ -70,6 +72,7 @@ int main(int argc, char **argv)
 		int rc, ill = 0, kind = rnd() % 8;
 
 		if (argc > 3) insn = strtoul(argv[3], 0, 16);
+		else if (kind < 2) do insn = 0xf2000000 | (rnd() & 0x1ffffff); while (!neon_often(&s, insn));	/* only what often.h knows: one in 40 */
 		else if (kind < 5) insn = 0xf2000000 | (insn & 0x1ffffff);
 		else if (kind < 7) insn = 0xf4000000 | (insn & 0xe0ffc0) | 2 << 16 | (rnd() & 0x30) | (rnd() % 3 == 0 ? 3 : rnd() % 2 ? 13 : 15);
 		else insn = 0xee000b10 | (insn & 0xff00e0) | 4 << 12;
@@ -85,7 +88,7 @@ int main(int argc, char **argv)
 		if (!sigsetjmp(undefined, 1)) ((void (*)(struct state *))code)(&hard); else ill = 1;
 		memcpy(after, memory, 256); memcpy(memory, before, 256);
 		soft = start; { u32 r[16]; for (int k = 0; k < 16; k++) r[k] = k >= 2 && k < 8 ? start.r[k - 2] : 0;
-			s.r = r; rc = neon_exec(&s, insn);
+			s.r = r; if (t & 1 && neon_often(&s, insn)) { rc = 0; quick++; } else rc = neon_exec(&s, insn);
 			for (int k = 2; k < 8; k++) soft.r[k - 2] = r[k]; }
 		if (!ill) real++;
 		if (!rc) known++;
@@ -105,6 +108,6 @@ int main(int argc, char **argv)
 		}
 		if (argc > 3) break;
 	}
-	printf("%ld instructions, %ld defined, %ld known, %ld BAD\n", count, real, known, bad);
+	printf("%ld instructions, %ld defined, %ld known, %ld BAD, %ld of them by often.h\n", count, real, known, bad, quick);
 	return bad != 0;
 }
