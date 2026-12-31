@@ -308,6 +308,8 @@ static void begin(void)
 /* What a photographer by chance does too seldom */
 static void seldom(void)
 {
+	unsigned int awake;
+
 	begin();	/* half pressed and let go while the camera program was busy: it hears of both at once */
 	app.ready.start_press = app.ready.stop_press = 4000;
 	app.wish.focus_start++;
@@ -337,12 +339,23 @@ static void seldom(void)
 	trigger_event(1, 1, TRIGGER_FULL, 1, now);
 	if (shared.photo_wanted != LIVE_PHOTOS + 1 || shared.press[1] != now)
 		bad("the button does not work when the file is gone", shared.photo_wanted, shared.press[1]);
-	file_there[2] = LIVE_PHOTOS + 2;	/* the service says late that it has read the one before */
-	shared.photo_wanted = LIVE_PHOTOS + 2;
+	awake = shared.wanted;	/* the app stands still from here on */
+	for (int i = 0; i < 1500; i++, now++)
+		trigger_step();
+	if (shared.wanted == awake)
+		bad("live view rests before the photo is taken", shared.photo_wanted, shared.photo_taken);
+	shared.photo_began = shared.photo_taken = shared.photo_wanted;
+	shared.photo_done = LIVE_PHOTOS + 1;
 	shared.fetched[2] = 2;
+	trigger_event(1, 1, TRIGGER_FULL, 1, now);
+	if (shared.photo_wanted != LIVE_PHOTOS + 1)
+		bad("a photo although nobody looks", shared.photo_wanted, 0);
+	file_there[3] = LIVE_PHOTOS + 3;	/* the service says late that it has read the one before */
+	shared.photo_wanted = LIVE_PHOTOS + 3;
+	shared.fetched[3] = 3;
 	trigger_step();
-	if (!file_there[2])
-		bad("a file is deleted that nobody has read", LIVE_PHOTOS + 2, 0);
+	if (!file_there[3])
+		bad("a file is deleted that nobody has read", LIVE_PHOTOS + 3, 0);
 
 	begin();	/* the settings of the photo */
 	app.wish.hold = HOLD_WHITE;

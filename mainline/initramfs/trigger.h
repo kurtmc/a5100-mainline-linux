@@ -371,6 +371,10 @@ static void trigger_step(void)
 		t->wanted = s->wanted;
 		t->wanted_at = trigger_ms();
 	}
+	if (s->photo_taken != s->photo_wanted) {	/* live view may not rest before the photo is taken, even if the app looks at it no more */
+		s->wanted++;
+		t->wanted++;
+	}
 	trigger_asked();
 	trigger_orders();
 	trigger_tidy();
