@@ -53,6 +53,9 @@ put "$o/new/default_volume_tables.xml" "$o/vendor-files/etc/default_volume_table
 [ "$o/new/A5100Camera.apk" -nt "$(find "$m/app" -type f -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)" ] || "$p/tools/build_camera_app.sh" "$o/new/A5100Camera.apk"
 put "$o/new/A5100Camera.apk" "$o/system-files/system/app/A5100Camera/A5100Camera.apk"
 
+# The library that shows web pages, Google's sign-in among them, without NEON in its checksums
+x=system/product/app/webview/webview.apk; [ "$o/new/webview.apk" -nt "$p/tools/android_webview.py" ] || "$p/.venv/bin/python" "$p/tools/android_webview.py" "$p/vendor/android/tree2/$x" "$o/new/webview.apk"; put "$o/new/webview.apk" "$o/system-files/$x"
+
 # Files that are not built: mainline/android/vendor-files has the folders of the vendor image. The stand-in for the camera hardware goes into the system around Android.
 for x in $(cd "$m/vendor-files" && find . -type f); do put "$m/vendor-files/$x" "$o/vendor-files/$x"; done
 for x in $(cd "$m/system-files" && find . -type f); do put "$m/system-files/$x" "$o/system-files/$x"; done
