@@ -129,7 +129,7 @@ static int front_update(struct front *f)
 	}
 	recorder_note(RECORDER_FRONT, f->sends, f->lens_off);
 	ret = front_cycle(&now, !f->lens_off, f->sends);
-	recorder_note(RECORDER_FRONT | RECORDER_END, ret, 0);
+	recorder_note(RECORDER_FRONT | RECORDER_END, ret, ret ? 0 : now.percent | now.flash << 8 | (now.lens & 0xff) << 16);
 	if (first) {
 		f->sends = !ret && now.flash ? FLASH_UP : FLASH_REST;
 		front_flash_want(&f->flash, f->sends, 0);

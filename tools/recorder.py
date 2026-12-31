@@ -74,6 +74,10 @@ def describe(kind, a, b, symbols):
         return "graphics chip's clock " + ("on" if a else "off")
     if kind == CARD:
         return f"{'card' if a >> 16 == 0 else 'slot %d' % (a >> 16)} command {a & 0xffff}" + (f" ended, {struct.unpack('<i', struct.pack('<I', b))[0]}" if end else f" for {b:08x}")
+    if kind == FRONT and end and not a:
+        return f"power chip ended, battery {b & 0xff} %" + (", flash up" if b >> 8 & 0xff else "") + {0: ", lens without power", 1: ", lens has power"}.get(b >> 16 & 0xff, "")
+    if kind == FRONT and not end:
+        return f"power chip: flash message {a}" + (", lens supply off" if b else "")
     return NAMES.get(kind, f"kind {kind}") + (f" ended, {struct.unpack('<i', struct.pack('<I', a))[0]}" if end else f" {a:x} {b:x}")
 
 
