@@ -407,6 +407,10 @@ int main(int argc, char **argv)
 		if (shutter_longest > SHUTTER_MOST)
 			return 2;
 	}
+	if (argc > 2 && !strcmp(argv[argc - 1], "focus=hasty")) {	/* for tries on the camera, see focus_hasty */
+		focus_hasty = 1;
+		argc--;
+	}
 	if (argc > 2 && !strncmp(argv[argc - 1], "flash=", 6))
 		flash = strobe_argument(argv[--argc]);
 	if (argc < 2 || argc > 3 || strlen(argv[1]) > 150 || flash < 0)
