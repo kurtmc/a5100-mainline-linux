@@ -15,12 +15,12 @@ static int glass_supply(int on);
 #define SYNC_AT		0xf3c30038	/* ticks() at the sensor's last sync, picture.h */
 /*
  * us. When the light of a live view picture fell, counted back from the moment when its small copy is ready. The sensor's lines are read in the first 9 ms after a sync, light falls on each for up to 20 ms before that, and the
- * copy is ready 22 to 26 ms after the sync (docs/hardware.md, "The cycle"). An order for the lens goes out 10 ms after a sync. So the last one before the light went out 52 ms before the copy was ready, one in the middle of
- * the light 32 ms and one right behind it 12 ms before, give or take a few: these limits are far from all three.
+ * copy is ready 22 to 26 ms after the sync (docs/hardware.md, "The cycle"). An order for the lens goes out 10 ms after a sync. So the last one before the light went out 52 to 56 ms before the copy was ready, one in the middle of
+ * the light 32 to 36 ms and one right behind it 12 to 16 ms before: these limits lie between them.
  * The lens has 10% of its way left 11 ms after an order (Sony's recording lens2, 28 moves).
  */
-#define LIGHT_BEGINS	42000
-#define LIGHT_ENDS	20000
+#define LIGHT_BEGINS	43000
+#define LIGHT_ENDS	23000
 #define LATE		40000		/* us. The lens tells where it was measured, too, always two syncs late. We take it that only the message is late. If it was the lens, it would get everywhere so much later */
 #define PAUSE		12000		/* us. An order that is given so long after a picture was ready goes out right behind the light of the next one */
 #define PERIOD		40000		/* us from picture to picture */
@@ -78,7 +78,7 @@ static int glass_beside(const struct lens *l, int place, int by, unsigned int cl
 enum how { NOT_ASKED, BY_HAND, FOUND, WAS_READY, NOT_FOUND, STILL_SEARCHES, BROKEN_OFF };
 static const char *const how_says[] = { "nobody asked for it", "by hand", "found", "ready from before", "not found", "GIVEN UP, the search still runs", "BROKEN OFF before it was found" };
 
-#define RESTS		100000		/* us. The longest that the lens said that it moves was 60 ms */
+#define RESTS		100000		/* us. The longest that the lens said that it moves was 60 ms, so after this time nobody asks it any more */
 
 /*
  * What the phase detection of the front end says about a picture. Its processor writes it into its own memory, for the settings in bank 0 or 1, and Sony's software copies it from there (found in the program, and in three copies of
@@ -141,6 +141,7 @@ struct finder {
 	unsigned int sent, there;	/* when it was sent, and since when it is there. 0: it is on its way */
 	unsigned int ahead;		/* the number of the last picture after which the lens was sent on */
 	unsigned int begun;		/* the search */
+	unsigned int margin;		/* us. How near an order came to LIGHT_BEGINS or LIGHT_ENDS in this search: if these are right it is 7 or more */
 	unsigned int sharp, all;	/* how sharp it was after the search: the windows that counted, and all of them. 0: not known yet */
 	struct { int at; struct phase phase; } shows[8];	/* for the pictures of the search */
 	unsigned int shown;
@@ -166,6 +167,8 @@ static void finder_is(struct finder *f, enum how how)
 	f->how_at = now_us();
 }
 
+static int finder_moves(const struct lens *l) { return !focus_hasty && l->focus_moves && now_us() - l->order_at < RESTS; }
+
 static void finder_send(struct finder *f, struct lens *l, int to)
 {
 	if (!f->waits)
@@ -175,13 +178,13 @@ static void finder_send(struct finder *f, struct lens *l, int to)
 	f->there = f->fresh = f->rested = 0;
 	for (int i = 0; i < 4; i++)
 		f->recent[i] = 0;
-	f->waits = !focus_hasty && l->focus_moves && now_us() - l->order_at < RESTS ? 2 : lens_focus_to(l, to);
+	f->waits = finder_moves(l) ? 2 : lens_focus_to(l, to);
 }
 
 /* Remembers when each order went out. */
 static void finder_went(struct finder *f, struct lens *l)
 {
-	if (f->waits == 2 && (!l->focus_moves || now_us() - l->order_at > RESTS)) {
+	if (f->waits == 2 && !finder_moves(l)) {
 		f->waits = lens_focus_to(l, f->goal);
 		return;
 	}
@@ -211,6 +214,16 @@ static int finder_where(const struct finder *f, const struct lens *l, unsigned i
 			return ready - at < 200000 ? f->gone[i].to : where;
 	}
 	return where;
+}
+
+static void finder_margin(struct finder *f, unsigned int ready)
+{
+	for (int i = 0; i < 2; i++) {
+		unsigned int age = ready - f->gone[i].at, a = age > LIGHT_BEGINS ? age - LIGHT_BEGINS : LIGHT_BEGINS - age, b = age > LIGHT_ENDS ? age - LIGHT_ENDS : LIGHT_ENDS - age;
+
+		if (age < 100000)
+			f->margin = a < f->margin && a < b ? a : b < f->margin ? b : f->margin;
+	}
 }
 
 /* Whether the lens was where it was sent last, and already for a while, when the light of this picture began */
@@ -248,7 +261,7 @@ static void finder_tells(struct finder *f, volatile struct live_state *state, in
 	state->focus = found ? FOCUS_SHARP : FOCUS_NOT_FOUND;
 	for (unsigned int i = 0; i < f->search.count; i++)
 		n += snprintf(seen + n, sizeof(seen) - n, " %d:%u", f->search.seen[i].at, search_sum(f->search.seen[i].sharp, f->search.windows));
-	printf("focus %s at %d in %u ms, %u pictures, windows %x, sharpness %u, noise %u/1024%s; seen%s\n", found ? "found" : "not found", f->search.target, (now_us() - f->begun) / 1000, f->search.count, f->search.windows, f->search.best, f->noise / 16, f->careful ? ", careful" : "", seen);
+	printf("focus %s at %d in %u ms, %u pictures, windows %x, sharpness %u, noise %u/1024, margin %u ms%s; seen%s\n", found ? "found" : "not found", f->search.target, (now_us() - f->begun) / 1000, f->search.count, f->search.windows, f->search.best, f->noise / 16, f->margin / 1000, f->careful ? ", careful" : "", seen);
 }
 
 /* A picture more for the search, or the time is over. */
@@ -278,6 +291,7 @@ static void finder_search(struct finder *f, struct lens *l, volatile struct live
 	int here = f->fresh;
 
 	f->shown = 0;
+	f->margin = 99000;
 	search_begin(&f->search, l->focus, l->focus_far, l->focus_near, f->windows, finder_stride(l), f->noise / 16);
 	f->begun = now_us();
 	f->checks = 0;
@@ -302,7 +316,7 @@ static void finder_goes_on(struct finder *f, struct lens *l, volatile struct liv
 		finder_step(f, l, state, f->search.count ? search_decide(&f->search, f->goal, 1) : search_ends(&f->search, SEARCH_FAILED, f->search.begin));
 		return;
 	}
-	if (f->careful || f->waits || (l->focus_moves && !focus_hasty) || f->ahead == f->picture || since < PAUSE || (since > PERIOD - PAUSE && since < PERIOD + PAUSE))
+	if (f->careful || f->waits || finder_moves(l) || f->ahead == f->picture || since < PAUSE || (since > PERIOD - PAUSE && since < PERIOD + PAUSE))
 		return;
 	f->ahead = f->picture;
 	to = search_ahead(&f->search, f->goal);
@@ -475,6 +489,7 @@ static void finder_picture(struct finder *f, struct lens *l, volatile struct liv
 	if (f->search.state != SEARCH_RESTS) {
 		if (!f->search.count)
 			f->search.windows = f->windows;	/* the place may have changed right before the search */
+		finder_margin(f, at);
 		if (place)
 			finder_shows(f, w, place);
 		if (place)
