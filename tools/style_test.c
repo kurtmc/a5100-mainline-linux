@@ -1,5 +1,5 @@
 /*
- * Tests the looks of mainline/initramfs/style.h on a PC: gcc -O2 -Wall -Wno-unused -o build/style_test tools/style_test.c && build/style_test
+ * Tests the looks of mainline/initramfs/style.h on a PC: gcc -O2 -Wall -Wno-unused -o build/style_test tools/style_test.c -lm && build/style_test
  * The same for the camera's processor, whose instructions style.h uses: tools/style_test.sh does both, and wants the same picture from them.
  *
  * It gives a photo's memory the same points as live view and compares what goes to the JPEG encoder of the photo (picture_file in still.h, with its processes) with what live view shows. Every point has to be equal, for every look.
@@ -26,6 +26,7 @@ static int sim_op_true(unsigned int what, unsigned int at, unsigned int value, i
 static unsigned int rd(unsigned int at) { return 0; }
 static void wr(unsigned int at, unsigned int v) { }
 static unsigned int now_us(void) { return 0; }
+static unsigned int ticks(void) { return 0; }
 static void stop(const char *why, unsigned int a, unsigned int b) { printf("%s %x %x\n", why, a, b); exit(1); }
 
 /* The photo goes here instead of into the encoder. Where the encoder would write says which lines these are: each piece has its room, and here a byte stands for eight lines. */

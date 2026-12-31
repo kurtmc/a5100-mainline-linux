@@ -2,6 +2,8 @@
  * Tests the queue of photos (mainline/initramfs/queue.h) with the real maker of JPEG files (still.h) and a pretend sensor, on a PC. In the project's folder:
  * gcc -O2 -Wall -Wno-unused -Wno-int-to-pointer-cast -o build/queue_test tools/queue_test.c && build/queue_test
  * The pretend sensor puts every photo in the one place that the hardware uses, as soon as the queue allows it, so photos are asked for much faster than files are made. Each photo has one brightness, its number, all over.
+ * As in the camera it needs that place only after its light. So a photo begins while the one before it still leaves, but not if that one's file needs the raw picture, too, whose place is needed at once.
+ * What queue_nice() is told is checked: the files hold back, but not while a photo waits for them, and not when the queue is nearly full.
  * A file with two of them was made while the next photo went over the picture. Checked are also the order, that no photo is lost or there twice, and that one that fails harms no other one.
  * With a style (style.h), less noise (finish.h) or HDR (hdr.h, three photos for a file) the pictures have noise, and every file must be the one that the same photo gives when nothing else happens.
  */
@@ -50,6 +52,26 @@ static void *guarded(void *at, size_t size, int how, int flags, int fd, off_t fr
 	p = mmap(0, size + 2 * GUARD, PROT_NONE, flags, fd, from);
 	return p == MAP_FAILED || mprotect(p + GUARD, size, how) ? MAP_FAILED : p + GUARD;
 }
+static struct { int process, nice; } told[256];	/* what the processes of the last files have heard */
+static void queue_nice(int process, int nice)
+{
+	static unsigned int next;
+
+	for (int i = 0; i < 256; i++)
+		if (told[i].process == process) {
+			told[i].nice = nice;
+			return;
+		}
+	told[next % 256].process = process;
+	told[next++ % 256].nice = nice;
+}
+static int nice_of(int process)
+{
+	for (int i = 0; i < 256; i++)
+		if (told[i].process == process)
+			return told[i].nice;
+	return 0;
+}
 #define mmap guarded
 #include "../mainline/initramfs/still.h"
 #undef mmap
@@ -67,9 +89,12 @@ struct run {
 	unsigned int slow;			/* the asking side sleeps this long, in ms, between two photos */
 	int bend, wide;				/* the lens correction, and 16:9. Only together with grain, the pictures without have nothing that could move */
 	int grain, hdr;				/* less noise, and every photo with a number that hdr divides is one of three */
+	int raw;				/* the files need the raw pictures, too */
 	int style;				/* a Creative Style (style.h) with more sharpness, which needs lines of the parts beside it. Only together with grain */
 };
 static struct { unsigned int size, sum; } alone[40];
+
+static volatile unsigned int *raw_place;	/* the number of the photo whose raw picture is there */
 
 static unsigned char shade(unsigned int number) { return 40 + number * 5; }
 
@@ -180,6 +205,12 @@ static void reference(const struct run *r)
 /* What serve.c does with a photo */
 static int deliver(unsigned int number, const struct run *r, volatile struct place *place)
 {
+	if (r->raw) {
+		usleep(30000);
+		if (*raw_place != number)
+			return 3;
+	}
+	queue_last(place);
 	unsigned char *file = room(JPEG_ROOM);
 	unsigned int size = picture_jpeg(file, JPEG_ROOM, 95, details(r), r->wide ? LINES_16_9 : HEIGHT, r->half, place);
 	char name[40];
@@ -195,8 +226,8 @@ static void test(struct run r)
 {
 	static struct live_shared shared;
 	static struct queue q;
-	int parts = 0, saving = 0, status;
-	unsigned int number = 0, seen = 0, most = 0, copies = 0, asked = 0, begin = now_us(), files = 0, longest = 0, last = 0, left = 0, slowest = 0;
+	int parts = 0, saving = 0, status, lazy = 0;
+	unsigned int number = 0, seen = 0, most = 0, copies = 0, asked = 0, begin = now_us(), files = 0, longest = 0, last = 0, left = 0, slowest = 0, refused = 0;
 	int before = bad;
 	FILE *f = fopen(MEMINFO, "w");
 
@@ -236,14 +267,28 @@ static void test(struct run r)
 		most = q.taken - q.done > most ? q.taken - q.done : most;
 		if (saving && waitpid(saving, &status, WNOHANG))
 			saving = 0;
-		int busy = !queue_free(&q);
+		int ready = queue_ready(&q, r.raw), busy = !queue_free(&q), leaves = busy && q.place[q.taken % LIVE_PHOTOS].leave;
+		refused += leaves && !ready;
+		for (unsigned int n = q.done + 1; n - 1 != q.taken; n++) {
+			int process = q.process[n % LIVE_PHOTOS], waiting = q.taken - q.done;
+
+			if (!process || !q.nice[n % LIVE_PHOTOS])	/* or it has not begun */
+				continue;
+			CHECK(nice_of(process) == q.nice[n % LIVE_PHOTOS], "photo %u heard %d instead of %d\n", n, nice_of(process), q.nice[n % LIVE_PHOTOS]);
+			if (n == q.taken && leaves)
+				CHECK(nice_of(process) < 0, "photo %u holds back with %d, although the next one waits for its place\n", n, nice_of(process));
+			else if (waiting > 4)
+				CHECK(nice_of(process) < 0, "%d photos wait, and photo %u holds back with %d\n", waiting, n, nice_of(process));
+			else if (waiting < 3 && q.place[n % LIVE_PHOTOS].left[0] + !q.place[n % LIVE_PHOTOS].leave)
+				lazy += nice_of(process) == 10;
+		}
 		if (busy && !left && q.place[q.taken % LIVE_PHOTOS].leave)
 			left = now_us();
 		if (!busy && left) {
 			slowest = now_us() - left > slowest ? now_us() - left : slowest;
 			left = 0;
 		}
-		if ((shared.photo_wanted == number && !parts) || saving || busy) {
+		if ((shared.photo_wanted == number && !parts) || saving || !ready) {
 			usleep(300);
 			continue;
 		}
@@ -257,8 +302,14 @@ static void test(struct run r)
 			longest = now_us() - last;
 		if (q.taken == number - 1 && (!hdr.steps || parts == 2))
 			copies += q.taken != q.done && q.process[q.taken % LIVE_PHOTOS] && q.place[q.taken % LIVE_PHOTOS].leave;
-		sensor(&r, number, parts);		/* at once: whoever still reads there gets a wrong picture */
+		*raw_place = number;			/* at once */
 		usleep(SENSOR_US);
+		for (; queue_step(&q, &shared), !queue_free(&q); usleep(300)) ;	/* photo_take() in photo.h, and place_free() in serve.c */
+		if (left) {
+			slowest = now_us() - left > slowest ? now_us() - left : slowest;
+			left = 0;
+		}
+		sensor(&r, number, parts);		/* whoever still reads there gets a wrong picture */
 		if (parts) {
 			saving = fork();
 			if (!saving) {
@@ -282,6 +333,8 @@ static void test(struct run r)
 	CHECK(seen == r.photos, "only %u of %u photos came\n", seen, r.photos);
 	CHECK(files == r.photos - !!r.fails, "%u files\n", files);
 	CHECK(waitpid(-1, 0, WNOHANG) < 0 && errno == ECHILD, "a process is left\n");
+	CHECK(r.raw ? refused : !refused, "%u times a photo %s for the place of the picture\n", refused, r.raw ? "did not wait" : "waited before its light");
+	CHECK(lazy, "one or two files never held back\n");
 	if (r.bend)
 		CHECK(slowest < (now_us() - begin) / r.photos / 6, "the next photo waited %u ms for the copy: work that could come later was done before it\n", slowest / 1000);	/* compared with the time for a file, because other programs make both longer */
 	if (r.memory < 200)
@@ -331,7 +384,7 @@ static void test_medium(unsigned int lines, unsigned int high)
 int main(void)
 {
 	static const struct run runs[] = {
-		{ "24 megapixels", 12, 0, 1000 }, { "6 megapixels", 30, 1, 1000 }, { "12 megapixels", 12, 2, 1000 }, { "no memory for copies", 6, 0, 150 }, { "single photos", 4, 0, 1000, .slow = 1500 },
+		{ "24 megapixels", 12, 0, 1000 }, { "6 megapixels", 30, 1, 1000 }, { "12 megapixels", 12, 2, 1000 }, { "no memory for copies", 6, 0, 150 }, { "single photos", 4, 0, 1000, .slow = 1500 }, { "raw pictures", 6, 0, 1000, .raw = 1 },
 		{ "less noise", 8, 0, 1000, .grain = 2 }, { "less noise, 6 megapixels", 10, 1, 1000, .grain = 3 }, { "less noise, 12 megapixels", 8, 2, 1000, .grain = 1 }, { "all work", 6, 0, 1000, .bend = 1, .grain = 3 }, { "all work, 16:9", 6, 0, 1000, .bend = 1, .wide = 1, .grain = 3 },
 		{ "all work, 6 megapixels", 6, 1, 1000, .bend = 1, .grain = 3 }, { "all work, 12 megapixels, 16:9", 6, 2, 1000, .bend = 1, .wide = 1, .grain = 3 }, { "every third photo HDR", 9, 0, 1000, .grain = 1, .hdr = 3 }, { "only HDR", 5, 1, 1000, .hdr = 1 },
 		{ "all work and a style", 6, 0, 1000, .bend = 1, .grain = 3, .style = 1 }, { "all work and a style, 16:9", 6, 0, 1000, .bend = 1, .wide = 1, .grain = 3, .style = 1 },
@@ -345,6 +398,7 @@ int main(void)
 	if (fd < 0 || ftruncate(fd, 0) || ftruncate(fd, 0xc0000000))
 		return 1;
 	close(fd);
+	raw_place = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	test_medium(HEIGHT, MEDIUM_HEIGHT);
 	test_medium(LINES_16_9, MEDIUM_16_9);
 	for (unsigned int i = 0; i < sizeof(runs) / sizeof(*runs); i++)
