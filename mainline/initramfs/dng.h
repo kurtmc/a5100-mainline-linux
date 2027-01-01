@@ -23,7 +23,6 @@
 #define RAW_HIGH	4000
 #define RAW_STRIDE	3024		/* bytes. The last 24 of 6048 columns are no picture, 8 more would not fill a unit */
 #endif
-#define RAW_AT		0x97800000u
 
 enum { RAW_UNITS = 47, RAW_TILE = RAW_UNITS * 16, RAW_DOWN = 1008, RAW_ROWS = (RAW_LINES + RAW_DOWN - 1) / RAW_DOWN, RAW_TILES = RAW_ACROSS * RAW_ROWS, RAW_EDGE = 12, RAW_ROOM = RAW_TILE * RAW_DOWN * 2, RAW_BLACK = 512 };
 

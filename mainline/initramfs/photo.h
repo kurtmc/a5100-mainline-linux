@@ -87,6 +87,8 @@ static struct {
 	struct white white;
 } coming;
 
+static unsigned int photo_raw = RAW_AT, photo_picture = PICTURE;	/* the places for the next photo */
+
 static unsigned int strip_begun;	/* now_us(), or 0 between the strips of the development */
 
 static int strip_call(int begins)
@@ -155,11 +157,13 @@ static int sim_call(unsigned int what)
 #endif
 
 /* serve.c: starts the process that makes the file, while the picture is read: nothing else is to be done then. That process sleeps until "done" is not 0:
- * 1 if the picture is there, 2 if there is none. Not with the flash: the power chip waits for the photo already, and only strobe_after() knows whether it is good. */
+ * then it is the address of the developed picture, or PHOTO_FAILED. Not with the flash: the power chip waits for the photo already, and only strobe_after() knows whether it is good. */
 static struct {
 	void (*begin)(void);
 	volatile int *done;
 	int (*free)(void);	/* whether the photo before has left the place of the picture. 0: it has */
+	void (*choose)(struct development *d, int failed);	/* photos wait for their development (ring.h): which one comes now? d has the photo that was just taken. 0: always that one */
+	void (*over)(const struct development *d, int failed);	/* with "choose": a development is over */
 } photo_file;
 #define PLACE_WAITS 10000000	/* us. Then something is wrong with the file before, and this photo takes its place */
 
@@ -196,7 +200,7 @@ static int photo_capture(const struct list *l)
 static struct {
 	const struct photo_lists *lists;	/* 0: there is none */
 	struct player list;
-	volatile int *done;		/* of photo_file, for this photo. 0: nobody waits for it */
+	struct development what;
 	int over, failed;
 	struct player fix;
 	int back, fixed;		/* back: the way back to live view is over. fixed: the engine for the correction is ready */
@@ -204,28 +208,50 @@ static struct {
 
 static int photo_develops(void) { return !!developing.lists; }
 
-/* failed: there is nothing to develop. */
-static void develop_begin(const struct photo_lists *p, int failed)
+/* Before develop_begin(), while no other development runs: the list for this one. */
+static void develop_set(const struct photo_lists *p, const struct development *d)
+{
+	int now = bend_tables;
+
+	if (!d->picture)
+		return;
+	photo_white(&p->develop, d->white);
+	bend_tables = d->bends;
+	photo_bend(&p->develop);
+	bend_tables = now;
+	photo_place(&p->develop, RAW_IN, d->raw);
+	photo_place(&p->develop, DEVELOPED_OUT, ON_BUS(d->picture));
+}
+
+/* failed: there is no raw picture. */
+static void develop_begin(const struct photo_lists *p, const struct development *d, int failed)
 {
 	memset(&developing, 0, sizeof(developing));
 	developing.lists = p;
+	developing.what = *d;
 	developing.failed = failed;
-	developing.done = strobe_photo.fires || !photo_file.begin ? 0 : photo_file.done;
 	player_begin(&developing.list, &p->develop);
 }
 
 static void develop_over(void)
 {
+	volatile int *done = developing.what.done;
+
 	developing.over = 1;
 	strip_begun = 0;
-	photo_times.developed = now_us();
+	if (!developing.what.picture && !developing.failed)
+		return;
+	if (developing.what.last)
+		photo_times.developed = now_us();
 	if (play_talks || developing.list.failed)
 		player_tell(&developing.list);
-	if (!developing.done)
+	if (photo_file.over)
+		photo_file.over(&developing.what, developing.failed);
+	if (!done)
 		return;
 	__sync_synchronize();
-	*developing.done = developing.failed ? 2 : 1;
-	wake(developing.done);
+	*done = developing.failed ? PHOTO_FAILED : (int)developing.what.picture;
+	wake(done);
 }
 
 /*
@@ -240,7 +266,7 @@ static int develop_step(void)
 
 	if (!developing.lists)
 		return 0;
-	if (!developing.over && (developing.failed || !player_step(p, 100))) {
+	if (!developing.over && (developing.failed || !developing.what.picture || !player_step(p, 100))) {
 		developing.failed |= p->failed ? 2 : 0;
 		develop_over();
 	}
@@ -267,6 +293,24 @@ static unsigned int photo_free(const struct live *l)
 		return 0;
 	due = due < 200 ? 200 : due;
 	return rest < due ? rest : due;
+}
+
+/*
+ * A development in the middle of live view, for a raw picture that waits (ring.h). None of the registers of a development belongs to live view too, so it finds them as the last one left them.
+ * Live view rests until the first pass is over. In the recordings it corrected no picture so long, but took raw ones: with that the gap would be 0.07 s shorter, but its link has a value at each second sync then that was not recorded beside a first pass.
+ * The strips have beside them what they have behind a photo. Live view shows its last picture for 0.16 s.
+ */
+static void develop_between(struct live *l, const struct photo_lists *p, const struct development *d)
+{
+	live_stop(l);
+	develop_set(p, d);
+	develop_begin(p, d, 0);
+	developing.back = developing.fixed = 1;
+	while (!developing.over && developing.list.mark <= 10) {
+		develop_step();
+		usleep(photo_free(l));
+	}
+	live_begin(l);
 }
 
 /*
@@ -302,6 +346,7 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 {
 	static volatile int *busy;
 	struct player back;
+	struct development what = { .raw = photo_raw, .picture = photo_picture, .white = coming.white, .bends = bend_tables, .last = 1 };
 	int child, status, failed, begun = 0, beside = photo_beside && photo_together & TOGETHER_BACK && !strobe_photo.fires;
 
 	if (!busy)
@@ -321,8 +366,12 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 		photo_times.dark = photo_times.light = now_us();	/* it did not come so far */
 	while (photo_file.free && !photo_file.free() && now_us() - photo_times.dark < PLACE_WAITS)
 		usleep(300);
+	what.done = strobe_photo.fires || !photo_file.begin ? 0 : photo_file.done;	/* photo_file.begin() has set it */
+	if (photo_file.choose)
+		photo_file.choose(&what, failed);
+	develop_set(p, &what);
 	if (!(photo_together & TOGETHER_BACK)) {
-		develop_begin(p, failed);
+		develop_begin(p, &what, failed);
 		begun = 1;
 		while (!developing.over)
 			develop_step();
@@ -332,7 +381,7 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 		back_synced(&back);
 	while (player_step(&back, 100)) {
 		if (!begun && back.next > p->develops) {
-			develop_begin(p, failed);
+			develop_begin(p, &what, failed);
 			begun = 1;
 		}
 		develop_step();
@@ -340,7 +389,7 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 	if (play_talks || back.failed)
 		player_tell(&back);
 	if (!begun)
-		develop_begin(p, failed);
+		develop_begin(p, &what, failed);
 	develop_step();		/* without a picture it is over at once, and serve.c waits for the process that hears it */
 	developing.back = 1;
 	while (!beside && photo_develops())
@@ -391,11 +440,10 @@ static void photo_set(struct live *l, const struct photo_lists *p, const struct 
 	photo_used.white = white;
 	photo_used.beyond = gain_beyond(x.gain);
 	photo_white(capture, white);
-	photo_white(&p->develop, white);
+	photo_place(capture, RAW_OUT, photo_raw);
 	photo_white(&p->back, live_gains(l));
 	photo_white(&p->fix, live_gains(l));
 	photo_back_light(&p->back, LIVE_LINES - l->meter.sensor.time * 3 / 40, SENSOR_GAIN(l->meter.sensor.gain));
-	photo_bend(&p->develop);
 	unbend = live_bends(l);
 	coming.us = light.time;
 	coming.iso = ISO(x.gain);

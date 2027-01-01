@@ -21,7 +21,7 @@ struct pictures_range {
 };
 #define PICTURES_FRESH	_IOW('P', 0x51, struct pictures_range)
 
-#define WINDOWS		2
+#define WINDOWS		3
 #define LINE		32
 
 struct pictures {

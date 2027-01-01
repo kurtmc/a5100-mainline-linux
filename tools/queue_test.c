@@ -5,6 +5,8 @@
  * As in the camera it needs that place only after its light. So a photo begins while the one before it still leaves, but not if that one's file needs the raw picture, too, whose place is needed at once.
  * What queue_nice() is told is checked: the files hold back, but not while a photo waits for them, and not when the queue is nearly full.
  * A file with two of them was made while the next photo went over the picture. Checked are also the order, that no photo is lost or there twice, and that one that fails harms no other one.
+ * With "ring" it is ring.h: each photo has its own raw picture, and the pretend hardware makes developed ones of them in two places. The raw picture is only the photo's number there, which is read when the development begins. So a raw or a developed picture that
+ * somebody else still needed gives a wrong file, or a wrong picture in the look that each process takes first. Checked is also that no photo ever waits for a file as long as there are less than LIVE_PHOTOS of them.
  * With a style (style.h), less noise (finish.h) or HDR (hdr.h, three photos for a file) the pictures have noise, and every file must be the one that the same photo gives when nothing else happens.
  */
 #define _GNU_SOURCE
@@ -74,13 +76,14 @@ static int nice_of(int process)
 }
 #define mmap guarded
 #include "../mainline/initramfs/still.h"
+#include "../mainline/initramfs/ring.h"
 #undef mmap
 
 #define MEMINFO "meminfo"
 static int bad;
 #define CHECK(ok, ...) do { if (!(ok)) { bad++; printf("  BAD: " __VA_ARGS__); } } while (0)
 
-enum { SENSOR_US = 20000 };
+enum { SENSOR_US = 20000, DEVELOPS_US = 30000 };
 enum { FINE, SENSOR_FAILS, MAKER_DIES };
 struct run {
 	const char *name;
@@ -91,6 +94,7 @@ struct run {
 	int grain, hdr;				/* less noise, and every photo with a number that hdr divides is one of three */
 	int raw;				/* the files need the raw pictures, too */
 	int style;				/* a Creative Style (style.h) with more sharpness, which needs lines of the parts beside it. Only together with grain */
+	int ring;				/* 1: with ring.h. 2: and somebody looks at each photo first, for 50 ms */
 };
 static struct { unsigned int size, sum; } alone[40];
 
@@ -147,11 +151,12 @@ static int same(const char *name, unsigned int number)
 /* part: which of the three photos for HDR, or 0. They are 0, 1 and 2 stops apart. */
 static void sensor(const struct run *r, unsigned int number, int part)
 {
-	static unsigned int *place;
-	unsigned int w = number * 4 + part, flat = shade(number) + part * 20;
+	static unsigned int *places[SPOTS], *place;
+	unsigned int w = number * 4 + part, flat = shade(number) + part * 20, which = picture_at != PICTURE;
 
-	if (!place)
-		place = (unsigned int *)picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	if (!places[which])
+		places[which] = (unsigned int *)picture_memory(picture_at, (PICTURE_SIZE + 4095) & ~4095u);
+	place = places[which];
 	for (unsigned int i = 0; i < PICTURE_SIZE / 4; i++) {
 		unsigned int noise = r->grain || r->hdr ? (w = w * 1664525 + 1013904223) >> 8 & 0x0f070f07 : 0;
 
@@ -194,12 +199,24 @@ static void reference(const struct run *r)
 			exposed(r);
 			sensor(r, n, parts);
 			if (parts)
-				hdr_keep(picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u));
+				hdr_keep(picture_memory(picture_at, (PICTURE_SIZE + 4095) & ~4095u));
 		}
 		alone[n].size = picture_jpeg(file, JPEG_ROOM, 95, details(r), r->wide ? LINES_16_9 : HEIGHT, r->half, 0);
 		alone[n].sum = sum_of(file, alone[n].size);
 		CHECK(alone[n].size && (n == 1 || alone[n].sum != alone[n - 1].sum), "no reference for photo %u\n", n);
 	}
+}
+
+/* The look at a photo before its file is made: nothing may change it meanwhile. */
+static int looked(unsigned int number)
+{
+	const volatile unsigned int *p = picture_memory(picture_at, (PICTURE_SIZE + 4095) & ~4095u);
+	int good = 1;
+
+	for (int i = 0; i < 50; i++, usleep(1000))
+		for (unsigned int at = i * 1000; at < PICTURE_SIZE / 4; at += PICTURE_SIZE / 40)
+			good &= (p[at] >> 8 & 255) == shade(number);
+	return good;
 }
 
 /* What serve.c does with a photo */
@@ -222,6 +239,153 @@ static int deliver(unsigned int number, const struct run *r, volatile struct pla
 	return write(fd, file, size) != (int)size || !size || rename("new", name);
 }
 
+/* The pretend hardware develops: what was there is gone at once, and the picture is there at the end. It reads the raw picture all the time. */
+static unsigned int develops(const struct development *d, unsigned int raw)
+{
+	picture_at = d->picture;
+	if (!raw) {
+		memset((void *)picture_memory(picture_at, (PICTURE_SIZE + 4095) & ~4095u), 0x55, PICTURE_SIZE);
+		return raw_place[(d->raw - RAW_AT) / RAW_NEXT];
+	}
+	CHECK(raw == raw_place[(d->raw - RAW_AT) / RAW_NEXT], "photo %u lost its raw picture while it was developed\n", raw / 4);
+	return 0;
+}
+
+/* serve.c with "ring=1" and a sensor that is much faster than the files */
+static void test_ring(const struct run *r)
+{
+	static struct live_shared shared;
+	static struct queue q;
+	static struct ring ring;
+	static volatile unsigned int *answers;
+	struct development now = { 0 };
+	unsigned int number = 0, seen = 0, most = 0, asked = 0, begin = now_us(), files = 0, ends = 0, count = 0, ready_at = 0, longest = 0, again = 0, file_from = 0, idle = 0, ahead = 0, raw = 0;
+	int parts = 0, saving = 0, status, before = bad;
+
+	memset(&shared, 0, sizeof(shared));
+	memset(&q, 0, sizeof(q));
+	memset(&ring, 0, sizeof(ring));
+	if (!answers)
+		answers = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	queue_begin(&q);
+	q.ring = 1;
+	slow_us = r->half ? 4000 : 3000;
+	while (seen < r->photos && now_us() - begin < 60000000) {
+		if (shared.photo_wanted < r->photos && shared.photo_wanted - seen < LIVE_PHOTOS && now_us() - asked >= r->slow * 1000) {
+			shared.photo_wanted++;
+			asked = now_us();
+		}
+		for (; seen != shared.photo_done; seen++) {
+			unsigned int n = seen + 1, failed = shared.photo_error[n % LIVE_PHOTOS] == n;
+			char name[40];
+
+			snprintf(name, sizeof(name), "photo%u", n % LIVE_PHOTOS);
+			CHECK(failed == (n == r->fails), "photo %u %s\n", n, failed ? "failed" : "should have failed");
+			if (!failed)
+				CHECK(r->grain || r->hdr ? same(name, n) : right(name, n, r->half), "the file of photo %u is not photo %u\n", n, n);
+			files += !unlink(name);
+		}
+		queue_step(&q, &shared);
+		ring_step(&q, &ring);
+		most = q.taken - q.done > most ? q.taken - q.done : most;
+		if (q.taken != q.done && !q.place[(q.done + 1) % LIVE_PHOTOS].turn && q.process[(q.done + 1) % LIVE_PHOTOS]) {
+			idle += file_from ? now_us() - file_from : 0;	/* no file is made now */
+			file_from = now_us();
+		} else {
+			file_from = 0;
+		}
+		if (saving && waitpid(saving, &status, WNOHANG))
+			saving = 0;
+		if (ends && (int)(now_us() - ends) >= 0) {
+			sensor(r, raw / 4, raw % 4);
+			develops(&now, raw);
+			ring_over(&q, &ring, &now, 0);
+			if (now.done) {
+				*now.done = now.picture;
+				wake(now.done);
+			}
+			ends = 0;
+		}
+		if (!ends && !saving && !parts && shared.photo_wanted == number && ring_later(&q, &ring, &now)) {
+			ahead += now.photo != q.done + 1;
+			again += !now.done;
+			ring_begins(&ring, &now);
+			raw = develops(&now, 0);
+			ends = (now_us() + DEVELOPS_US) | 1;
+		}
+		if ((shared.photo_wanted == number && !parts) || saving || ends) {
+			ready_at = 0;
+			usleep(300);
+			continue;
+		}
+		ready_at = ready_at ? ready_at : now_us();
+		if (q.taken - q.done >= LIVE_PHOTOS || (r->hdr && ring_place(&q, &ring, number + !parts) < 0)) {
+			usleep(300);
+			continue;
+		}
+		if (now_us() - ready_at > longest)
+			longest = now_us() - ready_at;
+		ready_at = 0;
+		number += !parts;
+		if (!parts)
+			parts = parts_of(r, number);
+		hdr.left = --parts;
+		exposed(r);
+		raw_place[(ring_raw(number) - RAW_AT) / RAW_NEXT] = number * 4 + parts;
+		volatile struct place *place = parts ? 0 : queue_next(&q);
+		volatile unsigned int *done = answers + count++ % 64;
+		int process = 0, fails = number == r->fails && r->how == SENSOR_FAILS;
+		*done = 0;
+		if (!(process = fork())) {
+			while (!*done)
+				sleep_while(done, 0);
+			picture_at = *done;
+			if (picture_at == PHOTO_FAILED)
+				exit(1);
+			if (parts) {
+				hdr_keep(picture_memory(picture_at, (PICTURE_SIZE + 4095) & ~4095u));
+				exit(0);
+			}
+			if (number == r->fails)
+				raise(SIGKILL);
+			if (r->ring == 2 && !looked(number))
+				exit(4);
+			picture_at = ring_wait(place);
+			exit(!picture_at ? 5 : deliver(number, r, place));
+		}
+		usleep(SENSOR_US);
+		now = (struct development){ .photo = fails ? 0 : number, .raw = ring_raw(number), .done = (volatile int *)done };
+		if (fails) {
+			*done = PHOTO_FAILED;
+			wake(done);
+			waitpid(process, 0, 0);
+			process = 0;
+		} else {
+			ring_choose(&q, &ring, &now, parts || hdr.steps);
+			if (now.picture) {
+				raw = develops(&now, 0);
+				ends = (now_us() + DEVELOPS_US) | 1;
+			}
+		}
+		if (parts) {
+			saving = process;
+			continue;
+		}
+		shared.photo_taken = number;
+		queue_add(&q, process);
+		hdr_end();
+	}
+	picture_at = PICTURE;
+	CHECK(seen == r->photos, "only %u of %u photos came\n", seen, r->photos);
+	CHECK(files == r->photos - !!r->fails, "%u files\n", files);
+	CHECK(waitpid(-1, 0, WNOHANG) < 0 && errno == ECHILD, "a process is left\n");
+	CHECK(r->photos > LIVE_PHOTOS || r->hdr || longest < 20000, "a photo waited %u ms, and only files were in its way\n", longest / 1000);
+	CHECK(most == (r->slow ? 1 : r->photos < LIVE_PHOTOS ? r->photos : LIVE_PHOTOS) || r->hdr || r->fails, "only %u at once\n", most);
+	CHECK(r->slow || r->hdr || r->fails || again, "nothing was developed again, so this tested nothing\n");
+	printf("%s ring, %s: %u photos in %u ms, up to %u at once, %u developed again and %u ahead of time, no file was made for %u ms, the longest wait %u ms\n", bad == before ? "good" : "BAD ", r->name, seen, (now_us() - begin) / 1000, most, again, ahead, idle / 1000, longest / 1000);
+	munmap((void *)q.place, 4096);
+}
+
 static void test(struct run r)
 {
 	static struct live_shared shared;
@@ -239,6 +403,10 @@ static void test(struct run r)
 	photo_style = style_make(&style, &(struct live_wish){ .style = r.style, .sharpness = r.style ? 3 : 0 }) ? &style : 0;
 	if (r.grain || r.hdr)
 		reference(&r);
+	if (r.ring) {
+		test_ring(&r);
+		return;
+	}
 	begin = now_us();
 	memset(&shared, 0, sizeof(shared));
 	memset(&q, 0, sizeof(q));
@@ -381,8 +549,9 @@ static void test_medium(unsigned int lines, unsigned int high)
 	printf("%s size M from %u lines, at most %u away from the exact values\n", bad == before ? "good" : "BAD ", lines, most);
 }
 
-int main(void)
+int main(int count, char **words)
 {
+	int only = count > 1 && !strcmp(words[1], "ring");
 	static const struct run runs[] = {
 		{ "24 megapixels", 12, 0, 1000 }, { "6 megapixels", 30, 1, 1000 }, { "12 megapixels", 12, 2, 1000 }, { "no memory for copies", 6, 0, 150 }, { "single photos", 4, 0, 1000, .slow = 1500 }, { "raw pictures", 6, 0, 1000, .raw = 1 },
 		{ "less noise", 8, 0, 1000, .grain = 2 }, { "less noise, 6 megapixels", 10, 1, 1000, .grain = 3 }, { "less noise, 12 megapixels", 8, 2, 1000, .grain = 1 }, { "all work", 6, 0, 1000, .bend = 1, .grain = 3 }, { "all work, 16:9", 6, 0, 1000, .bend = 1, .wide = 1, .grain = 3 },
@@ -390,6 +559,8 @@ int main(void)
 		{ "all work and a style", 6, 0, 1000, .bend = 1, .grain = 3, .style = 1 }, { "all work and a style, 16:9", 6, 0, 1000, .bend = 1, .wide = 1, .grain = 3, .style = 1 },
 		{ "less noise and a style, 6 megapixels", 10, 1, 1000, .grain = 3, .style = 1 }, { "all work and a style, 12 megapixels", 6, 2, 1000, .bend = 1, .grain = 3, .style = 1 }, { "HDR and a style", 5, 0, 1000, .grain = 1, .hdr = 2, .style = 5 },
 		{ "the sensor fails", 9, 1, 1000, 4, SENSOR_FAILS }, { "the first one fails", 5, 1, 1000, 1, SENSOR_FAILS }, { "a process dies", 9, 1, 1000, 4, MAKER_DIES }, { "the last one fails", 7, 0, 1000, 7, MAKER_DIES },
+		{ "24 megapixels", 6, 0, .ring = 2 }, { "24 megapixels, for longer", 20, 0, .ring = 1 }, { "6 megapixels", 30, 1, .ring = 2 }, { "single photos", 4, 0, .slow = 1500, .ring = 2 }, { "less noise and a style", 8, 0, .grain = 3, .bend = 1, .style = 1, .ring = 1 },
+		{ "every third photo HDR", 9, 0, .grain = 1, .hdr = 3, .ring = 1 }, { "only HDR", 5, 1, .hdr = 1, .ring = 1 }, { "the sensor fails", 9, 1, 0, 4, SENSOR_FAILS, .ring = 1 }, { "a process dies", 9, 1, 0, 4, MAKER_DIES, .ring = 2 },
 	};
 	char folder[] = "build/queue_test.XXXXXX";	/* of its own: two tests at once took each other's photos */
 	int fd = mkdtemp(folder) && !chdir(folder) ? open(MEM, O_RDWR | O_CREAT, 0600) : -1;
@@ -402,7 +573,8 @@ int main(void)
 	test_medium(HEIGHT, MEDIUM_HEIGHT);
 	test_medium(LINES_16_9, MEDIUM_16_9);
 	for (unsigned int i = 0; i < sizeof(runs) / sizeof(*runs); i++)
-		test(runs[i]);
+		if (!only || runs[i].ring)
+			test(runs[i]);
 	unlink(MEM);
 	unlink(MEMINFO);
 	for (unsigned int i = 0; i < LIVE_PHOTOS; i++) {

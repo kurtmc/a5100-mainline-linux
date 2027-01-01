@@ -11,7 +11,7 @@
 #include <sys/ioctl.h>
 #endif
 
-#define PICTURE		0xa9800000	/* UYVY, where develop.ops puts it */
+#define PICTURE		0xa9800000	/* UYVY, where develop.ops puts it if nobody wants another place (ring.h) */
 #define WIDTH		6000
 #define HEIGHT		4000
 #define PICTURE_SIZE	(WIDTH * HEIGHT * 2)
@@ -24,6 +24,7 @@
 #define CLEAR		9
 #define MARK		10
 #define PATIENCE	300000		/* us */
+#define RAW_AT		0x97800000u	/* where capture.ops puts the raw picture if nobody wants another place */
 #define TABLE		0x952d3f00	/* develop.ops reads it, tools/still_replay.py gets it from the recording */
 #define CORES		MAKERS
 #ifdef PRETEND			/* a test on a PC: no wait fails, and there is no 2 MHz counter */
@@ -31,6 +32,8 @@
 #else
 #define PRETEND		0
 #endif
+
+static unsigned int picture_at = PICTURE;	/* the developed picture that this process works with */
 
 struct op { unsigned int kind, us, at, value; };
 struct list { const struct op *op; unsigned int count, last_wait; };
@@ -163,6 +166,35 @@ static void photo_back_light(const struct list *back, unsigned int shutter, unsi
 	if (found != 0x33)
 		stop("the list back to live view is too old", found, back->count);
 }
+
+/* The registers with the address of a picture in the lists. Both of Sony's photos in a row have other ones there, and nothing else of the lists is different for it. */
+enum { RAW_OUT = 0xf30023a0, RAW_IN = 0xf3102220, DEVELOPED_OUT = 0xf38912a0 };
+
+/* The entries of "l" that write to the register "at" lead to the picture at "now". The first of them has its begin, the others keep how far behind it they are. */
+static void photo_place(const struct list *l, unsigned int at, unsigned int now)
+{
+	struct op *op = (struct op *)l->op;
+	unsigned int before = 0;
+
+	for (unsigned int i = 0; i < l->count; i++)
+		if (op[i].kind == 4 && op[i].at == at) {
+			before = before ? before : op[i].value;
+			op[i].value += now - before;
+		}
+	if (!before)
+		stop("the photo's list has no place for the picture", at, now);
+}
+
+/* What a development does */
+struct development {
+	unsigned int photo;		/* its number, for ring.h */
+	unsigned int raw, picture;	/* where it reads, and where it writes. picture 0: there is nothing to do */
+	struct white white;
+	int bends;			/* bend_tables for it */
+	int last;			/* it is for the photo that was just taken, not for one before */
+	volatile int *done;		/* of photo_file, for its photo. 0: nobody waits for it */
+};
+enum { PHOTO_FAILED = 2 };		/* in "done", instead of the address of the picture */
 
 /* Give the colours of the next photo these gains, in all three lists. */
 static void photo_white(const struct list *l, struct white w)
@@ -498,7 +530,7 @@ static unsigned int picture_file(struct target *t, unsigned int quality, const s
 {
 	const int medium = half == 2, sharp = photo_style && photo_style->sharp;
 	const unsigned int high = medium ? lines == LINES_16_9 ? MEDIUM_16_9 : MEDIUM_HEIGHT : half ? lines / 2 : lines, row = medium ? MEDIUM_WIDTH : half ? HALF_ROW : WIDTH, each = sharp ? 2 * PIECE : PIECE, pieces = (high + each - 1) / each;
-	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
+	const volatile unsigned int *p = picture_cached(picture_at, PICTURE_SIZE);
 	unsigned char *rooms = mmap(0, PIECES * PIECE_ROOM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	static unsigned int band[8 * WIDTH / 2];
 	static struct jpeg j;
@@ -509,8 +541,8 @@ static unsigned int picture_file(struct target *t, unsigned int quality, const s
 	making = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if (making == MAP_FAILED || rooms == MAP_FAILED)
 		return 0;
-	if (!p || picture_fresh(PICTURE, 32)) {
-		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	if (!p || picture_fresh(picture_at, 32)) {
+		p = picture_memory(picture_at, (PICTURE_SIZE + 4095) & ~4095u);
 		for (int i = 0; i < PIECES; i++)
 			making->fresh[i] = 2;
 	}

@@ -59,8 +59,8 @@ static void review_rows(const volatile unsigned int *p, unsigned int from, unsig
 				out[x] = 0xff000000;
 			continue;
 		}
-		picture_fresh(PICTURE + above * ROW * 4, ROW * 4);
-		picture_fresh(PICTURE + (above + 5) * ROW * 4, ROW * 4);
+		picture_fresh(picture_at + above * ROW * 4, ROW * 4);
+		picture_fresh(picture_at + (above + 5) * ROW * 4, ROW * 4);
 		for (unsigned int x = 0, at = 0; x < PAIRS; x++, at += 100) {	/* 100 ninths of a word for each two points */
 			const unsigned int *a = one + (at * 7282 >> 16), *b = two + (at * 7282 >> 16);
 			unsigned int colour = 0, light[2] = { 0 };
@@ -103,9 +103,9 @@ static void review_show(volatile struct live_shared *s, unsigned int number, con
 
 	if (s->by_android || !(s->ready.armed & ARM_REVIEW) || w->range >= RANGE_HDR || s->photo_wanted != number)
 		return;
-	p = picture_cached(PICTURE, PICTURE_SIZE);
+	p = picture_cached(picture_at, PICTURE_SIZE);
 	if (!p)
-		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+		p = picture_memory(picture_at, (PICTURE_SIZE + 4095) & ~4095u);
 	review_to = review_new(number, name, sizeof(name));
 	if (!review_to)
 		return;

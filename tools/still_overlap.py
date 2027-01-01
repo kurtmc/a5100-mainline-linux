@@ -18,9 +18,11 @@ Then each of these has to be in the recordings:
  3. each register that both write was written by both in one development
  4. each message to the power chip was sent in the same part of the photo, or when live view had stopped, as in all photos of ours so far. The questions while a long light falls were not in the recordings, so photos over 1/16 s do not count here
  5. the development and live view never use the same link. Units send pictures to each other through numbered links inside the chip. Two pictures on one link damage both, and nothing says so
+ 6. only the registers in PLACES lead a unit of a photo to memory, with the places of ring.h. Two photos in a row had their own ones in the recordings, too. Which of ours were not among those is said
+The same for developments in the middle of live view, for raw pictures that wait (ring.h).
 Without the development beside live view, and without the talk beside both (photo_together = 0), nothing of this may be at the same time.
 What the hardware copied by itself for Sony's software was not recorded, so another write stands for it: 0xf3886074 for the DMA channel 0xf0103000 of the correction, and the request 0xfc0100fc for the settings of the front end, which come right before it."""
-import collections, os, shutil, subprocess, sys
+import collections, os, re, shutil, subprocess, sys
 sys.path.insert(0, 'tools')
 import numpy as np, still_log
 BUILD = 'build/overlap' + '-wrong' * ('wrong' in sys.argv)  # both can run at once
@@ -38,6 +40,11 @@ KNOWN = {  # not in the recordings, and why it is good all the same
     (0xf3441200, 3): 'the reader of the screen. The kernel restarts another layer of it during photos since the first one'}
 STOP, PORT_GO, PIN = (0xfc080108, 0), (0xf2405600, 0x38000000), lambda bank, on: 0xf2910044 + (bank << 8) + (0 if on else 4)
 DEVELOPS = np.array([0xf310, 0xf311, 0xf389])
+PLACES = {0xf30023a0: 'raw', 0xf3102220: 'raw', 0xf38912a0: 'developed'}  # written by the capture, read and written by the development
+def places():
+    """{'raw', 'developed': addresses that ring.h uses}"""
+    text = open('mainline/initramfs/still.h').read() + open('mainline/initramfs/ring.h').read(); number = lambda p: int(re.search(p, text)[1], 16); raw, first = number(r'define RAW_AT\s+(0x[0-9a-f]+)'), number(r'define PICTURE\s+(0x[0-9a-f]+)')
+    return {'raw': [raw + i * number(r'RAW_NEXT = (0x[0-9a-f]+)') for i in range(6)], 'developed': [first, number(r'spot_at\[SPOTS\] = { PICTURE, (0x[0-9a-f]+)u }')]}
 
 class Photo:
     """One development with all that is written meanwhile. us, at, value: arrays. own: writes of the development"""
@@ -114,13 +121,13 @@ def ours(memory, wrong):
     with open(BUILD + '/mem', 'wb') as f: f.truncate(1 << 32); f.seek(0x96100000); f.write(open(memory, 'rb').read()); f.seek(0x93022000); f.write(b'\x80\x60' * (640 * 360))
     subprocess.run(['gcc', '-O2', '-w', '-DSIMULATE', '-DMEM="%s/mem"' % BUILD, '-o', BUILD + '/test', 'mainline/initramfs/overlap_test.c', '-lm'], check=True)
     cases = [(7, 20000, 0, str(at), str(at + 700)) for at in range(1500, 1540, 3)] + [(7, light, 0, '1500', '%d' % (2300 + light // 1000)) for light in (1000, 5000, 9000, 13000, 100000, 500000)] + [(7, 20000, 400, '1500', '2300'), (7, 20000, 250, '1510', '2300')]
-    cases += [(0, 20000, 0, '1500', '2300')]
+    cases += [(0, 20000, 0, '1500', '2300')] + [(7, 20000, 0, 'ring', '1500', *('d%d' % (1950 + 403 * i + at) for i in range(5)), '%d' % (4200 + at)) for at in range(0, 40, 4)]
     for n, c in enumerate(cases):
         trace = BUILD + '/trace'; r = subprocess.run([BUILD + '/test', lists] + [str(x) for x in c], env={**os.environ, 'TRACE': trace, **({'WRONG': '1'} if wrong else {})}, capture_output=True, text=True, errors='replace')
         said = [l for l in r.stdout.split('\n') if 'times:' in l]
         if r.returncode: sys.exit('photos %s: the program did something wrong\n%s%s' % (c, r.stdout[-600:], r.stderr[-300:]))
         t = np.loadtxt(trace, dtype=np.int64, converters={3: lambda x: int(x, 16), 4: lambda x: int(x, 16)}, encoding=None); us, who, at, value = t[:, 0].astype(float), t[:, 1], t[:, 3], t[:, 4]; orders = us[who == 40]
-        photos = []
+        orders = us[(who == 40) | (who == 41)]; photos = []  # of a photo, or of a development in the middle of live view
         for i, o in enumerate(orders):
             q = (us >= o) & (us < (orders[i + 1] if i + 1 < len(orders) else 1e12)) & (who < 30); photos.append(Photo('ours', us[q], at[q], value[q], who[q] == 10, us[q][0], us[q][who[q] == 10][-1]))
         k = np.isin(who, (1, 30)); yield c, said, photos, talk(us[k], at[k], value[k])
@@ -141,6 +148,7 @@ if __name__ == '__main__':
         w, _, _ = still_log.load(d); w = w[(w['us'] >= a * 1000) & (w['us'] < b * 1000)]
         for n, parts in talk(w['us'], w['at'].astype(np.int64), w['value'].astype(np.int64)).items(): talks[n] |= parts
     for p in sony: assert p.links(True) and p.links(False) and not set(p.links(True)) & set(p.links(False)), p.name
+    place = {k: set() for k in ('raw', 'developed')}; allowed = places()
     bad = collections.OrderedDict(); seen = collections.Counter(); took = []; registers = collections.defaultdict(list); excused = set()
     def miss(what, c): bad.setdefault(what, c)
     for c, said, photos, said_to in ours(sys.argv[3], wrong):
@@ -157,6 +165,10 @@ if __name__ == '__main__':
                 seen[s] += 1
                 if s not in where: miss('%s: the %s is busy %s' % (s[0], s[2], s[1]), c)
             for a in p.shared() - shared: miss('%08x is written by both' % a, c)
+            for t, a, v in zip(p.us, p.at, p.value):
+                if int(a) in PLACES:
+                    k = PLACES[int(a)]; to = int(v) + (0x80000000 if k == 'developed' else 0); base = max((x for x in allowed[k] if x <= to), default=0); place[k].add(base)
+                    if to - base >= 0x3000: miss('%08x leads to %08x, which is no place for a %s picture' % (a, to, k), c)
             own, others = p.links(True), p.links(False)
             for n in set(own) & set(others): miss('link %d is used by the development (%08x) and by live view (%08x) in a %s' % (n, own[n][0], *others[n]), c)
         for n, parts in said_to.items():
@@ -168,6 +180,10 @@ if __name__ == '__main__':
         for c, l in took: print(c, l)
     for (part, block), l in registers.items(): miss('%s: %s' % (part, ', '.join(sorted({'%08x = %s' % (a, v) for a, v, _ in l})[:6]) + (' and more' if len({x[:2] for x in l}) > 6 else '')), l[0][2])
     for s in sorted(where, key=str): print('%-10s %-13s %-10s busy: %s' % (*s, ', '.join(sorted(where[s])) + ('' if seen[s] else ' (not in ours)')))
+    for a, k in PLACES.items():  # what Sony's software had there
+        for d in sys.argv[1:3]:
+            w, _, _ = still_log.load(d); place[k] -= {int(v) + (0x80000000 if k == 'developed' else 0) for v in w['value'][w['at'] == a]}
+    for k, l in place.items(): print('places of %s pictures that were not recorded: %s' % (k, ' '.join('%08x' % x for x in sorted(l)) or 'none'))
     for a, v in sorted(excused): print('%08x = %x: %s' % (a, v, KNOWN[a, v]))
     for what, c in bad.items(): print('NOT IN THE RECORDINGS: %s   (first with %s)' % (what, ' '.join(map(str, c))))
     print('%d overlaps that Sony\'s software did not have' % len(bad) if bad else 'GOOD: %d photos, each overlap was recorded' % len(took)); sys.exit(bool(bad))

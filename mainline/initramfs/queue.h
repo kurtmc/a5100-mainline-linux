@@ -26,6 +26,8 @@ struct place {
 	volatile int leave;			/* the next photo wants the place */
 	volatile int left[QUEUE_PARTS];		/* 1: does not read there any more */
 	volatile int last;			/* they do nothing but the file any more, and that comes last of all */
+	volatile int looks;			/* ring.h: its process has not yet looked at the picture, or does */
+	volatile unsigned int at;		/* ring.h, with "turn": where the picture is */
 };
 
 /* What the processes that make a file tell each other. "Lines" here are those of the hardware's picture, blocks have PIECE of them */
@@ -46,6 +48,7 @@ struct queue {
 	int process[LIVE_PHOTOS];		/* who makes the file. 0: the photo did not work */
 	unsigned int asked;			/* when somebody looked for the memory for a copy */
 	int nice[LIVE_PHOTOS];			/* what queue_nice() has set */
+	int ring;				/* ring.h says whose turn it is */
 };
 
 static const char *queue_memory = "/proc/meminfo";
@@ -76,7 +79,8 @@ static volatile struct place *queue_next(struct queue *q)
 	volatile struct place *p = &q->place[(q->taken + 1) % LIVE_PHOTOS];
 
 	memset((void *)p, 0, sizeof(*p));
-	p->turn = q->done == q->taken;
+	p->turn = !q->ring && q->done == q->taken;
+	p->looks = q->ring;
 	return p;
 }
 
@@ -137,7 +141,8 @@ static void queue_step(struct queue *q, volatile struct live_shared *s)
 		__sync_synchronize();
 		s->photo_done = q->done = number;
 		wake(&s->photo_done);
-		q->place[(number + 1) % LIVE_PHOTOS].turn = 1;
+		if (!q->ring)
+			q->place[(number + 1) % LIVE_PHOTOS].turn = 1;
 	}
 	queue_order(q);
 }
@@ -202,7 +207,7 @@ static void part_fresh(volatile struct making *m, int from, int to)
 				usleep(300);
 		if (m->fresh[i] == 2)
 			continue;
-		picture_fresh(PICTURE + i * PIECE * QUEUE_ROW * 4, (i < PIECES - 1 ? PIECE : HEIGHT - i * PIECE) * QUEUE_ROW * 4);
+		picture_fresh(picture_at + i * PIECE * QUEUE_ROW * 4, (i < PIECES - 1 ? PIECE : HEIGHT - i * PIECE) * QUEUE_ROW * 4);
 		__sync_synchronize();
 		m->fresh[i] = 2;
 	}

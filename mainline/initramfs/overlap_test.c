@@ -1,6 +1,7 @@
 /*
  * Photos in the middle of live view on a PC, as serve.c takes them: live view, the way back to it, the development and the talk with the power chip at the same time. tools/still_overlap.py builds it, runs it and compares what was at the same time with the recordings.
  * overlap_test LISTS TOGETHER LIGHT BUSY AT...	LISTS: of tools/still_replay.py. TOGETHER: photo_together in photo.h. LIGHT: the photos' time in us, 0: as live view thinks. AT: when each photo is wanted, in ms. BUSY: ms after a photo's order for which the photo before it needs the place of the picture
+ * "ring" before the times: each photo has its own places, as with ring.h. Then "dAT" is a raw picture that waits for its development: from then on it is wanted in the middle of live view
  *
  * The sensor, the capture chain and the correction are those of liveview_sim.h, which ends the test when live view does something too late or in the wrong place. The power chip is the one of shutter_test.c. Both have the same clock.
  * For each photo it prints the line that serve.c prints, and at last what live view has missed.
@@ -69,6 +70,7 @@ static int sleeps(unsigned int us) { clock_us += us; return now_us() * 0; }
 #define usleep sleeps
 #undef LAST
 #include "photo.h"	/* but shutter.h was compiled above, with the CA's clock */
+#include "ring.h"
 
 static struct live l;
 static struct photo_lists lists;
@@ -84,6 +86,13 @@ static int place_is_free(void) { return (int)(now_us() - busy_until_us) >= 0; }
 
 static volatile int answer;	/* what the process hears that makes the file: 1 there is a picture, 2 there is none */
 static int files;
+static int developed;	/* in the middle of live view */
+
+static void development_ends(const struct development *d, int failed)
+{
+	developed += !d->last && !failed;
+	(printf)("developed from %x at %x%s\n", d->raw, d->picture, d->last ? "" : ", in live view");
+}
 
 static void file_begins(void)
 {
@@ -104,11 +113,16 @@ static void ca_begins(void)
 
 int main(int argc, char **argv)
 {
-	unsigned int photos = argc - 5, n = 0, order = 0, view = 0, since = 0, end = 0;
+	unsigned int photos = argc - 5, n = 0, order = 0, view = 0, since = 0, end = 0, seen = 0, gap = 0;
 	static struct live_wish wish;
 	static struct exif details;
-	int waits = 0, bad = 0, status;
+	struct development again = { 0 };
+	int waits = 0, bad = 0, status, ring = argc > 5 && !strcmp(argv[5], "ring"), later = 0, wanted = 0;
 
+	argc -= ring;
+	photos -= ring;
+	for (int i = 5; ring && i < argc; i++)
+		argv[i] = argv[i + 1];
 	if (argc < 6)
 		return 2;
 	photo_together = atoi(argv[2]);
@@ -124,14 +138,37 @@ int main(int argc, char **argv)
 	photo_file.free = place_is_free;
 	photo_file.begin = file_begins;
 	photo_file.done = &answer;
+	if (ring)
+		photo_file.over = development_ends;
 	live_begin(&l);
 	while (n < photos || waits || now_us() < end) {
 		unsigned int ready = live_step(&l);
 
 		if (ready && waits && !view)
 			view = now_us();
+		if (ready) {
+			gap = later && now_us() - seen > gap ? now_us() - seen : later ? gap : 0;
+			seen = now_us();
+		}
+		if (n < photos && argv[5 + n][0] == 'd' && !waits) {	/* as photo_later() in serve.c */
+			if (!later && now_us() >= strtoul(argv[5 + n] + 1, 0, 10) * 1000) {
+				view = 0;
+				again = (struct development){ .photo = 1, .raw = ring_raw(n), .picture = spot_at[!(wanted & 1)], .white = { 664, 479 }, .bends = BEND_ALL };
+				later = 1;
+				sim_trace(41, 0, 0, n);
+				develop_between(&l, &lists, &again);
+			} else if (later && !photo_develops()) {
+				(printf)("live view had no picture for %u ms\n", gap / 1000);
+				later = 0;
+				wanted++;
+				n++;
+				since = l.corrected;
+				end = now_us() + 300000;
+				continue;
+			}
+		}
 		if (waits && view && !photo_develops()) {
-			if (answer != (getenv("NOPHOTO") || getenv("NODEVELOP") ? 2 : 1) || files != (int)n) {
+			if (answer != (getenv("NOPHOTO") || getenv("NODEVELOP") ? PHOTO_FAILED : (int)photo_picture) || files != (int)n - wanted) {
 				(printf)("the file's process heard %d, and %d of them began for %u photos\n", answer, files, n);
 				bad++;
 			}
@@ -139,7 +176,7 @@ int main(int argc, char **argv)
 			waits = 0;
 			end = now_us() + 300000;
 		}
-		if (n == photos || waits || now_us() < strtoul(argv[5 + n], 0, 10) * 1000 || l.corrected < 20 || (n && l.corrected - since < 3)) {
+		if (n == photos || waits || argv[5 + n][0] == 'd' || now_us() < strtoul(argv[5 + n], 0, 10) * 1000 || l.corrected < 20 || (n && l.corrected - since < 3)) {
 			unsigned int rest = photo_free(&l);	/* as serve.c */
 
 			if (rest > 100)
@@ -151,6 +188,10 @@ int main(int argc, char **argv)
 		busy_until_us = order + atoi(argv[4]) * 1000;
 		ca_begins();
 		sim_trace(40, 0, 0, n);
+		if (ring) {
+			photo_raw = ring_raw(n);
+			photo_picture = spot_at[n % SPOTS];
+		}
 		photo_stop(&l, &lists, &wish, &details);
 		if (!coming.capture)
 			photo_set(&l, &lists, &wish, &details);
@@ -166,5 +207,7 @@ int main(int argc, char **argv)
 		live_begin(&l);
 	}
 	(printf)("%u pictures taken, %u corrected, %u late, %u jammed, %u slips, %d wrong in the talks, %d photos failed\n", l.taken, l.corrected, l.c.late, l.c.jammed, l.c.slips, wrong, bad);
+	if (developed != wanted)
+		bad += (printf)("%d raw pictures were developed in the middle of live view instead of %d\n", developed, wanted);
 	return bad || wrong || l.c.late || l.c.jammed;
 }

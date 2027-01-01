@@ -250,10 +250,10 @@
 };
 
 &{/soc} {
-	/* Where the units leave the small picture of live view (640x360) and a developed photo (6000x4000), 2 bytes a pixel */
+	/* Where the units leave the small picture of live view (640x360) and a developed photo (6000x4000), 2 bytes a pixel, and a second photo (initramfs/ring.h): in the 64 MB behind what the units use, which Linux does not get */
 	pictures@93022000 {
 		compatible = "sony,cxd90014-pictures";
-		reg = <0x93022000 0x71000>, <0xa9800000 0x2dc7000>;
+		reg = <0x93022000 0x71000>, <0xa9800000 0x2dc7000>, <0x9c000000 0x2dc7000>;
 	};
 };
 

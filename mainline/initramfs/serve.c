@@ -1,5 +1,5 @@
 /*
- * serve LISTS [PICTURES] [flash=WHAT] [shutter=US] [cores=MASK] [together=BITS]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
+ * serve LISTS [PICTURES] [flash=WHAT] [shutter=US] [cores=MASK] [together=BITS] [ring=1]: the camera for Android. Nothing of it appears on the screen, Android's camera service (mainline/android/camera/service.cc) takes the pictures from the folder in shared.h.
  * Live view runs while somebody asks for pictures. LISTS is a directory with the files of tools/still_replay.py, for full-size photos.
  * Photos wait for their files in a queue (queue.h), so the next one can be taken before. In between live view shows at least so many PICTURES: BETWEEN, if they are not given.
  * flash: off, as without it. up: the power chip hears that the flash is up when the photographer wants it, nothing more. charge: the flash is charged when the photographer wants it, but photos are taken without it. signal: that, and 100 signals for the pre-flash that the power chip ignores.
@@ -7,9 +7,10 @@
  * shutter: photos with more light than that get the electronic shutter. Without it SHUTTER_PROVED is the limit.
  * cores: where the photos' files are made, 15 for all four cores. 7 leaves the one that follows the sensor alone.
  * together: what of a photo goes on at the same time, as in Sony's software. 7, as without it: everything. 0: one after the other. 1, 2 and 4 are TOGETHER_BACK, TOGETHER_TALK and TOGETHER_SYNC in photo.h.
+ * ring: 1: photos wait for their files as raw pictures, each in its own place (ring.h). 0, as without it: one place for each picture, and the processors copy the developed one before the next comes.
  *
  * Each photo says when everything happened: "times: order A, light B, dark C, live view D, developed E". A is the clock in ms when this program saw the order, and the others are ms after that:
- * the first line of the sensor begins to collect light, the shutter has closed, live view has its next picture, the photo is ready for its file.
+ * the first line of the sensor begins to collect light, the shutter has closed, live view has its next picture, the photo is developed. 0: with "ring" that came later. "photo N developed" says so then.
  *
  * Five processes, six with the flash: this one follows the sensor on a core of its own, the second copies the small pictures out of the hardware's slow memory, the third works the lens (glass.h), the fourth looks for faces (people.h), and some more make each photo's file.
  */
@@ -21,6 +22,7 @@
 #include "follow.h"
 #include "trigger.h"
 #include "review.h"
+#include "ring.h"
 
 #define FOLDER "/dev/a5100"
 /* 25 a second. After a photo the sensor and the raw engine need a moment to be back in step with live view. Sony's software began its next photo 0.1 s after the first picture of live view, and so does this.
@@ -33,6 +35,7 @@
 static volatile struct live_shared *shared;
 static volatile struct glass *glass;
 static struct queue queue;
+static struct ring ring;
 static int saving;	/* the process that keeps one of the photos for HDR (hdr.h) */
 static struct { unsigned int number; struct live_wish photo; struct exif details; int parts, process; } taking;	/* the photo that is taken now. parts: more of them follow for the same file */
 static unsigned int file_cores = 15;	/* this process goes before all others on its core, so it loses nothing to them there */
@@ -194,23 +197,23 @@ static void looker(void)
 /* One of the photos for HDR that do not become a file */
 static int hdr_deliver(void)
 {
-	const volatile unsigned int *p = picture_cached(PICTURE, PICTURE_SIZE);
+	const volatile unsigned int *p = picture_cached(picture_at, PICTURE_SIZE);
 
-	if (!p || picture_fresh(PICTURE, PICTURE_SIZE))
-		p = picture_memory(PICTURE, (PICTURE_SIZE + 4095) & ~4095u);
+	if (!p || picture_fresh(picture_at, PICTURE_SIZE))
+		p = picture_memory(picture_at, (PICTURE_SIZE + 4095) & ~4095u);
 	hdr_keep(p);
 	return 0;
 }
 
-/* The raw picture, out of the place where the next photo puts its own. That one waits for picture_jpeg(), so this comes first. */
-static const unsigned int *raw_keep(void)
+/* The raw picture, out of the place where the next photo puts its own. That one waits for picture_jpeg(), so this comes first. With "ring" it is only to have it in the cache. */
+static const unsigned int *raw_keep(unsigned int at)
 {
 	enum { SIZE = RAW_LINES * RAW_STRIDE };
 	unsigned int *copy = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
 	if (copy == MAP_FAILED)
 		return 0;
-	copy_lines(copy, picture_memory(RAW_AT, (SIZE + 4095) & ~4095u), SIZE);
+	copy_lines(copy, picture_memory(at, (SIZE + 4095) & ~4095u), SIZE);
 	return copy;
 }
 
@@ -225,14 +228,21 @@ static int deliver(unsigned int number, const struct exif *e, const struct live_
 	char name[40], new[40];	/* new: the next photo's file can begin before this one is finished */
 
 	review_show(shared, number, w);
-	raw = w->raw ? raw_keep() : 0;
+	if (queue.ring) {
+		queue_last(place);
+		picture_at = ring_wait(place);
+		if (!picture_at)
+			return 1;
+		begin = now_us();
+	}
+	raw = w->raw ? raw_keep(queue.ring ? ring_raw(number) : RAW_AT) : 0;
 	snprintf(new, sizeof(new), FOLDER "/new-%u", number % LIVE_PHOTOS);
 	file.file = open(new, O_RDWR | O_CREAT | O_TRUNC, 0644);
 	photo_style = style_make(&style, w) ? &style : 0;
 	snprintf(name, sizeof(name), FOLDER "/raw/%u.dng", number % LIVE_PHOTOS);
 	unlink(name);
 	queue_last(place);
-	size = file.file > 0 ? picture_file(&file, w->quality ? w->quality : 95, e, lines, w->raw == RAW_ALONE ? 1 : w->half <= 2 ? w->half : 0, place) : 0;
+	size = file.file > 0 ? picture_file(&file, w->quality ? w->quality : 95, e, lines, w->raw == RAW_ALONE ? 1 : w->half <= 2 ? w->half : 0, queue.ring ? 0 : place) : 0;
 	printf("photo %u: %u bytes, finished after %u ms, %s\n", number, size, (now_us() - begin) / 1000, place->leave ? "from a copy" : "without a copy");
 	snprintf(name, sizeof(name), FOLDER "/photo-%u.jpg", number % LIVE_PHOTOS);
 	if (!size || syscall(__NR_rename, new, name)) {
@@ -278,7 +288,7 @@ static void keep_alive(struct live *l, const struct photo_lists *lists, int begi
 		since = now_us();
 		return;
 	}
-	if (now_us() - since < 500000 || saving || photo_develops() || !queue_free(&queue))	/* photo mode develops a picture, too */
+	if (now_us() - since < 500000 || saving || photo_develops() || !(queue.ring ? ring_spare(&queue, &ring, &photo_raw, &photo_picture) : queue_free(&queue)))	/* photo mode develops a picture, too */
 		return;
 	printf("no pictures: %u syncs, %u starts, late %u, jammed %u, slips %u, writing %u, armed %u; start %x setup %x capture %x output %x request %x half %x\n", l->c.count[SYNC], l->c.pictures, l->c.late, l->c.jammed, l->c.slips, l->c.writing, l->c.armed,
 	       rd(START), rd(SETUP_DONE), rd(CAPTURE), rd(OUTPUT), rd(FE_REQUEST), rd(HALF));
@@ -372,7 +382,44 @@ static void times_tell(const struct live *l)
 	if (!times.view || photo_develops())
 		return;
 	times.open = 0;
-	printf("times: order %u, light %u, dark %u, live view %u, developed %u\n", times.order / 1000, (photo_times.light - times.order) / 1000, (photo_times.dark - times.order) / 1000, (times.view - times.order) / 1000, (photo_times.developed - times.order) / 1000);
+	printf("times: order %u, light %u, dark %u, live view %u, developed %u\n", times.order / 1000, (photo_times.light - times.order) / 1000, (photo_times.dark - times.order) / 1000, (times.view - times.order) / 1000, photo_times.developed ? (photo_times.developed - times.order) / 1000 : 0);
+}
+
+/* For photo_take(): which photo is developed behind this one */
+static void photo_choose(struct development *d, int failed)
+{
+	d->photo = failed ? 0 : taking.number;
+	if (!failed)
+		ring_choose(&queue, &ring, d, taking.parts || taking.photo.range >= RANGE_HDR || strobe_photo.fires);
+}
+
+static void photo_over(const struct development *d, int failed)
+{
+	ring_over(&queue, &ring, d, failed);
+	if (!d->last && d->photo)
+		printf("photo %u developed at %x%s\n", d->photo, d->picture, failed ? ": NO" : "");
+}
+
+/* Whether there is a place for the next photo. Without "ring" it becomes free while live view shows its pictures. */
+static int photo_has_room(unsigned int next)
+{
+	const volatile struct live_wish *w = &shared->photo[next % LIVE_PHOTOS];
+
+	if (!queue.ring)
+		return queue_ready(&queue, taking.photo.raw);
+	return queue.taken - queue.done < LIVE_PHOTOS && ((w->range < RANGE_HDR && !w->flash) || ring_place(&queue, &ring, next) >= 0);
+}
+
+/* Develops a photo that waits for it, if that is due. Returns 1 if live view was stopped for it. The lens needs live view's pictures while it looks for the focus, so this waits then. */
+static int photo_later(struct live *l, const struct photo_lists *lists)
+{
+	struct development d;
+
+	if (photo_develops() || (glass->searching && now_us() - ring.since < 2000000) || !ring_later(&queue, &ring, &d))
+		return 0;
+	ring_begins(&ring, &d);
+	develop_between(l, lists, &d);
+	return 1;
 }
 
 /* Called just before a photo is taken, when all is known about it but the picture. With the flash after it */
@@ -394,7 +441,8 @@ static void taking_begin(void)
 		while (!*photo_file.done)
 			sleep_while(photo_file.done, 0);
 		__sync_synchronize();
-		exit(*photo_file.done != 1 ? 1 : taking.parts ? hdr_deliver() : deliver(taking.number, &taking.details, &taking.photo, place));
+		picture_at = *photo_file.done;
+		exit(picture_at == PHOTO_FAILED ? 1 : taking.parts ? hdr_deliver() : deliver(taking.number, &taking.details, &taking.photo, place));
 	}
 	use_cores(8);
 }
@@ -432,6 +480,8 @@ int main(int argc, char **argv)
 	int flash = STROBE_OFF, tried = 0, again, others[4], count = 0;
 	static const unsigned long term[2] = { 1ul << (SIGTERM - 1) };
 
+	if (argc > 2 && !strncmp(argv[argc - 1], "ring=", 5))
+		queue.ring = strtoul(argv[--argc] + 5, 0, 10) == 1;
 	if (argc > 2 && !strncmp(argv[argc - 1], "together=", 9))
 		photo_together = strtoul(argv[--argc] + 9, 0, 10) & TOGETHER_ALL;
 	if (argc > 2 && !strncmp(argv[argc - 1], "cores=", 6))
@@ -467,6 +517,8 @@ int main(int argc, char **argv)
 	if (flash >= STROBE_LOW && lists.shutter.count)
 		shared->able |= ABLE_FLASH;
 	queue_begin(&queue);
+	if (queue.ring)
+		photo_file.over = photo_over;
 	trigger_begin(shared);
 	syscall(__NR_rt_sigprocmask, SIG_BLOCK, term, 0, 8);
 	if (!(others[count++] = fork()))
@@ -542,8 +594,12 @@ int main(int argc, char **argv)
 		if (shared->photo_wanted == number)
 			wished = l.corrected;
 		wanted = orders[(number + !parts) % LIVE_PHOTOS];
-		if ((shared->photo_wanted == number && !parts) || (!parts && l.corrected - wished < SEARCH_LONGEST && focus_awaited()) || saving || photo_develops() || !queue_ready(&queue, taking.photo.raw) || l.corrected < 20 || l.corrected - since < between ||
-		    (!parts && strobe_awaited(&l, (const struct live_wish *)&shared->photo[(number + 1) % LIVE_PHOTOS], shared, now_us() - wanted))) {	/* the place becomes free while live view shows its pictures */
+		if (queue.ring)
+			ring_step(&queue, &ring);
+		if (queue.ring && shared->photo_wanted == number && !parts && !saving && l.corrected - since >= between && photo_later(&l, &lists))	/* if a photo is wanted, this can be done behind it */
+			since = l.corrected;
+		if ((shared->photo_wanted == number && !parts) || (!parts && l.corrected - wished < SEARCH_LONGEST && focus_awaited()) || saving || photo_develops() || !photo_has_room(number + !parts) || l.corrected < 20 || l.corrected - since < between ||
+		    (!parts && strobe_awaited(&l, (const struct live_wish *)&shared->photo[(number + 1) % LIVE_PHOTOS], shared, now_us() - wanted))) {
 			unsigned int rest = photo_free(&l);
 
 			if (rest > 100)	/* the rest of Android needs this core, too. A picture waits at most this long for its next stage */
@@ -576,16 +632,19 @@ int main(int argc, char **argv)
 		taking.parts = parts;
 		taking.process = 0;
 		photo_file.begin = taking_begin;
-		photo_file.free = place_free;
+		photo_file.free = queue.ring ? 0 : place_free;
+		photo_file.choose = queue.ring ? photo_choose : 0;
+		photo_raw = queue.ring ? ring_raw(number) : RAW_AT;
 		photo_beside = 1;
 		status = photo_take_automatic(&l, &lists, &photo, &taking.details) & 3;	/* if the development still runs, its process hears how it ends */
 		photo_beside = 0;
 		photo_file.free = 0;
+		photo_file.choose = 0;
 		photo_file.begin = 0;
 		again = strobe_after(&l, status & 1);
 		if (!taking.process && !status && !again) {
 			taking_begin();
-			*photo_file.done = 1;
+			*photo_file.done = queue.ring ? (int)spot_at[ring_has(&ring, number)] : PICTURE;
 			wake(photo_file.done);
 		} else if (taking.process > 0 && (status || again)) {
 			waitpid(taking.process, 0, 0);	/* it ends at once, and the next photo does not wait for it */
