@@ -4,7 +4,8 @@
 mainline/android/boot.sh lays it over the system image, which stays as it is. So a camera has Google Photos while google.erofs is on its card, and does not have it without.
 mainline/android/google-files.txt says which files of the GAPPS image (vendor/android/gapps/system.img) go into it. Nothing in it answers for the user: Google Photos asks for its permissions itself.
 Google's files stay as they are, to the last byte: after the image is made, each one is read back and compared with where it came from. The programs in them use NEON, so the camera's kernel has to imitate it (mainline/neon).
-The compiled Java code beside them is made here, as for all other apps (android_dex.py). Without it Android compiles each of these apps at the first start, before the home screen comes."""
+The compiled Java code beside them is made here, as for all other apps (android_dex.py). Without it Android compiles each of these apps at the first start, before the home screen comes.
+Of Play services and the Play Store only the functions that run often are compiled (mainline/android/profile/GmsCore.prof and Phonesky.prof). The rest of them is only checked."""
 import concurrent.futures, filecmp, hashlib, os, shutil, subprocess, sys, tarfile, tempfile, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android_dex as dex

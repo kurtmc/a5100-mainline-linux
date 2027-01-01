@@ -63,6 +63,8 @@ for x in $(cd "$m/system-files" && find . -type f); do put "$m/system-files/$x" 
 for x in "framework/framework-res:framework" "etc/framework-res-open:framework framework-open"; do
 	"$p/tools/android_framework.py" "$p/vendor/android/tree2/system/framework/framework-res.apk" "$o/new/framework-res.apk" $(for l in ${x#*:}; do echo "$m/$l.txt"; done) > "$o/new/framework.log"; put "$o/new/framework-res.apk" "$o/system-files/system/${x%:*}.apk"
 done
+# Some functions of Android's own Java code, replaced by those in mainline/android/java. The next step compiles them
+x=system/framework/framework.jar; [ "$o/new/framework.jar" -nt "$(ls -t $(find "$m/java" -type f) "$p"/tools/android_java.py "$p/tools/AndroidJava.java" | head -n 1)" ] || "$p/tools/android_java.py" "$p/vendor/android/tree2/$x" "$o/new/framework.jar"; put "$o/new/framework.jar" "$o/system-files/$x"
 # The Java code of Android and of our app, compiled for this processor. What did not change since the last time is not compiled again. Hard links: these files are large.
 "$p/tools/android_dex.py"
 cp -rlf "$o/compiled/." "$o/system-files/"

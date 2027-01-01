@@ -23,6 +23,7 @@ KEEP = B + "/dex"
 OUT = os.environ.get("OUT", B + "/compiled")
 FILTER = os.environ.get("FILTER")  # for a try, instead of what app() chooses: "speed" compiles everything, 390 MB instead of 100. "verify" compiles nothing, for android_profile.py: only the interpreter counts what is used
 ART = "/apex/com.android.art"
+FRAMEWORK, WAS = "/system/framework/framework.jar", "/was.jar"  # android_java.py puts functions into the first one. Then the second is Android's own file, in inside()
 READY = "Settings.apk", "DocumentsUI.apk", "Gallery2.apk", "A5100Camera.apk", "services.jar"  # these get an .art: it makes a start shorter and takes a few MB of memory in the process, so not for what always runs behind them
 JOBS = int(os.environ.get("JOBS", 6))
 
@@ -96,6 +97,8 @@ def inside(program, words, work, log, more=()):
            "--ro-bind", PROFILES, "/profile", "--ro-bind", OWN, "/own", "--ro-bind", OUT, "/compiled", "--unsetenv", "LD_LIBRARY_PATH", *more]
     if os.path.isdir(GOOGLE):
         box += ["--ro-bind", GOOGLE, "/google"]
+    if os.path.exists(OWN + FRAMEWORK):
+        box += ["--ro-bind", OWN + FRAMEWORK, FRAMEWORK, "--ro-bind", TREE + FRAMEWORK, WAS]
     if os.path.isdir(work + "/socket"):  # android_dex_test.py reads Android's log there
         box += ["--bind", work + "/socket", "/dev/socket"]
     for k, v in (("ROOT", "/system"), ("DATA", "/data"), ("ART_ROOT", ART), ("I18N_ROOT", "/apex/com.android.i18n"), ("TZDATA_ROOT", "/apex/com.android.tzdata")):
@@ -143,6 +146,39 @@ def profile(name):
     return (["--profile-file=/profile/" + os.path.basename(path)], hashlib.file_digest(open(path, "rb"), "sha256").hexdigest()) if os.path.exists(path) else ([], None)
 
 
+def profman(words, work):
+    with open(work + "/out", "w+") as log:
+        code = inside(ART + "/bin/profman", words, work, log)
+        log.seek(0)
+        text = log.read()
+    if code not in (0, 2):  # 2: the profile was empty
+        sys.exit(f"profman ended with {code}\n{text[-2000:]}")
+    return text
+
+
+def files(places, own=True):
+    """The words for profman. own=False: Android's own framework.jar. The profiles in mainline belong to that one"""
+    return [x for p in places for x in ("--apk=" + (WAS if p == FRAMEWORK and not own and os.path.exists(OWN + p) else owner(p)[0] + p), "--dex-location=" + p)]
+
+
+def lines(work, profile, places, own=True):
+    """What a profile says about these files, as text"""
+    return set(re.findall(r"^[HSP]*L\S+$", profman(["--dump-classes-and-methods", "--profile-file=" + profile, *files(places, own)], work), re.M))
+
+
+def fitted(work):
+    """boot.prof for the framework.jar of android_java.py: a profile names functions by their numbers, and those are other ones there. What stands in for a function counts as used, and what it stands in for, too."""
+    *_, new = android_oat.dex_files(OWN + FRAMEWORK)
+    names = "|".join({n.decode() for d in android_oat.dex_files(OWN + FRAMEWORK) for n in re.findall(rb"was\$(\w+)", d)})
+    text = lines(work, "/profile/boot.prof", libraries(), own=False)
+    text |= {re.sub(rf";->({names})\(", r";->was$\1(", l) for l in text if re.search(rf"Landroid/(app/ApplicationPackageManager|content/res/Resources(Impl)?);->({names})\(", l)}
+    text |= {l for n in android_oat.classes(new) for l in (n, f"HSP{n}->*")}
+    with open(work + "/text", "w") as f:
+        f.write("\n".join(sorted(text)) + "\n")
+    open(work + "/boot.prof", "w").close()
+    profman(["--create-profile-from=/x/text", "--reference-profile-file=/x/boot.prof", "--output-profile-type=boot", *files(libraries())], work)
+
+
 def libraries():
     """The jars that every app has (BOOTCLASSPATH), as the image's compiled system server knows them."""
     return android_oat.Oat(open(TREE + "/system/framework/oat/arm/services.odex", "rb").read()).words["bootclasspath"].split(":")
@@ -153,10 +189,13 @@ def boot(tool):
     path = ":".join(jars)
     paths = ["--runtime-arg", "-Xbootclasspath:" + path, "--runtime-arg", "-Xbootclasspath-locations:" + path]
     profiles, key = profile("boot")
+    fit = profiles and os.path.exists(OWN + FRAMEWORK)
+    if fit:
+        profiles = ["--profile-file=/x/boot.prof"]
     words = [x for j in jars for x in ("--dex-file=" + j, "--dex-location=" + j)] + paths + profiles + [
         "--image=/x/boot.art", "--oat-file=/x/boot.oat", "--oat-location=/system/framework/boot.oat", "--compiler-filter=" + (FILTER or "speed-profile"), "--base=0x70000000", "--dirty-image-objects=/system/etc/dirty-image-objects", "--abort-on-hard-verifier-error"]
     key = digest(tool, COMMON, words, key, [file_sum(j) for j in jars])
-    return paths, keep(lambda t: [n for n in os.listdir(t) if n.startswith("boot")], key, lambda t: dex2oat(words, t, " ".join(jars), JOBS))
+    return paths, keep(lambda t: [n for n in os.listdir(t) if n.startswith("boot") and n != "boot.prof"], key, lambda t: (fit and fitted(t), dex2oat(words, t, " ".join(jars), JOBS)))
 
 
 def jobs():

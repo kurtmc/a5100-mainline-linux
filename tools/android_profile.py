@@ -30,25 +30,6 @@ def copy(path):
     return data
 
 
-def profman(words, work):
-    with open(work + "/out", "w+") as log:
-        code = dex.inside(dex.ART + "/bin/profman", words, work, log)
-        log.seek(0)
-        text = log.read()
-    if code not in (0, 2):  # 2: the profile was empty
-        sys.exit(f"profman ended with {code}\n{text[-2000:]}")
-    return text
-
-
-def files(places):
-    return [x for p in places for x in ("--apk=" + ("/own" if os.path.exists(dex.OWN + p) else "") + p, "--dex-location=" + p)]
-
-
-def lines(work, profile, places):
-    """What a profile says about these files, as text"""
-    return set(re.findall(r"^[HSP]*L\S+$", profman(["--dump-classes-and-methods", "--profile-file=" + profile, *files(places)], work), re.M))
-
-
 def parents(dex):
     """The classes of a dex file, as in Lcom/android/Name;, each with its superclass and its interfaces"""
     word = lambda at: struct.unpack_from("<I", dex, at)[0]
@@ -118,28 +99,29 @@ def main():
             for data in datas:
                 with open(work + "/p", "wb") as f:
                     f.write(data)
-                used["boot"] |= lines(work, "/x/p", libraries)
+                used["boot"] |= {l for l in dex.lines(work, "/x/p", libraries) if ";->was$" not in l and "Landroid/app/Kept" not in l}
                 if package == "android":
-                    used[SERVER] |= lines(work, "/x/p", server)
+                    used[SERVER] |= dex.lines(work, "/x/p", server)
                 elif package in owner and owner[package] not in libraries and os.path.exists(dex.outside(owner[package])):
-                    used.setdefault(owner[package], set()).update(start(lines(work, "/x/p", [owner[package]]), owner[package]))
+                    ran, google = dex.lines(work, "/x/p", [owner[package]]), dex.owner(owner[package])[0] == "/google"
+                    used.setdefault(owner[package], set()).update({l for l in ran if re.match("[SP]*H.*->", l)} if google else start(ran, owner[package]))  # Google's apps are large: only what ran often
         for name, want in used.items():
             places = dict(boot=libraries).get(name, server if name == SERVER else [name])
             short = os.path.splitext(os.path.basename(name))[0]
             result = f"{dex.PROFILES}/{short}.prof"
-            old = lines(work, f"/profile/{short}.prof", places) if os.path.exists(result) and "-n" not in sys.argv else set()
+            old = dex.lines(work, f"/profile/{short}.prof", places, own=False) if os.path.exists(result) and "-n" not in sys.argv else set()
             if name == "boot":  # what Google and LineageOS found out for their phones, and what zygote loads for all
                 for p in ("/apex/com.android.art/etc/boot-image.prof", "/system/etc/boot-image.prof"):
-                    old |= lines(work, p, libraries)
+                    old |= dex.lines(work, p, libraries, own=False)
                 old |= {"L" + l.strip().replace(".", "/") + ";" for l in open(dex.TREE + "/system/etc/preloaded-classes") if l[0] not in "#\n["}
             if name == SERVER:
-                old |= lines(work, "/system/framework/services.jar.prof", server)
+                old |= dex.lines(work, "/system/framework/services.jar.prof", server)
             if not want | old:
                 continue
             with open(work + "/text", "w") as f:
                 f.write("\n".join(sorted(want | old)) + "\n")
             open(work + "/new.prof", "w").close()
-            profman(["--create-profile-from=/x/text", "--reference-profile-file=/x/new.prof", *(["--output-profile-type=boot"] if name == "boot" else []), *files(places)], work)
+            dex.profman(["--create-profile-from=/x/text", "--reference-profile-file=/x/new.prof", *(["--output-profile-type=boot"] if name == "boot" else []), *dex.files(places, own=False)], work)
             os.replace(work + "/new.prof", result)
             print(f"{short}: {len(want)} lines from here, {len(want | old)} with the older ones, {os.path.getsize(result)} bytes")
 
