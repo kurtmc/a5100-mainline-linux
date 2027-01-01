@@ -48,13 +48,17 @@ def main():
     sysroot = f"{P}/vendor/alpine/sysroot"
     machine = ["--target=armv7-alpine-linux-musleabihf", f"--sysroot={sysroot}", "-marm", "-mcpu=cortex-a5", "-mfpu=vfpv4-d16"]
     own = subprocess.run(["clang", "-print-resource-dir"], capture_output=True, text=True).stdout.strip()
+    objects = [f"{out}/poly.o", f"{out}/mac.o"]
     for name, more in (("arm", []), ("thumb", ["-mthumb"])):
-        subprocess.run(["clang", "--target=armv7a-linux-androideabi24", *more, f"-I{folder}/include", "-c", f"{folder}/chacha-armv4-linux.S", "-o", f"{out}/{name}.o"], check=True)
-    subprocess.run(["llvm-objcopy", "--prefix-symbols=t_", f"{out}/thumb.o"], check=True)
+        for source in ("chacha-armv4-linux", "sha1-armv4-large-linux"):
+            subprocess.run(["clang", "--target=armv7a-linux-androideabi24", *more, f"-I{folder}/include", "-c", f"{folder}/{source}.S", "-o", f"{out}/{name}-{source}.o"], check=True)
+            if more:
+                subprocess.run(["llvm-objcopy", "--prefix-symbols=t_", f"{out}/{name}-{source}.o"], check=True)
+            objects += [f"{out}/{name}-{source}.o"]
     subprocess.run(["clang", "--target=armv7a-linux-androideabi24", f"-I{folder}/include", "-c", f"{folder}/poly1305_arm_asm.S", "-o", f"{out}/poly.o"], check=True)
     subprocess.run(["clang", *machine, "-O1", "-fno-exceptions", "-fno-rtti", "-nostdinc", "-c", f"{out}/poly1305_arm.cc", "-o", f"{out}/mac.o"], check=True)
     subprocess.run(["clang", *machine, f"-resource-dir={sysroot}/usr/lib/llvm23/lib/clang/23", "-isystem", f"{own}/include", "-fuse-ld=lld", "-static", "-O1", "-rtlib=compiler-rt", "-unwindlib=none", "-Wall", "-Wno-psabi", "-Wno-parentheses", "-Wno-pointer-to-int-cast",
-                    "-o", f"{out}/test_known", f"{P}/mainline/neon/test_known.c", *(f"{out}/{n}.o" for n in ("arm", "thumb", "poly", "mac"))], check=True)
+                    "-o", f"{out}/test_known", f"{P}/mainline/neon/test_known.c", *objects], check=True)
     sys.exit(subprocess.run(["qemu-arm-static", "-cpu", "cortex-a15", f"{out}/test_known", f"{out}/vectors", *(sys.argv[3:6] or ["1", "300", "4"]), "0"]).returncode)
 
 

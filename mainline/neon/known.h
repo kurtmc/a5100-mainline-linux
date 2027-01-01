@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * NEON functions that the kernel knows by their code, and does in one go with the processor's ordinary instructions: ChaCha20 and Poly1305 from BoringSSL. Google's apps and everything else
- * that has BoringSSL inside encrypt their connections with them, and one trap for each instruction makes that 100 times slower. Included by neon_emulate.c.
+ * NEON functions that the kernel knows by their code, and does in one go with the processor's ordinary instructions: BoringSSL's ChaCha20 and Poly1305, with which Google's apps and everything else
+ * that has BoringSSL inside encrypt their connections, and its SHA-1, by which Google Photos knows a photo. One trap for each instruction makes them 100 times slower. Included by neon_emulate.c.
  *
  * It begins with a function's first NEON instruction. All of the function's code is compared (known_code.h), before anything else is read. Then the work is done in pieces, with the program's memory, as that code
  * would do it, and the program goes on behind it, where the function puts back what it has saved. Memory and registers are then what its own code leaves, but for registers that a function may
@@ -9,6 +9,7 @@
  * neon_emulate() does the instruction, and the next ones, and meets the same fault where the real function does.
  */
 #include <crypto/chacha.h>
+#include <crypto/sha1.h>
 #include <linux/sched/signal.h>
 #include "known_code.h"
 
@@ -24,6 +25,7 @@ struct known_work {
 		struct chacha_state chacha;
 		struct { struct poly1305_two h, powers[2]; struct poly1305_factor square[2], fourth[2]; } blocks;
 		struct { struct poly1305_two r, x, y, c; struct poly1305_factor factor; } multiply;
+		struct sha1_ctx sha1;
 	};
 };
 
@@ -216,6 +218,33 @@ static bool known_poly1305_multiply(struct pt_regs *regs, const struct known *k,
 	return true;
 }
 
+/* sha1_block_data_order_neon(h, in, blocks). At its first NEON instruction r2 is the end of the text, r3 to r7 are h, r8 is where the constants are, and lr keeps sp. */
+static bool known_sha1(struct pt_regs *regs, const struct known *k, unsigned long begin, struct known_work *w)
+{
+	static const u32 constants[4] = { 0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6 };
+	unsigned long in = regs->ARM_r1, left = regs->ARM_r2 - in;
+	u32 *h = w->sha1.state.h;
+
+	if (!left || left % SHA1_BLOCK_SIZE || !known_read(w->piece, regs->ARM_r8, sizeof(constants)) || memcmp(w->piece, constants, sizeof(constants)) || !known_read(h, regs->ARM_r0, SHA1_DIGEST_SIZE)) return false;
+	w->sha1.bytecount = 0;
+	do {
+		unsigned long size = min(left, sizeof(w->piece));
+
+		if (!known_read(w->piece, in, size)) break;
+		sha1_update(&w->sha1, (u8 *)w->piece, size);
+		in += size; left -= size;
+		cond_resched();
+	} while (left && !signal_pending(current));
+	if (in == regs->ARM_r1 || !known_write(regs->ARM_r0, h, SHA1_DIGEST_SIZE)) return false;
+	regs->ARM_r1 = in;
+	memcpy(&regs->uregs[3], h, SHA1_DIGEST_SIZE);	/* this is how the function begins for what is left */
+	if (left) return true;
+	known_flags(regs, PSR_Z_BIT | (regs->ARM_cpsr & (PSR_C_BIT | PSR_V_BIT)));
+	regs->ARM_sp = regs->ARM_lr;
+	regs->ARM_pc = begin + k->done;
+	return true;
+}
+
 static_assert((int)CHACHA_ARM_FIRST == (int)CHACHA_THUMB_FIRST && (int)CHACHA_ARM_OUTER == (int)CHACHA_THUMB_OUTER);
 static const struct known known[] = {
 	{ chacha_arm, ARRAY_SIZE(chacha_arm), CHACHA_ARM_FIRST, CHACHA_ARM_DONE, CHACHA_ARM_CONSTANTS / 4, false, 0xf423228f, known_chacha },	/* vld1.32 {q1, q2}, [r3] */
@@ -224,6 +253,8 @@ static const struct known known[] = {
 	{ chacha_thumb, ARRAY_SIZE(chacha_thumb), CHACHA_THUMB_AGAIN, CHACHA_THUMB_DONE, CHACHA_THUMB_CONSTANTS / 4, true, 0xef208150, known_chacha },
 	{ poly1305_blocks, ARRAY_SIZE(poly1305_blocks), POLY1305_BLOCKS_FIRST, POLY1305_BLOCKS_DONE, U16_MAX, false, 0xf421070d, known_poly1305_blocks },	/* vld1.8 {d0}, [r1]! */
 	{ poly1305_multiply, ARRAY_SIZE(poly1305_multiply), POLY1305_MULTIPLY_FIRST, POLY1305_MULTIPLY_DONE, U16_MAX, false, 0xf2800e7f, known_poly1305_multiply },	/* vmov.i64 q0, #0xffffffff */
+	{ sha1_arm, ARRAY_SIZE(sha1_arm), SHA1_ARM_FIRST, SHA1_ARM_DONE, SHA1_ARM_CONSTANTS / 4, false, 0xf421020d, known_sha1 },	/* vld1.8 {q0, q1}, [r1]! */
+	{ sha1_thumb, ARRAY_SIZE(sha1_thumb), SHA1_THUMB_FIRST, SHA1_THUMB_DONE, SHA1_THUMB_CONSTANTS / 4, true, 0xf921020d, known_sha1 },
 };
 
 static noinline bool known_do(struct pt_regs *regs, const struct known *k)

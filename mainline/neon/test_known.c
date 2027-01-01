@@ -2,7 +2,7 @@
 /*
  * Checks the functions that the kernel knows (known.h). tools/neon_known_test.py builds and runs it: test_known VECTORS SEED COUNT THREADS PESTER, and compares what it prints for a processor with NEON, for the kernel with neon.known=0 and with 1.
  * BoringSSL's own code is called with random registers, lengths and places, in place or not, over the ends of pages, and with a page missing that a signal handler then gives back. Results are compared with plain C here. Everything
- * that a function leaves (memory, r0 where it is a result, r4 to r11, sp, d8 to d15, flags) goes into a sum for each thread. With PESTER signals arrive all the time, whose handler encrypts, too, and the threads are sent from processor to processor.
+ * that a function leaves (memory, r0 where it is a result, r4 to r11, sp, d8 to d15, flags) goes into a sum for each thread. With PESTER signals arrive all the time, whose handler encrypts, too (1: as fast as it goes, 200: so that neon.known=0 gets on as well), and the threads are sent from processor to processor.
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -19,7 +19,7 @@
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 
 /* BoringSSL's. Of the Thumb one each name begins with t_. */
-extern char ChaCha20_ctr32_neon[], t_ChaCha20_ctr32_neon[], openssl_poly1305_neon2_blocks[], openssl_poly1305_neon2_addmulmod[];
+extern char ChaCha20_ctr32_neon[], t_ChaCha20_ctr32_neon[], sha1_block_data_order_neon[], t_sha1_block_data_order_neon[], openssl_poly1305_neon2_blocks[], openssl_poly1305_neon2_addmulmod[];
 enum { CHACHA_SIZE = 2204, CHACHA_BEFORE = 1024, CHACHA_THUMB_BEFORE = 928, PAGE = 4096, AREA = 300 * PAGE };	/* BEFORE: what stands in front of the function in its object, with the constants at the beginning */
 
 struct call { u32 r[12], code, fifth, flags, sp; u64 d[8]; u32 after[12], flags_after, sp_after; u64 d_after[8]; };
@@ -76,6 +76,21 @@ static void poly1305(u8 mac[16], const u8 *in, size_t n, const u8 key[32])
 	t = 0; for (int k = 0; k < 16; k++) { t += h[k] + key[16 + k]; mac[k] = t & 255; t >>= 8; }
 }
 
+static void sha1(u32 h[5], const u8 *in, size_t blocks)
+{
+	for (; blocks--; in += 64) {
+		u32 w[80], a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+
+		for (int k = 0; k < 80; k++) {
+			u32 f = k < 20 ? (b & c | ~b & d) + 0x5a827999 : k < 40 ? (b ^ c ^ d) + 0x6ed9eba1 : k < 60 ? (b & c | b & d | c & d) + 0x8f1bbcdc : (b ^ c ^ d) + 0xca62c1d6, t;
+
+			w[k] = k < 16 ? (u32)in[4 * k] << 24 | in[4 * k + 1] << 16 | in[4 * k + 2] << 8 | in[4 * k + 3] : rol(w[k - 3] ^ w[k - 8] ^ w[k - 14] ^ w[k - 16], 1);
+			t = rol(a, 5) + f + e + w[k]; e = d; d = c; c = rol(b, 30); b = a; a = t;
+		}
+		h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+	}
+}
+
 /* ---- one call, with everything around it checked ---- */
 static struct call one(void *code, u32 a, u32 b, u32 c, u32 d, u32 fifth)
 {
@@ -120,7 +135,7 @@ static void on_pester(int sig, siginfo_t *info, void *c)
 	if (memcmp(out, said, sizeof out)) BAD("the signal handler's text is wrong");
 }
 enum { MOST = 64 };
-static volatile int tids[MOST]; static int threads;
+static volatile int tids[MOST]; static int threads, pause_us;
 static void *pester(void *unused)
 {
 	u64 s = 77; int cpus = sysconf(_SC_NPROCESSORS_CONF);
@@ -132,7 +147,7 @@ static void *pester(void *unused)
 		if (!tid) continue;
 		if (s >> 40 & 7) syscall(SYS_tgkill, getpid(), tid, SIGUSR1);
 		else { CPU_ZERO(&one); CPU_SET((s >> 50) % cpus, &one); sched_setaffinity(tid, sizeof one, &one); }
-		if (s >> 45 & 1) usleep(s >> 46 & 63);
+		if (s >> 45 & 1) usleep((s >> 46 & 63) * pause_us);
 	}
 	return unused;
 }
@@ -201,6 +216,19 @@ static void case_multiply(void)
 	given_back("poly1305 multiply", 40); code_begin = 0;
 	sum(r, sizeof *r); sum(x, sizeof *x);
 }
+static void case_sha1(void)
+{
+	int thumb = rnd() & 1; size_t blocks = some_length() / 64 + 1; u8 *in = me.area + PAGE + rnd() % PAGE; u32 *h = small(0, 20, 4), want[5]; char *code = thumb ? t_sha1_block_data_order_neon : sha1_block_data_order_neon;
+
+	for (int k = 0; k < 5; k++) want[k] = h[k] = rnd();
+	fill(in, blocks * 64); sha1(want, in, blocks);
+	code_begin = (u8 *)code; code_size = 0xd04;
+	take_away(in, blocks * 64, 0);
+	one(code, (u32)h, (u32)in, blocks, 0, 0);
+	given_back("sha1", blocks * 64); code_begin = 0;
+	if (memcmp(want, h, 20)) BAD("sha1%s: %zu blocks, in %03x", thumb ? " thumb" : "", blocks, (int)(uintptr_t)in & 4095);
+	sum(h, 20);
+}
 static void case_mac(void)
 {
 	size_t n = some_length() % 20000, done = 0; u8 *in = me.area + PAGE + rnd() % PAGE, key[32], want[16], got[16]; mac_state s;
@@ -249,9 +277,25 @@ static void *work(void *number)
 	for (int k = 0; k < 4; k++) mprotect(me.area + (202 + 3 * k) * PAGE, PAGE, PROT_NONE);
 	tids[i] = me.tid;
 	case_changed();
-	for (long t = 0; t < count; t++) switch (rnd() % 8) { case 0: case 1: case 2: case_chacha(want); break; case 3: case 4: case_blocks(); break; case 5: case 6: case_multiply(); break; case 7: case_mac(); break; }
+	for (long t = 0; t < count; t++) switch (rnd() % 10) { case 0: case 1: case 2: case_chacha(want); break; case 3: case 4: case_blocks(); break; case 5: case 6: case_multiply(); break; case 7: case_mac(); break; default: case_sha1(); }
 	tids[i] = 0; sums[i] = me.sum; free(want);
 	return 0;
+}
+
+/* The examples of FIPS 180: "abc", and a million times "a" */
+static void sha1_examples(void)
+{
+	static const u32 begin[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 }, abc[5] = { 0xa9993e36, 0x4706816a, 0xba3e2571, 0x7850c26c, 0x9cd0d89d }, million[5] = { 0x34aa973c, 0xd4c4daa4, 0xf61eeb2b, 0xdbad2731, 0x6534016f };
+	static u8 text[1000064]; u32 h[5];
+
+	for (int k = 0; k < 4; k++) {
+		char *code = k & 1 ? t_sha1_block_data_order_neon : sha1_block_data_order_neon; size_t n = k & 2 ? 1000000 : 3, all = k & 2 ? 1000064 : 64; u32 bits = __builtin_bswap32(n * 8);
+
+		memset(text, 0, sizeof text); if (k & 2) memset(text, 'a', n); else memcpy(text, "abc", 3);
+		text[n] = 0x80; memcpy(&text[all - 4], &bits, 4); memcpy(h, begin, 20);
+		one(code, (u32)h, (u32)text, all / 64, 0, 0);
+		if (memcmp(h, k & 2 ? million : abc, 20)) BAD("sha1 of %zu bytes", n);
+	}
 }
 
 /* ---- BoringSSL's test vectors: a letter, and bytes in hexadecimal. C: key nonce counter in out. P: key in MAC. A: key nonce more in out MAC ---- */
@@ -296,11 +340,12 @@ int main(int argc, char **argv)
 	first_seed = strtoull(argv[2], 0, 0); count = atol(argv[3]); threads = atoi(argv[4]);
 	sigaction(SIGSEGV, &fault, 0); sigaction(SIGBUS, &fault, 0); sigaction(SIGUSR1, &pestered, 0);
 	chacha((u8 *)said, (u8 *)said, sizeof said, said_key, said_counter, usual, 20);
-	me.seed = 5; vectors(argv[1]);
-	if (atoi(argv[5])) pthread_create(&p, 0, pester, 0);
+	me.seed = 5; vectors(argv[1]); sha1_examples();
+	pause_us = atoi(argv[5]);
+	if (pause_us) pthread_create(&p, 0, pester, 0);
 	for (int i = 0; i < threads; i++) { pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstack(&a, stacks[i], sizeof stacks[i]); pthread_create(&t[i], &a, work, (void *)(intptr_t)i); }
 	for (int i = 0; i < threads; i++) pthread_join(t[i], 0);
-	stop = 1; if (atoi(argv[5])) pthread_join(p, 0);
+	stop = 1; if (pause_us) pthread_join(p, 0);
 	printf("SUM"); for (int i = 0; i < threads; i++) printf(" %016llx", (unsigned long long)sums[i]);
 	printf("\n%ld calls, %ld pages came back, %ld signals, %ld of them inside a function: %d BAD\n", runs, lent, signals, inside, bad);
 	return !!bad;
