@@ -10,7 +10,7 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 | Photo viewer of this repository ("Playback") | works |
 | The camera's buttons | the shutter button works the camera directly while the camera app shows live view, and Android gets the photo afterwards ([The shutter button](#the-shutter-button)). It works everywhere, also from the home screen and while the app sleeps. Menu, arrows, wheel, playback and zoom lever were tested on the camera with presses made by software (`mainline/initramfs/press.c`) |
 | Wi-Fi | Android's own settings page finds networks on the camera. Joining one with a password works in the emulator, not tried on the camera yet |
-| Google Play services and Google Photos | installed on the camera since 1 January 2027, nobody has signed in yet. Google's services keep the processors busy for more than half an hour after their first start, work on that goes on |
+| Google Play services and Google Photos | installed on the camera since 1 January 2027, nobody has signed in yet. The first start keeps the processors busy for 17 minutes, then they rest at 3 %. Network traffic of Google's apps is slow, about 45 KB/s, because the kernel has to imitate the NEON instructions of their encryption. Work on that goes on |
 | Sound | the driver works on the camera. Android's beeps, volume and microphones ran in the emulator only |
 | Videos | play in the emulator, with sound |
 | Flash | not yet |
@@ -29,7 +29,7 @@ Measured on the camera on 1 January 2027 with presses made by software, which ho
 | Live view is back, no search | 1286 (761 to 1892), some with a search | 312 (297 to 335) | 10 |
 | Photo begins, all processors busy | not measured | 76 (73 to 214) | 10 |
 
-The light falls 17 to 50 ms after the photo begins. A test of Sony's software by Imaging Resource found 235 ms from the press to the photo with autofocus, 21 ms after a half press. In a row of five photos they are 0.55 to 0.75 s apart. The presses by software go around the driver of the real button (`mainline/drivers/ilce5100-keys.c`), which looks every 4 ms.
+The light falls 17 to 50 ms after the photo begins. A test of Sony's software by Imaging Resource found 235 ms from the press to the photo with autofocus, 21 ms after a half press. In a row of five photos they are 0.55 to 0.75 s apart. The presses by software go around the driver of the real button (`mainline/drivers/ilce5100-keys.c`), which looks every 4 ms. With the real button and a finger the light fell 39 ms after the full press (median of 11 single photos, 17 to 488). Three of them waited for the focus, 180 ms and more. With five presses a second a photo comes only every 0.8 to 1.2 s.
 
 Whether photos are whole has to be seen in the photos: the first version of this gave the right number of files, no error, and four bands of noise in each photo (`docs/hardware.md`, "Each picture on its way between two units needs a link of its own").
 
