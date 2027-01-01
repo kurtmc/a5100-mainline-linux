@@ -35,12 +35,16 @@ int main(int argc, char **argv)
 {
 	struct exif e;
 	struct live_wish w = { .raw = atoi(argv[1]), .lines = atoi(argv[2]), .quality = 85 };
+	static struct live_shared nobody;	/* looks at Auto Review */
 
 	exif_make(&e, 1798500000, &(struct facts){ .us = 20000, .iso = 400 });
 	photo_used.white = (struct white){ 742, 345 };	/* the matrix makes these out of daylight, D65 */
 	photo_used.beyond = atoi(argv[3]);
 	w.half = atoi(argv[4]);
-	return deliver(7, &e, &w, &(struct place){ .turn = 1 });	/* the first photo of a row again */
+	shared = &nobody;
+	queue.ring = atoi(argv[5]);
+	picture_at = spot_at[queue.ring];
+	return deliver(7, &e, &w, &(struct place){ .turn = 1, .at = spot_at[1] });	/* the first photo of a row again, or with "ring" the second of six */
 }
 '''
 
@@ -50,20 +54,22 @@ def deliver(t, say, want):
     big = {"ACROSS": 8, "LINES": 4024, "WIDE": 6000, "HIGH": 4000, "STRIDE": 3024}
     subprocess.run(["gcc", "-O2", "-w", *(f"-DRAW_{k}={v}" for k, v in big.items()), "-o", f"{t}/big", f"{PROJECT}/tools/dng_test.c"], check=True)
     subprocess.run([f"{t}/big", f"{t}/big.dng", f"{t}/big.raw"], check=True, stdout=subprocess.DEVNULL)
-    with open(f"{t}/memory", "wb") as f:  # empty except for these two pictures
-        f.seek(RAW_AT)
-        f.write(open(f"{t}/big.raw", "rb").read())
-        f.seek(PICTURE)
-        f.write(np.tile(np.array([128, 90, 128, 200], np.uint8), WIDTH * HEIGHT // 2).tobytes())
+    def memory(raw, picture):  # empty except for these two pictures
+        with open(f"{t}/memory", "wb") as f:
+            f.seek(raw)
+            f.write(open(f"{t}/big.raw", "rb").read())
+            f.seek(picture)
+            f.write(np.tile(np.array([128, 90, 128, 200], np.uint8), WIDTH * HEIGHT // 2).tobytes())
     os.makedirs(f"{t}/folder/raw")
     source = open(f"{PROJECT}/mainline/initramfs/serve.c").read()
     open(f"{t}/serve.c", "w").write(source.replace('"/dev/a5100"', f'"{t}/folder"'))
     open(f"{t}/deliver.c", "w").write(SERVE % t)
     command = next(line for line in open(f"{PROJECT}/tools/build_helpers.sh") if "clang --target" in line).replace('"$p/mainline/initramfs/$n.c" -o "$p/build/$n"', f'-iquote {t} -iquote "$p/mainline/initramfs" -I "$p/mainline/initramfs" {t}/deliver.c -o {t}/deliver')
     subprocess.run(["bash", "-c", f"p={PROJECT}; k=$p/vendor/mainline/linux-7.4; o=-O2; {command}"], check=True)
-    for raw, lines, beyond, half, jpeg in ((0, 0, 0, 0, (6000, 4000)), (1, 0, 0, 0, (3000, 2000)), (2, 3376, 384, 2, (4240, 2384))):
+    for raw, lines, beyond, half, ring, jpeg in ((0, 0, 0, 0, 0, (6000, 4000)), (1, 0, 0, 0, 0, (3000, 2000)), (2, 3376, 384, 2, 0, (4240, 2384)), (0, 0, 0, 0, 1, (6000, 4000)), (1, 0, 0, 0, 1, (3000, 2000)), (2, 3376, 384, 2, 1, (4240, 2384))):
+        memory(*((RAW_AT + 0xc00000, 0x9c000000) if ring else (RAW_AT, PICTURE)))
         open(f"{t}/folder/raw/1.dng", "w").write("of an older photo")
-        r = subprocess.run(["qemu-arm-static", f"{t}/deliver", *map(str, (raw, lines, beyond, half))], capture_output=True, text=True)
+        r = subprocess.run(["qemu-arm-static", f"{t}/deliver", *map(str, (raw, lines, beyond, half, ring))], capture_output=True, text=True)
         found = sorted(os.listdir(f"{t}/folder") + os.listdir(f"{t}/folder/raw"))
         got = Image.open(f"{t}/folder/photo-1.jpg").size if "photo-1.jpg" in found else None
         good = r.returncode == 0 and got == jpeg and found == (["1.dng"] if raw else []) + ["photo-1.jpg", "raw"]
@@ -78,7 +84,7 @@ def deliver(t, say, want):
             os.remove(f"{t}/folder/raw/1.dng.ppm")
             found.append(f"largest error {off:.4f}, {brighter:.2f} times as bright")
             good = found[-2] == jpeg + (240, (lines or 4000) // 25 + 7 & ~7, f"{beyond}/384") and off < .02
-        say(good, f"serve.c with raw {raw}, lines {lines}, half {half}: photo-1.jpg {got}, {found}" + ("" if good else f"\n{r.stdout}{r.stderr}"))
+        say(good, f"serve.c with raw {raw}, lines {lines}, half {half}, ring {ring}: photo-1.jpg {got}, {found}" + ("" if good else f"\n{r.stdout}{r.stderr}"))
         if got:
             os.remove(f"{t}/folder/photo-1.jpg")
 
