@@ -423,7 +423,7 @@ static int photo_has_room(unsigned int next)
 
 	if (!queue.ring)
 		return queue_ready(&queue, taking.photo.raw);
-	return queue.taken - queue.done < LIVE_PHOTOS && (w->range < RANGE_HDR || ring_place(&queue, &ring, next) >= 0);
+	return !ring_full(&queue) && (w->range < RANGE_HDR || ring_place(&queue, &ring, next) >= 0);
 }
 
 /* Develops a photo that waits for it, if that is due. Returns 1 if live view was stopped for it. The lens needs live view's pictures while it looks for the focus, and who holds the button half way takes a photo soon. So this waits then, 2 s at most. */
@@ -431,7 +431,7 @@ static int photo_later(struct live *l, const struct photo_lists *lists)
 {
 	struct development d;
 
-	if (photo_develops() || ((glass->searching || trigger.half) && now_us() - ring.since < 2000000) || !ring_later(&queue, &ring, &d))
+	if (photo_develops() || ((glass->searching || (trigger.half && !ring_full(&queue))) && now_us() - ring.since < 2000000) || !ring_later(&queue, &ring, &d))
 		return 0;
 	ring_begins(&ring, &d);
 	develop_between(l, lists, &d);
@@ -617,7 +617,7 @@ int main(int argc, char **argv)
 		wanted = orders[(number + !parts) % LIVE_PHOTOS];
 		if (queue.ring)
 			ring_step(&queue, &ring);
-		if (queue.ring && shared->photo_wanted == number && !parts && !saving && l.corrected - since >= between && photo_later(&l, &lists))	/* if a photo is wanted, this can be done behind it */
+		if (queue.ring && (shared->photo_wanted == number || ring_full(&queue)) && !parts && !saving && l.corrected - since >= between && photo_later(&l, &lists))	/* if a photo is wanted, this can be done behind it */
 			since = l.corrected;
 		if (later || (shared->photo_wanted == number && !parts) || (!parts && l.corrected - wished < SEARCH_LONGEST && focus_awaited()) ||
 		    (!parts && strobe_awaited(&l, (const struct live_wish *)&shared->photo[(number + 1) % LIVE_PHOTOS], shared, now_us() - wanted))) {

@@ -96,13 +96,16 @@ static void ring_choose(struct queue *q, struct ring *r, struct development *d, 
 		ring_begins(r, d);
 }
 
+/* No photo can be taken before a file is finished. Then the next file's picture is developed at once, and its making follows the one before without a gap. */
+static int ring_full(const struct queue *q) { return q->taken - q->done >= LIVE_PHOTOS; }
+
 /* Whether a photo should be developed in the middle of live view, and which. ring_begins() has to follow when that begins. */
 static int ring_later(const struct queue *q, const struct ring *r, struct development *d)
 {
 	unsigned int next = q->done + 1;
 	int i;
 
-	if (!ring_lacks(q, r, next) && (now_us() - r->since < AHEAD_AFTER || !ring_lacks(q, r, ++next)))
+	if (!ring_lacks(q, r, next) && ((now_us() - r->since < AHEAD_AFTER && !ring_full(q)) || !ring_lacks(q, r, ++next)))
 		return 0;
 	i = ring_place(q, r, next);
 	if (i >= 0)
@@ -115,7 +118,7 @@ static int ring_spare(const struct queue *q, struct ring *r, unsigned int *raw, 
 {
 	int i = ring_place(q, r, 0);
 
-	if (i < 0 || q->taken - q->done >= LIVE_PHOTOS)
+	if (i < 0 || ring_full(q))
 		return 0;
 	r->spot[i].photo = 0;
 	*raw = ring_raw(q->taken + 1);

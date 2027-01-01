@@ -306,7 +306,7 @@ static void test_ring(const struct run *r)
 			}
 			ends = 0;
 		}
-		if (!ends && !saving && !parts && shared.photo_wanted == number && ring_later(&q, &ring, &now)) {
+		if (!ends && !saving && !parts && (shared.photo_wanted == number || ring_full(&q)) && ring_later(&q, &ring, &now)) {
 			ahead += now.photo != q.done + 1;
 			again += !now.done;
 			ring_begins(&ring, &now);
@@ -319,7 +319,7 @@ static void test_ring(const struct run *r)
 			continue;
 		}
 		ready_at = ready_at ? ready_at : now_us();
-		if (q.taken - q.done >= LIVE_PHOTOS || (r->hdr && ring_place(&q, &ring, number + !parts) < 0)) {
+		if (ring_full(&q) || (r->hdr && ring_place(&q, &ring, number + !parts) < 0)) {
 			usleep(300);
 			continue;
 		}
