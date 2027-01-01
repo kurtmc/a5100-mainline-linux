@@ -1,0 +1,11 @@
+The NEON functions that the kernel knows (neon/known.h) need its ChaCha20.
+--- a/arch/arm/Kconfig
++++ b/arch/arm/Kconfig
+@@ -1720,6 +1720,7 @@
+ config NEON
+ 	bool "Advanced SIMD (NEON) Extension support"
+ 	depends on VFPv3 && CPU_V7
++	select CRYPTO_LIB_CHACHA
+ 	help
+ 	  Say Y to include support code for NEON, the ARMv7 Advanced SIMD
+ 	  Extension.
