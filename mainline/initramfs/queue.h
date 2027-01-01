@@ -47,6 +47,7 @@ struct queue {
 	unsigned int taken, done;		/* the last photo that came in, and the last one that is finished */
 	int process[LIVE_PHOTOS];		/* who makes the file. 0: the photo did not work */
 	unsigned int asked;			/* when somebody looked for the memory for a copy */
+	unsigned int poor, least;		/* since when the next photo waits because there is too little, or 0, and the least that there was, in KB */
 	int nice[LIVE_PHOTOS];			/* what queue_nice() has set */
 	int ring;				/* ring.h says whose turn it is */
 };
@@ -84,9 +85,18 @@ static volatile struct place *queue_next(struct queue *q)
 	return p;
 }
 
+/* The next photo waits for memory no longer. This line tells such a wait from one for a copy that is being made. */
+static void queue_rich(struct queue *q)
+{
+	if (q->poor)
+		printf("memory: photo %u had to wait %u ms for it, %u MB were left, and a copy needs %u\n", q->taken + 1, (now_us() - q->poor) / 1000, q->least >> 10, (QUEUE_COPY + QUEUE_SPARE) >> 10);
+	q->poor = 0;
+}
+
 /* The next photo is taken. process: makes its file and ends with 0 if all is well. 0 or less if there is nothing to make a file of. */
 static void queue_add(struct queue *q, int process)
 {
+	queue_rich(q);
 	q->process[++q->taken % LIVE_PHOTOS] = process > 0 ? process : 0;
 	q->nice[q->taken % LIVE_PHOTOS] = 0;
 	q->asked = 0;
@@ -150,11 +160,13 @@ static void queue_step(struct queue *q, volatile struct live_shared *s)
 /* Whether the next photo may go over the last one's place. If not, this asks for it. Never waits. */
 static int queue_free(struct queue *q)
 {
-	unsigned int at = q->taken % LIVE_PHOTOS, now = now_us() | 1;
+	unsigned int at = q->taken % LIVE_PHOTOS, now = now_us() | 1, left;
 	volatile struct place *p = &q->place[at];
 
-	if (q->done == q->taken || !q->process[at])
+	if (q->done == q->taken || !q->process[at]) {
+		queue_rich(q);
 		return 1;
+	}
 	if (p->leave) {
 		for (int i = 0; i < QUEUE_PARTS; i++)
 			if (!p->left[i])
@@ -165,7 +177,14 @@ static int queue_free(struct queue *q)
 	if (q->asked && now - q->asked < 100000)	/* the answer takes the kernel a while */
 		return 0;
 	q->asked = now;
-	p->leave = memory_left() > QUEUE_COPY + QUEUE_SPARE;
+	left = memory_left();
+	p->leave = left > QUEUE_COPY + QUEUE_SPARE;
+	if (p->leave) {
+		queue_rich(q);
+	} else {
+		q->least = q->poor && q->least < left ? q->least : left;
+		q->poor = q->poor ? q->poor : now;
+	}
 	queue_order(q);
 	return 0;
 }

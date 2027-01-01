@@ -391,7 +391,7 @@ static void test(struct run r)
 	static struct live_shared shared;
 	static struct queue q;
 	int parts = 0, saving = 0, status, lazy = 0;
-	unsigned int number = 0, seen = 0, most = 0, copies = 0, asked = 0, begin = now_us(), files = 0, longest = 0, last = 0, left = 0, slowest = 0, refused = 0;
+	unsigned int number = 0, seen = 0, most = 0, copies = 0, asked = 0, begin = now_us(), files = 0, longest = 0, last = 0, left = 0, slowest = 0, refused = 0, poor = 0;
 	int before = bad;
 	FILE *f = fopen(MEMINFO, "w");
 
@@ -435,8 +435,10 @@ static void test(struct run r)
 		most = q.taken - q.done > most ? q.taken - q.done : most;
 		if (saving && waitpid(saving, &status, WNOHANG))
 			saving = 0;
+		unsigned int was = q.poor;
 		int ready = queue_ready(&q, r.raw), busy = !queue_free(&q), leaves = busy && q.place[q.taken % LIVE_PHOTOS].leave;
 		refused += leaves && !ready;
+		poor += !was && q.poor;
 		for (unsigned int n = q.done + 1; n - 1 != q.taken; n++) {
 			int process = q.process[n % LIVE_PHOTOS], waiting = q.taken - q.done;
 
@@ -505,6 +507,7 @@ static void test(struct run r)
 	CHECK(lazy, "one or two files never held back\n");
 	if (r.bend)
 		CHECK(slowest < (now_us() - begin) / r.photos / 6, "the next photo waited %u ms for the copy: work that could come later was done before it\n", slowest / 1000);	/* compared with the time for a file, because other programs make both longer */
+	CHECK(r.memory < 200 ? poor >= r.photos - 1 && q.least == r.memory << 10 : !poor, "%u times a photo waited for memory, with %u MB, and the log says %u\n", poor, r.memory, q.least >> 10);
 	if (r.memory < 200)
 		CHECK(!copies && most == 1, "copies without memory for them\n");
 	else if (!r.slow)

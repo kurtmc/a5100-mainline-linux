@@ -243,7 +243,7 @@ static int deliver(unsigned int number, const struct exif *e, const struct live_
 	unlink(name);
 	queue_last(place);
 	size = file.file > 0 ? picture_file(&file, w->quality ? w->quality : 95, e, lines, w->raw == RAW_ALONE ? 1 : w->half <= 2 ? w->half : 0, queue.ring ? 0 : place) : 0;
-	printf("photo %u: %u bytes, finished after %u ms, %s\n", number, size, (now_us() - begin) / 1000, place->leave ? "from a copy" : "without a copy");
+	printf("photo %u: %u bytes, finished after %u ms, %s, %u MB left for programs\n", number, size, (now_us() - begin) / 1000, place->leave ? "from a copy" : "without a copy", memory_left() >> 10);
 	snprintf(name, sizeof(name), FOLDER "/photo-%u.jpg", number % LIVE_PHOTOS);
 	if (!size || syscall(__NR_rename, new, name)) {
 		unlink(new);
