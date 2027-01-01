@@ -76,7 +76,7 @@ void neon_setup_mm(void)
 	set_tpuser(neon_home(current, current->mm));
 }
 
-struct neon_counts { unsigned long traps, instructions, unknown, divides, quick; };
+struct neon_counts { unsigned long traps, instructions, unknown, divides, quick, known; };
 static DEFINE_PER_CPU(struct neon_counts, neon_counts);
 
 /* VFP instructions of our own, on d0 to d2 while the unit belongs to nobody. */
@@ -178,6 +178,8 @@ found:
 	if (file) fput(file);
 }
 
+#include "known.h"
+
 static int neon_condition(struct pt_regs *regs, u32 i)
 {
 	if (thumb_mode(regs)) return !(regs->ARM_cpsr & PSR_IT_MASK) || arm_check_condition((regs->ARM_cpsr >> 12 & 15) << 28, regs->ARM_cpsr) != ARM_OPCODE_CONDTEST_FAIL;
@@ -193,6 +195,7 @@ static int neon_emulate(struct pt_regs *regs, u32 insn)
 	u32 i = thumb ? neon_from_thumb(insn) : insn, first = insn;
 	int rc = 0;
 
+	if (neon_known(regs, insn)) return 0;
 	recorder_trap(start);
 	vfp_sync_hwstate(ti);
 	vfp_flush_hwstate(ti);
@@ -360,9 +363,9 @@ static int neon_stats_show(struct seq_file *m, void *unused)
 	for_each_possible_cpu(cpu) {
 		struct neon_counts *c = per_cpu_ptr(&neon_counts, cpu);
 
-		sum.traps += c->traps; sum.instructions += c->instructions; sum.unknown += c->unknown; sum.divides += c->divides; sum.quick += c->quick;
+		sum.traps += c->traps; sum.instructions += c->instructions; sum.unknown += c->unknown; sum.divides += c->divides; sum.quick += c->quick; sum.known += c->known;
 	}
-	seq_printf(m, "traps %lu instructions %lu unknown %lu divides %lu quick %lu\n", sum.traps, sum.instructions, sum.unknown, sum.divides, sum.quick);
+	seq_printf(m, "traps %lu instructions %lu unknown %lu divides %lu quick %lu known %lu\n", sum.traps, sum.instructions, sum.unknown, sum.divides, sum.quick, sum.known);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(neon_stats);
