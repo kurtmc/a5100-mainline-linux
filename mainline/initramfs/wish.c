@@ -4,6 +4,7 @@
  * wish [NAME=VALUE ..] [photo ..]   NAME: a field of struct live_wish (android/camera/shared.h). They stay for the next call. photo: take one, it is /dev/a5100/photo.jpg then
  * armed=N: what the shutter button may do without anybody's order, ARM_ in shared.h. 3: focus and take photos, while this program or Android looks at live view. by_android=1: the button only works through Android, and Auto Review waits for the file, until by_android=0. For comparisons, also while Android runs
  * series=N: take N photos as fast as the queue (queue.h) takes them, and say when each was taken and when its file was finished. The last one is photo.jpg.
+ * apart=N: each photo of the next series is N thirds of a stop brighter than the one before, and they stay as /dev/a5100/row-0.jpg and so on. tools/row_check.py finds out from them whether each file has its own picture
  * It prints the state at the end. If no app looks at live view, it keeps it going while it runs: "wait=MS" lets it run for longer.
  */
 #include "registers.h"
@@ -44,6 +45,8 @@ static void look(unsigned int ms)
 		s->wanted++;
 }
 
+static int apart;
+
 /* Returns how many did not work. */
 static unsigned int photos(unsigned int count)
 {
@@ -53,11 +56,12 @@ static unsigned int photos(unsigned int count)
 		look(20);
 	first = wanted = taken = done = s->photo_done;
 	while (done != first + count) {
-		if (wanted != first + count && wanted - done < LIVE_PHOTOS && wanted == taken) {	/* as the camera app does it */
+		if (wanted != first + count && wanted - done < LIVE_PHOTOS && wanted - taken < 3) {	/* so many can wait for the sensor, as with the button (trigger.h) */
 			unsigned int order = s->orders + 1;
 
 			for (unsigned int k = 0; k < sizeof(s->asked) / 4; k++)
 				((volatile unsigned int *)&s->order[order % LIVE_PHOTOS].wish)[k] = ((volatile unsigned int *)&s->asked)[k];
+			s->order[order % LIVE_PHOTOS].wish.brighter += apart * ((int)(2 * (wanted - first)) - (int)count + 1) / 2;
 			s->order[order % LIVE_PHOTOS].press = 0;
 			__sync_synchronize();
 			s->orders = order;
@@ -70,10 +74,12 @@ static unsigned int photos(unsigned int count)
 			printf("photo %u: taken at %u ms\n", taken + 1, (now_us() - begin) / 1000);
 		for (; done != s->photo_done; done++) {
 			unsigned int at = (done + 1) % LIVE_PHOTOS;
-			char name[40];
+			char name[40], to[40] = "/dev/a5100/photo.jpg";
 
 			snprintf(name, sizeof(name), "/dev/a5100/photo-%u.jpg", at);
-			if (s->photo_error[at] == done + 1 || syscall(__NR_rename, name, "/dev/a5100/photo.jpg"))
+			if (apart)
+				snprintf(to, sizeof(to), "/dev/a5100/row-%u.jpg", done - first);
+			if (s->photo_error[at] == done + 1 || syscall(__NR_rename, name, to))
 				failed++;
 			s->fetched[at] = done + 1;
 			printf("photo %u: %s at %u ms\n", done + 1, s->photo_error[at] == done + 1 ? "failed" : "done", (now_us() - begin) / 1000);
@@ -126,6 +132,10 @@ int main(int argc, char **argv)
 				ask(&s->ready.armed, atoi(v));
 			else
 				s->by_android = atoi(v);
+			continue;
+		}
+		if (!strcmp(argv[i], "apart")) {
+			apart = atoi(v);
 			continue;
 		}
 		if (!strcmp(argv[i], "series")) {
