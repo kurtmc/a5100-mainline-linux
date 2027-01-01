@@ -139,7 +139,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private int seen, toldArmed; // when the last button or finger was handled that was not the shutter button, and what the camera was told about it
     private final int[] ordered = new int[16]; // the last presses that a photo was asked for
     private int orders;
-    private int[] direct = {}; // see Settings.PRESSED
+    private int[] direct = {}; // see Settings.PRESSED, in their order
+    private boolean byCamera; // the camera itself takes the photos after the first one, as long as the button is down
     private long sharpSince;
     private final Runnable endReview = this::endReview;
     private boolean soon; // the shutter button was pressed before the camera was ready: the photo comes as soon as it is
@@ -437,6 +438,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     private void stop() {
         film(false);
+        claim();
         calm();
         leaving = session != null && unsaved > 0;
         if (!leaving) {
@@ -559,7 +561,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         if (!resumed || !hasWindowFocus() || where != Keys.Where.PICTURE && where != Keys.Where.DIAL || isDark() || playing() || movie.running()) return 0;
         boolean focuses = settings.canFocus && settings.focus.value() != Settings.FOCUS_BY_HAND && !(held && settings.lock.value() != 0);
         int drive = settings.drive.value();
-        return (focuses ? Settings.ARM_FOCUS : 0) | (drive == Drive.ONE || drive == Drive.MANY ? Settings.ARM_PHOTO : 0) | (settings.review.value() > 0 ? Settings.ARM_REVIEW : 0);
+        return (focuses ? Settings.ARM_FOCUS : 0) | (drive == Drive.ONE || drive == Drive.MANY ? Settings.ARM_PHOTO : 0) | (drive == Drive.MANY ? Settings.ARM_ROW : 0) | (settings.review.value() > 0 ? Settings.ARM_REVIEW : 0);
     }
 
     /** Something may have changed what the shutter button may do. */
@@ -709,6 +711,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     // Taking photos
 
+    /** Whether the button has taken the photo for this press already. */
+    private boolean isTaken(int press) {
+        for (int d : direct) if (press != 0 && d == press) return true;
+        return false;
+    }
+
     private boolean isOrdered(int press) {
         for (int o : ordered) if (o == press) return true;
         return false;
@@ -716,12 +724,12 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     /** The presses with a photo that nobody has asked for. Usually the button is handled soon, and take() does it. If that did not happen, the photo is still there. */
     private void pressed(int[] presses) {
-        direct = presses;
-        for (int press : presses) {
-            if (press == 0 || isOrdered(press)) continue;
+        direct = inOrder(presses);
+        for (int press : direct) {
+            if (isOrdered(press)) continue;
             boolean waits = false;
             for (Drive.Photo p : waiting) waits |= p.press == press;
-            if (!waits && (int) SystemClock.uptimeMillis() - press > LOST) {
+            if (!waits && ((int) SystemClock.uptimeMillis() - press > LOST || isNext(press))) {
                 Drive.Photo p = new Drive.Photo();
                 p.press = press;
                 waiting.addFirst(p);
@@ -730,6 +738,40 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             if (waits) next();
             if (session == null) return;
         }
+    }
+
+    /** The presses of this list, the first one first. Their places in it are those of the files. */
+    private static int[] inOrder(int[] presses) {
+        int[] all = new int[presses.length];
+        int n = 0;
+        for (int press : presses) {
+            if (press == 0) continue;
+            int i = n++;
+            for (; i > 0 && all[i - 1] - press > 0; i--) all[i] = all[i - 1];
+            all[i] = press;
+        }
+        return Arrays.copyOf(all, n);
+    }
+
+    /** Whether this is a photo of a row that the camera takes while the button is down (ARM_ROW): they count as the presses right after the real one. No key event will come for it. */
+    private boolean isNext(int press) {
+        return settings.drive.value() == Drive.MANY && isOrdered(press - 1);
+    }
+
+    /** Asks for all photos that the button has taken already: whatever comes now, they are there. */
+    private void claim() {
+        for (int press : direct) {
+            if (session == null || leaving || isOrdered(press)) continue;
+            Drive.Photo p = new Drive.Photo();
+            p.press = press;
+            order(p);
+            waiting.removeIf(w -> w.press == press);
+        }
+    }
+
+    /** So many photos are still to be taken, without the one that the camera works on. */
+    private int ahead() {
+        return waiting.size() + Math.max(0, sent - taken - 1);
     }
 
     /** The shutter button, all the way down. */
@@ -747,7 +789,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             return;
         }
         if (filming()) return;
-        if (session == null || leaving || waiting.size() >= (settings.drive.value() == Drive.ONE ? EARLY : 1)) { // a photo that is only waiting for its file keeps nobody from taking the next one
+        if (session == null || leaving || ahead() >= (settings.drive.value() == Drive.ONE ? EARLY : 1) && !isTaken(press)) { // a photo that is only waiting for its file keeps nobody from taking the next one
             column.say("busy");
             return;
         }
@@ -762,7 +804,9 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
 
     /** The photographer does something else, or lets go of the half pressed button: of the presses that came before their time only one is still a photo. */
     private void fewer() {
-        while (settings.drive.value() == Drive.ONE && waiting.size() > 1) waiting.removeLast();
+        if (settings.drive.value() != Drive.ONE || waiting.size() < 2) return;
+        while (waiting.size() > 1) waiting.removeLast();
+        column.say("busy");
     }
 
     /** Takes the photos of the drive mode. */
@@ -805,14 +849,14 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     /** The next photo, if the camera has taken the last one. The file of that one is still being made, and as many wait as the camera has room for. */
     private void next() {
         if (!going || session == null || unsaved >= MOST_PHOTOS) return;
-        for (Drive.Photo p : waiting) for (int press : direct) if (press != 0 && press == p.press && !isOrdered(press)) { // it was taken already, so it need not wait until the camera is free
+        for (Drive.Photo p : waiting) for (int press : direct) if (press == p.press && !isOrdered(press)) { // it was taken already, so it need not wait until the camera is free
             waiting.remove(p);
             order(p);
             next();
             return;
         }
         if (unsaved > 0 && taken < sent) return;
-        if (waiting.isEmpty() && settings.drive.value() == Drive.MANY && pressed) waiting.add(new Drive.Photo());
+        if (waiting.isEmpty() && settings.drive.value() == Drive.MANY && pressed && !byCamera) waiting.add(new Drive.Photo());
         if (waiting.isEmpty()) {
             going = false;
             if (Drive.isBracket(settings)) tell();
@@ -1023,7 +1067,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     /** The camera has a picture of the photo that it has just taken, long before the file is there. The button may still be pressed for this photo, and we may not have heard of that yet. */
     private void early() {
         int unknown = 0;
-        for (int press : direct) if (press != 0 && !isOrdered(press)) unknown++;
+        for (int press : direct) if (!isOrdered(press)) unknown++;
         Bitmap b = Bitmap.createBitmap(540, 360, Bitmap.Config.ARGB_8888);
         try (FileInputStream in = new FileInputStream(REVIEW)) {
             b.copyPixelsFromBuffer(in.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, b.getByteCount()));
@@ -1289,6 +1333,8 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         close();
         endReview();
         if (halfPressed) search(false, focusPress);
+        claim();
+        int lost = waiting.size();
         calm();
         rest();
         settings.save();
@@ -1297,6 +1343,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
         PhotosActivity.askRights(this, PLAYBACK);
         playback.setVisibility(View.VISIBLE);
         playback.open(lastPhoto, lastSmall);
+        if (lost > 0) android.widget.Toast.makeText(this, lost == 1 ? "1 photo was not taken" : lost + " photos were not taken", android.widget.Toast.LENGTH_SHORT).show();
     }
 
     /** Some time after the start, when nobody waits for anything, so that the list of photos is there when the button is pressed. */
@@ -1650,6 +1697,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             case KeyEvent.KEYCODE_VOLUME_DOWN:
                 if (first || !pressed) {
                     pressed = true;
+                    byCamera = isShutter(event);
                     if (!halfPressed || letGo && !again) half(true, pressOf(event));
                     take(pressOf(event));
                 }

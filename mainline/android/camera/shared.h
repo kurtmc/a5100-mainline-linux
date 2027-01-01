@@ -7,7 +7,7 @@
  */
 #pragma once
 #define LINES_16_9 3376	/* as Sony's software does it */
-#define LIVE_MAGIC 0x4a76694e	/* another one whenever this file changes, so that two programs that do not fit do not talk */
+#define LIVE_MAGIC 0x4a76694f	/* another one whenever this file changes, so that two programs that do not fit do not talk */
 #define LIVE_START 4096
 #define LIVE_PICTURES 3
 #define LIVE_BARS 64
@@ -27,7 +27,7 @@ enum { RANGE_OFF, RANGE_AUTO = 6, RANGE_HDR = 10 };	/* D-Range Optimizer, and be
 enum { RAW_NONE, RAW_ALONE, RAW_AND_JPEG };	/* ALONE: then photo.jpg is only to look at, with half of the width and height */
 enum { FLASH_NEVER, FLASH_IF_DARK, FLASH_ALWAYS, FLASH_SLOW };	/* SLOW: always, and in the dark the time gets as long as without the flash, so that the background is seen, too */
 enum { FLASH_IS_DOWN, FLASH_IS_EMPTY, FLASH_IS_READY };	/* flash_ready. EMPTY: it is up, but it was not charged since then or since the last photo. The camera charges it when the focus is asked for or a photo */
-enum { ARM_FOCUS = 1, ARM_PHOTO = 2, ARM_REVIEW = 4 };	/* what the camera program may do by itself when the shutter button is pressed. REVIEW: somebody wants to see each photo at once */
+enum { ARM_FOCUS = 1, ARM_PHOTO = 2, ARM_REVIEW = 4, ARM_ROW = 8 };	/* what the camera program may do by itself when the shutter button is pressed. REVIEW: somebody wants to see each photo at once. ROW: one photo after the other as long as it is down */
 enum { ABLE_APERTURE = 1, ABLE_FOCUS = 2, ABLE_ZOOM = 4, ABLE_FLASH = 8, ABLE_SHUTTER = 16 };	/* what this camera program can do. SHUTTER: times below 1/70 s */
 
 /* What the photographer set. */

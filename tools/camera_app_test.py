@@ -270,7 +270,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "too-early", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review", "straight", "early-review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "too-early", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review", "straight", "row", "early-review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -721,6 +721,33 @@ class Machine:
             if settled:
                 faults.append(f"{what}: {settled}")
         return self.say("straight", faults)
+
+    def row(self):
+        """In Cont. the camera takes one photo after the other by itself while its button is down, and the app asks for each of them, in their order. Presses that are quicker than a photo are photos, too, and playback right behind them takes nothing away."""
+        faults, log = [], lambda: open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
+        for what, settings, steps, least, most in [
+                ("held", dict(drive=1), "half:4200 wait=900 full:2600 wait=5000", 6, 99), ("a short press", dict(drive=1), "half:1200 wait=900 full:60 wait=3500", 1, 1),
+                ("three quick presses", {}, "half:1700 wait=900 full:50 wait=90 full:50 wait=90 full:50 wait=5000", 3, 3), ("playback right behind", dict(drive=1), "half:1900 wait=900 full:900 wait=60 play wait=5000", 2, 99)]:
+            self.first(**settings)
+            time.sleep(1)
+            photos, files, said = len(self.printed()), self.saved(), len(log())
+            self.press(steps, 40)
+            if "play" in steps:
+                self.key("audioplay", True, False)
+            wrong = self.after([], dict(ready="true", half="false", unsaved="0"), 30)
+            stop = until(10)
+            while time.time() < stop and self.saved() - files < len(self.printed()) - photos:
+                time.sleep(0.5)
+            got, new, text = len(self.printed()) - photos, self.saved() - files, log()[said:]
+            by_button = [int(n) for n in re.findall(r"press \d+: photo (\d+)(?: at once|, number)", text)]
+            claimed = [int(n) for n in re.findall(r"press \d+: Android asks for photo (\d+), \d+ ms", text)]
+            late = [int(t) for t in re.findall(r"press \d+: Android asks for photo \d+, (\d+) ms", text)]
+            print(f"   {what}: {got} photos, {len(by_button)} of them by the button, {new} saved, Android asked after {late} ms", *re.findall(r"left to Android: [^\r\n]*", text), flush=True)
+            if not least <= got <= most or new != got or wrong:
+                faults.append(f"{what}: {got} photos, {new} saved, {wrong}")
+            if len(by_button) != got or claimed != by_button:
+                faults.append(f"{what}: taken {by_button}, asked for {claimed}")
+        return self.say("row", faults)
 
     def early_review(self):
         """Auto Review shows the photo long before its file is there, and only once. The button that took it may still be pressed."""

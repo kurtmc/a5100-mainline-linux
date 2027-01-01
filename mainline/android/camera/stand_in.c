@@ -213,6 +213,7 @@ int main(int n, char **a)
 			l->photo_done = number;
 			syscall(SYS_futex, &l->photo_done, 1 /* wake */, 100, 0, 0, 0);
 		}
+		trigger_row();
 		if (l->photo_wanted != l->photo_taken && l->state.focus != FOCUS_SEARCHES && focus_seen == l->wish.focus_start) {	/* else it waits for the focus */
 			unsigned number = l->photo_taken + 1, before = finished[(number - 1) % LIVE_PHOTOS];
 			struct live_wish photo;

@@ -2,7 +2,7 @@
  * Tests on a PC how the shutter button, the camera program and Android agree on one photo for one press (mainline/initramfs/trigger.h).
  * gcc -O2 -Wall -Wno-unused-function -o build/trigger_test tools/trigger_test.c && build/trigger_test
  * A photographer presses at random, turns the wheel, opens a menu that uses the button for itself, and Android gets everything late, up to two seconds and in one row, as on a camera that saves files. The camera program hears nothing while it
- * takes a photo. Each press must give exactly one photo with the settings from before the press, or none if the menu was open.
+ * takes a photo. Then rows: a button that stays down, and presses that are quicker than the camera. Each press must give exactly one photo with the settings from before the press, or none if the menu was open.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -479,6 +479,115 @@ static unsigned int photographer(unsigned int with, int late, int presses, int h
 	return count ? quick * 100 / count : 0;
 }
 
+/* The button stays down with ARM_ROW, or is pressed again and again without letting go half way. The camera needs 250 ms for a photo and can begin the next one 320 ms after the last, a file needs 2.2 s. lost: nobody says that the button is up. */
+enum { PRESSES = 12 };
+static void row(unsigned int with, int late, int armed, const int *down, const int *pause, int presses, int lost)
+{
+	unsigned int at[PRESSES], up[PRESSES], began[60] = { 0 }, wanted_at[60] = { 0 }, mine[60] = { 0 }, claimed[60] = { 0 }, orders = 0, claims = 0, last = 0, file = 0, seen = 0, gone = 0, count[PRESSES] = { 0 }, n, end;
+	int next_down = 0, next_up = 0;
+
+	seed = with;
+	begin();
+	app.ready.armed = armed;
+	shared.asks++;
+	*(struct live_ready *)&shared.ready = app.ready;
+	shared.asks++;
+	end = now + 200;
+	for (int i = 0; i < presses; i++)
+		at[i] = end, up[i] = end += down[i], end += pause[i];
+	for (end += 30000; (int)(end - now) > 0; now++) {
+		if (now % 40 == 0)
+			shared.wanted++;
+		if (shared.photo_done != shared.photo_taken && now - file >= 2200)
+			file_there[++shared.photo_done % LIVE_PHOTOS] = 1, file = now;
+		if (now % 40 == 20 && dice(late / 40 + 1) == 0)	/* the app: it claims what it knows, and what follows that in a row. The first photo of a press that was left to it is ordered */
+			for (unsigned int press = 0, k = 0; k < LIVE_PHOTOS; k++, press = 0) {
+				for (int i = 0; i < LIVE_PHOTOS; i++)
+					if (shared.press[i] && (!press || trigger_later(press, shared.press[i])))
+						press = shared.press[i];
+				if (!press || shared.orders != shared.orders_heard)
+					break;
+				shared.order[(shared.orders + 1) % LIVE_PHOTOS].press = press;
+				claimed[claims++] = press;
+				shared.orders++;
+				for (int i = 0; i < LIVE_PHOTOS; i++)
+					if (shared.press[i] == press)
+						orders++;
+				break;
+			}
+		if (gone < orders && gone < shared.photo_done)
+			gone++, shared.fetched[gone % LIVE_PHOTOS] = gone;
+		if ((int)(now - busy_until) < 0)
+			continue;
+		shared.photo_taken = shared.photo_began;
+		trigger_step();
+		for (; next_down < presses && (next_down == next_up || lost) && now >= at[next_down]; next_down++)
+			trigger_event(1, 1, TRIGGER_FULL, 1, at[next_down]), next_up += lost;
+		for (; !lost && next_up < next_down && now >= up[next_up]; next_up++) {
+			trigger_event(1, 1, TRIGGER_FULL, 0, up[next_up]);
+			if (next_down < presses && now >= at[next_down])
+				trigger_event(1, 1, TRIGGER_FULL, 1, at[next_down]), next_down++;
+		}
+		if (lost == 1 && now >= up[0])
+			trigger_event(1, 0, 3, 0, now), lost++;
+		if (shared.photo_wanted == shared.photo_taken && now - last >= 320)
+			trigger_row();
+		if (shared.photo_wanted >= sizeof(mine) / sizeof(*mine)) {
+			bad("a row without an end", shared.photo_wanted, trigger.full);
+			return;
+		}
+		while (seen != shared.photo_wanted) {
+			seen++;
+			mine[seen] = shared.press[seen % LIVE_PHOTOS];
+			wanted_at[seen] = now;
+		}
+		if (shared.photo_wanted != shared.photo_taken && now - last >= 320 && shared.photo_wanted - shared.photo_done <= LIVE_PHOTOS)
+			began[++shared.photo_began] = last = now, busy_until = now + 250, file = shared.photo_done == shared.photo_taken ? now : file;
+	}
+	n = shared.photo_wanted;
+	for (unsigned int k = 1; k <= n; k++) {
+		int i = presses - 1;
+
+		while (i > 0 && trigger_later(at[i], mine[k]))
+			i--;
+		if (mine[k] - at[i] != count[i]++)
+			bad("a photo of no press", mine[k], k);
+		if (count[i] > 1 && trigger_later(wanted_at[k], up[i]))
+			bad("a photo after the button was up", wanted_at[k] - up[i], k);
+		if (!began[k] || (k > 1 && k <= LIVE_PHOTOS && armed & ARM_ROW && count[i] > 1 && began[k] - began[k - 1] > 322))
+			bad("a row that stands still", began[k] - began[k - 1], k);
+	}
+	for (int i = 0; i < presses; i++) {
+		int most = armed & ARM_ROW ? (down[i] + 319) / 320 : 1;
+
+		if (!count[i] || (int)count[i] > most || (armed & ARM_ROW && most <= LIVE_PHOTOS && (int)count[i] < most - (i > 0)))
+			bad("photos for a press", count[i], most);
+	}
+	for (unsigned int k = 0; k < claims; k++)
+		if (!claimed[k] || claimed[k] != mine[k + 1])
+			bad("the app asked for something else", claimed[k], k);
+	if (claims != n || shared.photo_done != n)
+		bad("a photo that nobody asked for", claims, n);
+}
+
+static void rows(void)
+{
+	static const int long_ago[PRESSES] = { 900, 900, 900 };
+
+	for (unsigned int i = 1; i <= 300; i++) {
+		int down[PRESSES], pause[PRESSES];
+
+		seed = i * 7919;
+		for (int k = 0; k < PRESSES; k++)
+			down[k] = 30 + dice(2500), pause[k] = 60 + dice(3000);
+		row(i, dice(1500), ARM_PHOTO | ARM_ROW, down, long_ago, 1, 0);
+		row(i, dice(1500), ARM_PHOTO | ARM_ROW, down, pause, 1, 1);
+		for (int k = 0; k < PRESSES; k++)
+			down[k] = 30 + dice(60), pause[k] = 60 + dice(60) + (k % 3 == 2) * 1000;
+		row(i, dice(1500), ARM_PHOTO, down, pause, 6, 0);
+	}
+}
+
 /* A button that goes away while the process that makes a file still has it open, as each such process has all that was open when it began. Nothing may come from it any more, and no other file may be closed for it. */
 static void gone(void)
 {
@@ -523,6 +632,10 @@ int main(void)
 	seldom();
 	printf("%s what happens seldom\n", failed ? "FAIL" : "PASS");
 	all = failed;
+	failed = 0;
+	rows();
+	printf("%s rows: 300 times the button stays down, its end is lost, and six quick presses\n", failed ? "FAIL" : "PASS");
+	all += failed;
 	for (unsigned int s = 0; s < sizeof(sort) / sizeof(*sort); s++) {
 		unsigned int time = 0;
 

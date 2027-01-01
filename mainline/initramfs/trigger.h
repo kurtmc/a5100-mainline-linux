@@ -14,8 +14,11 @@
  *              Android does not ask within a second (the app was busy with something else, or it was ended and is back):  the app sees press[] in each result and asks then. The file waits in the folder. CLAIMED
  *              LIVE_PHOTOS photos later nobody has asked:  the button takes no more, and Android's next photo replaces the file. FORGOTTEN
  *   LEFT     only Android decides, as if this file did not exist. It asks for a photo for P:  a new photo. It does not (a menu used the button, or too many presses came at once):  no photo
- *   Android can be faster than this program, which hears nothing while it takes a photo. That needs no state: Android has the press before it can ask, so the press is there when the order is, and trigger_step() looks at the
- *   orders first. With the order's photo still to be taken, the press is LEFT.
+ *   Android can be faster than this program, which hears nothing while it takes a photo. Android has the press before it can ask, so the press is there when the order is, and trigger_step() looks at the orders first. A press
+ *   that is in one of the last orders is LEFT.
+ *
+ * With ARM_ROW one press P takes photos as long as the button is down. The first one is as above, whoever takes it. Then trigger_row() wants the next one each time when the camera is free for it, and never before: after the button is up nothing
+ * follows. They count as the presses P + 1, P + 2 and so on, and Android asks for each of them. A new press cannot have such a number, a photo takes longer than 1 ms.
  *
  * Half way down, for one press H. focus_press is the newest press that the camera has focused for:
  *   NEW      May the camera focus by itself?  yes: a search begins, focus_press = "ahead" = H. no: Android's start will come
@@ -29,7 +32,7 @@
  *   - "ready" says so, and said so before the press. The service clears it when an app closes the camera. Only our own app sets it, not when something else is in front of the picture.
  *   - Live view was looked at within the last second: app and service live.
  *   - Android has seen all other buttons, clicks and touches before the press. They may have changed the settings, opened a menu or started a movie. After UNSEEN_LONGEST one that it has not seen went elsewhere.
- *   - No other photo waits. Of several presses during one photo the first is the next photo, and for the others the app has its own rules.
+ *   - Less than EARLY photos wait, and none if the press needs a new search for the focus, or in a row. For the other presses the app has its own rules.
  *   - The file that lies where this one will go was fetched. So there is room, too.
  */
 #include "../android/camera/shared.h"
@@ -40,6 +43,7 @@
 #define TRIGGER_NAME "keys-gpio"	/* the input device with the shutter button, and the one that press.c makes */
 enum { TRIGGER_HALF = 0x210, TRIGGER_FULL = 212, TRIGGER_DEVICES = 16 };
 enum { UNSEEN_LONGEST = 3000, AHEAD_LONGEST = 3000, LOOKED_AT = 1000 };	/* ms */
+enum { EARLY = 3 };	/* so many presses become photos while the camera still takes the one before. As in the app */
 
 /* struct epoll_event. Android's C library has it with other names, and nolibc has not */
 struct trigger_news {
@@ -58,6 +62,7 @@ static struct trigger {
 	unsigned int asks, stop_heard;
 	unsigned int armed_since, wanted, wanted_at;
 	unsigned int half;			/* the press that holds the button half way down now, or 0 */
+	unsigned int full, row;			/* the press that holds it all the way down now, or 0, and how many photos it has */
 	unsigned int other;			/* when another button was used last, or 0 */
 	unsigned int focus_press;
 	unsigned int start, stop;		/* what the lens hears as focus_start and focus_stop */
@@ -196,6 +201,8 @@ static void trigger_orders(void)
 			if (s->photo_wanted - s->photo_done >= LIVE_PHOTOS)	/* the button took the last place. It waits until a file is finished */
 				return;
 			number = trigger_photo(&s->order[k % LIVE_PHOTOS].wish, 0);
+			if (press && press == trigger.full)
+				trigger.row = 1;
 			if (press)
 				printf("press %u: Android asks for photo %u, a new one, %u ms after the button\n", press, number, trigger_ms() - press);
 		}
@@ -224,14 +231,29 @@ static void trigger_tidy(void)
 /* A photo is wanted and not taken yet, or an order waits for room */
 static int trigger_busy(void) { return trigger.s->photo_taken != trigger.s->photo_wanted || trigger.s->orders_heard != trigger.s->orders; }
 
-/* Why this press has to go through Android, or 0 */
-static const char *trigger_may_not(unsigned int when)
+/* Whether another button was used and Android has not said yet what came of it */
+static int trigger_other(unsigned int now) { return trigger.other && trigger_later(trigger.other, trigger.ready.seen) && now - trigger.other < UNSEEN_LONGEST; }
+
+/* Whether Android was faster and has asked for the photo of this press already */
+static int trigger_ordered(unsigned int press)
+{
+	for (int i = 0; i < LIVE_PHOTOS; i++)
+		if (trigger.s->order[i].press == press)
+			return 1;
+	return 0;
+}
+
+/* Why photo number next has no place yet, or 0 */
+static const char *trigger_room(unsigned int next) { return next > LIVE_PHOTOS && trigger.s->fetched[next % LIVE_PHOTOS] != next - LIVE_PHOTOS ? "a file waits" : 0; }
+
+/* Why this press has to go through Android, or 0. searches: it needs the focus first */
+static const char *trigger_may_not(unsigned int when, int searches)
 {
 	struct trigger *t = &trigger;
-	unsigned int now = trigger_ms();
+	unsigned int now = trigger_ms(), most = searches || t->ready.armed & ARM_ROW ? 1 : EARLY;
 
 	return t->s->by_android ? "so wished" : !trigger_later(when, t->armed_since) ? "only since then" : now - t->wanted_at > LOOKED_AT ? "nobody looks" :
-	       t->other && trigger_later(t->other, t->ready.seen) && now - t->other < UNSEEN_LONGEST ? "another button first" : trigger_busy() ? "a photo first" : 0;
+	       trigger_other(now) ? "another button first" : t->s->orders_heard != t->s->orders || t->s->photo_wanted - t->s->photo_taken >= most ? "a photo first" : 0;
 }
 
 static void trigger_press(int full, unsigned int when)
@@ -239,9 +261,10 @@ static void trigger_press(int full, unsigned int when)
 	struct trigger *t = &trigger;
 	volatile struct live_shared *s = t->s;
 	unsigned int half = t->half ? t->half : when, next = s->photo_wanted + 1;
-	const char *why = trigger_may_not(when);
+	int searches = t->ready.armed & ARM_FOCUS && t->focus_press != half;
+	const char *why = trigger_may_not(when, searches);
 
-	if (!why && t->ready.armed & ARM_FOCUS && t->focus_press != half) {
+	if (!why && searches) {
 		trigger_focus(half);
 		s->ahead = half;
 		trigger_wish();
@@ -250,8 +273,10 @@ static void trigger_press(int full, unsigned int when)
 	if (!full)
 		return;
 	if (!why)
-		why = !(t->ready.armed & ARM_PHOTO) ? "no photo now" : next > LIVE_PHOTOS && s->fetched[next % LIVE_PHOTOS] != next - LIVE_PHOTOS ? "a file waits" : 0;
+		why = !(t->ready.armed & ARM_PHOTO) ? "no photo now" : trigger_ordered(when) ? "asked for already" : trigger_room(next);
 	if (why) {
+		if (trigger_ordered(when))
+			t->row = 1;
 		printf("press %u: left to Android: %s\n", when, why);
 		return;
 	}
@@ -261,8 +286,32 @@ static void trigger_press(int full, unsigned int when)
 		wish.hold = 0;	/* these two are for live view only */
 		wish.zoom = 0;
 		next = trigger_photo(&wish, when);
+		t->row = 1;
 	}
 	printf("press %u: photo %u at once, after %u ms\n", when, next, trigger_ms() - when);
+}
+
+/* Whether the next photo of a row can come without an order. */
+static int trigger_in_row(void)
+{
+	return trigger.full && trigger.row && trigger.ready.armed & ARM_ROW;
+}
+
+/* The next photo of a row. Call it when the camera could begin one at once: its settings are those of now, and the button is still down. */
+static void trigger_row(void)
+{
+	struct trigger *t = &trigger;
+	volatile struct live_shared *s = t->s;
+	unsigned int next = s->photo_wanted + 1, now = trigger_ms();
+	struct live_wish wish;
+
+	if (!trigger_in_row() || trigger_busy() || trigger_room(next) || trigger_other(now) || now - t->wanted_at > LOOKED_AT)
+		return;
+	wish = *(const struct live_wish *)&s->wish;
+	wish.hold = 0;
+	wish.zoom = 0;
+	trigger_photo(&wish, t->full + t->row);
+	printf("press %u: photo %u, number %u of a row\n", t->full, next, ++t->row);
 }
 
 /* After the button was heard. A photo needs its focus until it is taken, and the lens does not know which of two orders was the first. */
@@ -291,10 +340,16 @@ static void trigger_event(int shutter, unsigned int type, unsigned int code, int
 	if (shutter && type == 1 /* EV_KEY */ && (code == TRIGGER_HALF || code == TRIGGER_FULL)) {
 		if (code == TRIGGER_HALF && value < 2)	/* 2: it is still down */
 			trigger.half = value ? when : 0;
+		if (code == TRIGGER_FULL && value < 2) {
+			trigger.full = value ? when : 0;
+			trigger.row = 0;
+		}
 		if (value == 1)
 			trigger_press(code == TRIGGER_FULL, when);
 	} else if ((type == 1 && value == 1) || type == 2 /* EV_REL */ || (type == 3 && code == 0x39 && value >= 0) /* a finger */ || (!type && code == 3) /* more than this program has read */) {
 		trigger.other = when;
+		if (shutter)	/* it can be up by now */
+			trigger.full = 0;
 	}
 }
 
@@ -340,6 +395,8 @@ static void trigger_read(unsigned int n)
 		syscall(__NR_epoll_ctl, trigger.ready_to_hear, 2 /* EPOLL_CTL_DEL */, trigger.device[n].fd, 0);	/* close() alone does not end the news while a process that makes a file has it open, too */
 		close(trigger.device[n].fd);
 		trigger.device[n].fd = 0;
+		if (trigger.device[n].shutter)
+			trigger.full = 0;
 	}
 }
 
