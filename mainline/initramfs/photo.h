@@ -77,8 +77,9 @@ enum { TOGETHER_BACK = 1 /* the development, with the way back to live view and 
 static int photo_together = TOGETHER_ALL;
 static int photo_beside;	/* serve.c: photo_take() may return while the development still runs. It goes on in live_step(). */
 
-/* now_us() of what happened in the last photo. light: when the first line begins to collect it. dark: when the shutter has closed, or, without it, when the first line is read. developed: 0 as long as it is not */
-static struct { unsigned int light, dark, developed; } photo_times;
+/* now_us() of what happened in the last photo. light: when the first line begins to collect it. dark: when the shutter has closed, or, without it, when the first line is read. read: when the raw picture is complete. developed: 0 as long as it is not.
+ * Two that decide how soon live view is back, in us. file: how long the start of the process for the file took. sync: how long after a sync live view could go on, READY_UNTIL is the limit. */
+static struct { unsigned int light, dark, read, developed, file, sync; } photo_times;
 
 /* The next photo */
 static struct {
@@ -173,6 +174,14 @@ static struct {
 } photo_file;
 #define PLACE_WAITS 10000000	/* us. Then something is wrong with the file before, and this photo takes its place */
 
+static void file_begins_now(void)
+{
+	unsigned int from = now_us();
+
+	photo_file.begin();
+	photo_times.file = now_us() - from;
+}
+
 static int develop_step(void);
 
 /* The raw picture. Returns 0 if it is there. The photo before can still be developed meanwhile: where this list has nothing to do. */
@@ -185,12 +194,12 @@ static int photo_capture(const struct list *l)
 	while (player_step(&p, ~0u)) {
 		unsigned int rest = p.mark == 3 && !p.failed ? player_rest(&p) : 0;	/* 60 ms, while the lines are read */
 
-		if (photo_together & TOGETHER_TALK && shutter.next >= 0 && rest > 1500) {
+		if (file && rest > 20000) {	/* before the talk: that one can wait. What is not done when the lines are read costs live view a picture */
+			file_begins_now();
+			file = 0;
+		} else if (photo_together & TOGETHER_TALK && shutter.next >= 0 && rest > 1500) {
 			if (shutter_talk(&shutter) < 0)
 				player_fails(&p);
-		} else if (file && rest > 20000) {
-			photo_file.begin();
-			file = 0;
 		}
 		if (p.waits || player_rest(&p) > 300)
 			develop_step();
@@ -202,7 +211,8 @@ static int photo_capture(const struct list *l)
 	if (play_talks || p.failed)
 		player_tell(&p);
 	if (file)
-		photo_file.begin();
+		file_begins_now();
+	photo_times.read = now_us();
 	return p.failed;
 }
 
@@ -356,6 +366,16 @@ static void back_synced(struct player *p)
 /* Take a photo while live view rests. A second process keeps the last picture on the screen. Then live view can begin again, also after an error. Returns 0, or which step failed: 1 capture, 2 develop, 4 back.
  * With photo_beside the development may still run then: photo_develops().
  * The development and the way back to live view belong together, so both wait until the photo before has left the place of the picture. */
+/* Call this for live_begin() after photo_take_automatic(): live view may go on already. */
+static int live_goes_on;
+static void live_after_photo(struct live *l)
+{
+	if (!live_goes_on)
+		live_begin(l);
+	live_goes_on = 0;
+}
+
+#define PICTURE_BEGAN 16300	/* us after a sync: the start of a picture is over (plan in picture.h), and nothing is due for 5 ms */
 static int photo_take(struct live *l, const struct photo_lists *p)
 {
 	static volatile int *busy;
@@ -417,6 +437,13 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 	while (!beside && photo_develops())
 		develop_step();
 	cycle_is_ready = beside && photo_together & TOGETHER_SYNC && !back.failed;
+	photo_times.sync = (ticks() - rd(0xf3c30038)) / 2;
+	if (cycle_is_ready) {	/* before anything else: a log line more, and live view's first picture begins 40 ms later */
+		live_begin(l);
+		live_goes_on = 1;
+		while (l->c.driven && (ticks() - l->c.sync_at) / 2 < PICTURE_BEGAN)
+			live_step(l);
+	}
 	*busy = 0;
 	if (child > 0)
 		waitpid(child, &status, 0);

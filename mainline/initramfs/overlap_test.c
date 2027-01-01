@@ -108,6 +108,8 @@ static void development_ends(const struct development *d, int failed)
 static void file_begins(void)
 {
 	*photo_file.done = 0;
+	if (getenv("FORK"))	/* how long it takes */
+		usleep(atoi(getenv("FORK")));
 	files++;
 }
 
@@ -226,7 +228,9 @@ int main(int argc, char **argv)
 		since = l.corrected;
 		view = 0;
 		waits = 1;
-		live_begin(&l);
+		if (getenv("LATE"))	/* what the camera needs for its log and its queue */
+			usleep(atoi(getenv("LATE")));
+		live_after_photo(&l);
 	}
 	for (unsigned int i = 1, last = 0; ring && i <= n; i++) {
 		struct shot s = shot[i];

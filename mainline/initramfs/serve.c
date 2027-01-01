@@ -39,7 +39,7 @@ static struct ring ring;
 static int saving;	/* the process that keeps one of the photos for HDR (hdr.h) */
 static struct { unsigned int number; struct live_wish photo; struct exif details; int parts, process; } taking;	/* the photo that is taken now. parts: more of them follow for the same file */
 static unsigned int file_cores = 15;	/* this process goes before all others on its core, so it loses nothing to them there */
-static struct times { unsigned int number, order, light, dark, view, since; int open; } times, followed;	/* now_us() of the last photo. view: 0 until live view has a picture. since: l.corrected before that. open: nothing was said about it yet. followed: the one before, if it is still developed */
+static struct times { unsigned int number, order, light, dark, read, file, sync, view, since; int open; } times, followed;	/* now_us() of the last photo. view: 0 until live view has a picture. since: l.corrected before that. open: nothing was said about it yet. followed: the one before, if it is still developed */
 
 static void folder_prepare(int shutter)
 {
@@ -375,7 +375,7 @@ static int place_free(void)
 static void times_say(struct times *t, unsigned int developed)
 {
 	if (t->open)
-		printf("times: order %u, light %u, dark %u, live view %u, developed %u\n", t->order / 1000, (t->light - t->order) / 1000, (t->dark - t->order) / 1000, (t->view - t->order) / 1000, developed ? (developed - t->order) / 1000 : 0);
+		printf("times: order %u, light %u, dark %u, live view %u, developed %u; raw picture %u, its process began in %u us, live view %u us after a sync\n", t->order / 1000, (t->light - t->order) / 1000, (t->dark - t->order) / 1000, (t->view - t->order) / 1000, developed ? (developed - t->order) / 1000 : 0, (t->read - t->order) / 1000, t->file, t->sync);
 	t->open = 0;
 }
 
@@ -679,7 +679,7 @@ int main(int argc, char **argv)
 		if (again) {	/* the same photo */
 			number--;
 			since = l.corrected;
-			live_begin(&l);
+			live_after_photo(&l);
 			glass->resting = 0;
 			continue;
 		}
@@ -695,10 +695,13 @@ int main(int argc, char **argv)
 		times.number = number;
 		times.light = photo_times.light;
 		times.dark = photo_times.dark;
+		times.read = photo_times.read;
+		times.file = photo_times.file;
+		times.sync = photo_times.sync;
 		times.order = wanted;
 		times.view = 0;
 		times.open = 1;
-		live_begin(&l);
+		live_after_photo(&l);
 		glass->resting = parts > 0;	/* all photos for HDR with the same focus */
 	}
 	glass->leaving = 1;
