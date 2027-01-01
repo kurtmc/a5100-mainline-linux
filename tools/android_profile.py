@@ -103,7 +103,8 @@ def main():
                 if package == "android":
                     used[SERVER] |= dex.lines(work, "/x/p", server)
                 elif package in owner and owner[package] not in libraries and os.path.exists(dex.outside(owner[package])):
-                    used.setdefault(owner[package], set()).update(start(dex.lines(work, "/x/p", [owner[package]]), owner[package]))
+                    ran, google = dex.lines(work, "/x/p", [owner[package]]), dex.owner(owner[package])[0] == "/google"
+                    used.setdefault(owner[package], set()).update({l for l in ran if re.match("[SP]*H.*->", l)} if google else start(ran, owner[package]))  # Google's apps are large: only what ran often
         for name, want in used.items():
             places = dict(boot=libraries).get(name, server if name == SERVER else [name])
             short = os.path.splitext(os.path.basename(name))[0]
