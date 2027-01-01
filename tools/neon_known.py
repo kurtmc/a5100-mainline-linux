@@ -40,8 +40,9 @@ def place(code, thumb, word, number):
 
 
 def make(folder):
-    out = ["/* SPDX-License-Identifier: GPL-2.0 */", "/*", " * Made by tools/neon_known.py from BoringSSL's sources: the code of functions that known.h does in one go. The kernel only compares with it, and never runs it.",
-           " * ChaCha20_ctr32_neon and sha1_block_data_order_neon: by Andy Polyakov, CRYPTOGAMS. openssl_poly1305_neon2_*: public domain, by D. J. Bernstein and Peter Schwabe, SUPERCOP.", " */"]
+    out = ["/* SPDX-License-Identifier: Apache-2.0 */", "/*", " * Made by tools/neon_known.py from BoringSSL's sources: the code of functions that known.h does in one go. The kernel only compares with it, and never runs it.",
+           " * ChaCha20_ctr32_neon and sha1_block_data_order_neon: by Andy Polyakov, CRYPTOGAMS. openssl_poly1305_neon2_*: public domain, by D. J. Bernstein and Peter Schwabe, SUPERCOP.",
+           " * BoringSSL is Copyright The BoringSSL Authors and The OpenSSL Project Authors, under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0), and so are these words of its code.", " */"]
     for name, (source, function, thumb, places) in PLACES.items():
         code = assemble(folder, source, function, thumb)
         assert len(code) % 4 == 0
