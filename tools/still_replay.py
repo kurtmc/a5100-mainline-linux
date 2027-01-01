@@ -3,6 +3,7 @@
 still_replay.py DIR OUT [pause]
 OUT/capture.ops   a full-size raw picture at 0x97800000, without the mechanical shutter. The electronic front curtain begins the light for each line, reading the line ends it.
 OUT/shutter.ops   the same with the mechanical shutter, which ends the light. Marks 200 to 205 are the places where mainline/initramfs/shutter.h talks to the power chip
+OUT/follow.ops    the mechanical shutter again, for a photo that begins while the last one is still developed. Sony's second photo of a row leaves out the tables that the chip still has from the first one: no write to them was recorded beside a development
 OUT/develop.ops   the raw picture at 0x97800000 to a 6000x4000 UYVY picture at 0xa9800000, in three strips
 OUT/back.ops      from the end of a photo to live view, up to where liveview.h can go on. Mark 23: Sony begins with the development. From mark 21 on: what has to come before the first correction of a picture
 pause             the development waits as long before its first strip as in the recording, not 23 ms less
@@ -65,7 +66,8 @@ CURTAIN, READOUT = (0xfc0a1b90, 0xfc0a1c10), 863  # the time from one line to th
 AT_ONCE = {0xf3120208: 1, 0xf3120258: 0}  # start modes of the frame generator (181a5a): 1, 0 at once, 0, 1 with a signal from outside
 FRONT_ON, FRONT_LINE = 0xfc0a1b80, 0xfc0a1b84  # the front curtain: on, and in the lower half the line of its frame at which it starts
 BEGIN, LIGHT, READ, END, TALKED, DARK, STRIP, STRIP_END = range(200, 208)  # marks: shutter_begin() and so on. TALKED: the first part of the talk is over
-def capture(w, names, mechanical=False):
+FIRST, SECOND = (3.4, 5, 9.6, 10.57, 25.4, 26.15, 34.0, 101.0, 101.8), (303.05, 305, 309.6, 310.65, 325.4, 326.15, 331.6, 398.6, 399.4)  # ms: live view stops (from, to), the first frame (from, to), the second one, the picture's setup, the picture, its end (from, to)
+def capture(w, names, mechanical=False, when=FIRST):
     """Two frames of the sensor: the electronic front curtain, which lets the lines collect light one after the other, and the picture.
     Sony's curtain is as fast as the mechanical one that ends the light, 5 ms. Without that one the light ends when a line is read, so here the curtain is as slow as the readout.
     Each line collects light for 80 ms if the curtain starts at Sony's line. It can start as late as the end of its frame, if it is not switched off before the picture, as Sony does.
@@ -74,17 +76,17 @@ def capture(w, names, mechanical=False):
     the first part, and the picture's frame for the dark. Sony sets the picture up while the second curtain runs, after the message that the light's time is over (24.8 ms, the setup 26 to 33.8, the frame 33.9)."""
     own = lambda r: r['irq'] and int(r['at']) >> 16 in (0xf303, 0xf304); curtain = lambda x: x[2] >> 4 == FRONT_ON >> 4
     def part(a, b): return [x for x in ops(w, names, a, b, CAPTURE, {'liro-kliro_107'}, own) if not (x[2] >> 12 == 0xf3015 and 0x300 <= x[2] & 0xfff < 0x4c0) and x[2] not in (0xf3020b84, 0xf3020b88)]  # without the work of live view's sync
-    stop, first, second, setup, picture, end = part(3.4, 5), part(9.6, 10.57), part(25.4, 26.15), part(26.15, 34.0), part(34.0, 101.0), part(101.0, 101.8)
+    stop, first, second, setup, picture, end = (part(when[i], when[i + 1]) for i in (0, 2, 4, 5, 6, 7))
     if not mechanical: first = [(k, t, a, READOUT << 16 | READOUT if CURTAIN[0] <= a < CURTAIN[1] else v & 0xffff0000 | LINES - 1 if a in (0xfc0a1120, 0xf3120220) else AT_ONCE.get(a, v)) for k, t, a, v in first]
     off = [x for x in setup if curtain(x)]; setup = [x for x in setup if not curtain(x)]; assert off[0][2:] == (FRONT_ON, 0), off[0]
-    out = [(MARK, 3400., 0, 1)] + stop; now = out[-1][1]
+    out = [(MARK, when[0] * 1000., 0, 1)] + stop; now = out[-1][1]
     def add(l, gap, mark=None):
         nonlocal out, now
         l = shift(l, now + gap - l[0][1]); out += [(MARK, l[0][1], 0, mark)] * bool(mark) + l; now = l[-1][1]
     call = lambda what: out.append((MARK, now, 0, what))
     if mechanical:
         assert any(x[2:] == (0xf3120210, 1) for x in setup[-4:])  # the picture's frame begins
-        frame = [i for i, x in enumerate(setup) if x[2:] == (0xf3120310, 1)][-1] + 1; assert setup[frame][1] > 33800 and DRIVE in [x[2] for x in setup[frame:]] and DRIVE not in [x[2] for x in setup[:frame]]
+        frame = [i for i, x in enumerate(setup) if x[2:] == (0xf3120310, 1)][-1] + 1; assert setup[frame][1] > when[6] * 1000 - 200 and DRIVE in [x[2] for x in setup[frame:]] and DRIVE not in [x[2] for x in setup[:frame]]
         out.insert(0, (MARK, out[0][1], 0, 1)); out[1] = (MARK, out[1][1], 0, BEGIN); call(TALKED); add(first, 20); call(LIGHT); add(off, 20); add(second, 20, 2); add(setup[:frame], 20); call(DARK); add(setup[frame:], 5); call(READ)
         add(picture, picture[0][1] - setup[-1][1], 3); call(END); add(end, 380, 4); add(off, 20); out.append((MARK, now, 0, 5))
         changes = {i: (0, GAIN + k) for i, k in gains(out)}; assert len(changes) == 16, changes
@@ -95,6 +97,18 @@ def capture(w, names, mechanical=False):
     changes = {i: (0, GAIN + k) for i, k in gains(out)}; changes.update({i: (x[3] & 0xffff, FRONT) for i, x in enumerate(out) if x[2] == FRONT_LINE and x[3] & 0xffff and x[1] < 20000})
     assert len(changes) == 17, changes  # two messages
     return [y for i, x in enumerate(out) for y in ([(MARK, x[1], *changes[i]), x] if i in changes else [x])]
+OF_PHOTO = {*range(0xfc0a1b84, 0xfc0a1be4, 4), 0xfc088458, 0xfc088468, 0xf3014200, 0xf3014204, 0xf3014400, 0xf301440c, 0xf3014900, 0xf3014908, 0xf30156a8, 0xf30023a0, 0xf30317c0, 0xf30202a0}  # the curtain, the sensor, white, and places in memory
+SETTLED = (0xfc0a5500, 0x1010200)  # the first photo takes it there from 1010000, the second one writes this from the start
+def follow(first, second):
+    """The first photo without what the second one leaves out: tables that the chip still has, and resets. What is different in each photo (OF_PHOTO) stays as in the first one: photo.h changes it, and the light was measured with it. So does the end of
+    live view: there the second photo also stops a channel that Sony's live view was using just then."""
+    split = lambda l: next(i for i, x in enumerate(l) if x[0] == MARK and x[3] == TALKED); a, b = split(first), split(second); by = first[a][1] - second[b][1]; values = {}; tail = []
+    for k, t, at, v in first[a:]: values.setdefault(at, []).append(v)
+    for k, t, at, v in second[b:]: tail.append((k, t + by, at, values[at].pop(0) if k != MARK and at in OF_PHOTO else v))
+    assert not any(values[at] for at in OF_PHOTO), 'the second photo has other writes for its light'
+    rest = iter([(k, at, v) for k, t, at, v in first[a:]])
+    for k, t, at, v in tail: assert (at, v) == SETTLED or (k, at, v) in rest, 'only in the second photo: %08x = %x' % (at, v)
+    return first[:a] + tail
 DEVELOPS = 97070. + 48500  # us, where the development of this photo begins. Sony's begin 46.3 ms (still2) and 52.5 ms (still1) after the sync that is the first of back(). Then the first pass over the raw picture ends 96.5 ms after it, and live view's first correction catches the frame pulse at 101 ms
 PORT = {0xf2804050, 0xf2805044, 0xf280415c, 0xf2805140}
 def back(w, names):
@@ -133,6 +147,7 @@ if __name__ == '__main__':
     d, out = sys.argv[1:3]; os.makedirs(out, exist_ok=True); w, names, _ = still_log.load(d)
     c = capture(w, names); e = develop(w, names, pause='pause' in sys.argv[3:]); b = back(w, names); print('capture: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(c), sum(x[0] in (8, 9) for x in c), check('capture', c), (c[-1][1] - c[0][1]) / 1000)); save(out + '/capture.ops', c)
     m = capture(w, names, True); print('shutter: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(m), sum(x[0] in (8, 9) for x in m), check('shutter', m), (m[-1][1] - m[0][1]) / 1000)); save(out + '/shutter.ops', m)
+    f = follow(m, capture(w, names, True, SECOND)); print('follow: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(f), sum(x[0] in (8, 9) for x in f), check('follow', f), (f[-1][1] - f[0][1]) / 1000)); save(out + '/follow.ops', f)
     print('develop: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(e), sum(x[0] in (8, 9) for x in e), check('develop', e), (e[-1][1] - e[0][1]) / 1000)); save(out + '/develop.ops', e)
     print('back: %d entries, %d waits, %d picture addresses, %.0f ms' % (len(b), sum(x[0] in (8, 9) for x in b), check('back', b), (b[-1][1] - b[0][1]) / 1000)); save(out + '/back.ops', b)
     m = np.memmap(d + '/picture.mem', np.uint8, 'r'); o = TABLE[0] - 0x90000000; open(out + '/table.bin', 'wb').write(bytes(m[o:o + TABLE[1]]))

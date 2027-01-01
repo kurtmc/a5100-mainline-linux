@@ -6,7 +6,7 @@
  * low: photos with the flash as weak as it can be. on: photos with the flash (strobe.h).
  * shutter: photos with more light than that get the electronic shutter. Without it SHUTTER_PROVED is the limit.
  * cores: where the photos' files are made, 15 for all four cores. 7 leaves the one that follows the sensor alone.
- * together: what of a photo goes on at the same time, as in Sony's software. 7, as without it: everything. 0: one after the other. 1, 2 and 4 are TOGETHER_BACK, TOGETHER_TALK and TOGETHER_SYNC in photo.h.
+ * together: what of a photo goes on at the same time, as in Sony's software. 15, as without it: everything. 0: one after the other. 1, 2, 4 and 8 are TOGETHER_BACK, TOGETHER_TALK, TOGETHER_SYNC and TOGETHER_NEXT in photo.h. 8 only counts with "ring".
  * ring: 1: photos wait for their files as raw pictures, each in its own place (ring.h). 0, as without it: one place for each picture, and the processors copy the developed one before the next comes.
  *
  * Each photo says when everything happened: "times: order A, light B, dark C, live view D, developed E". A is the clock in ms when this program saw the order, and the others are ms after that:
@@ -39,7 +39,7 @@ static struct ring ring;
 static int saving;	/* the process that keeps one of the photos for HDR (hdr.h) */
 static struct { unsigned int number; struct live_wish photo; struct exif details; int parts, process; } taking;	/* the photo that is taken now. parts: more of them follow for the same file */
 static unsigned int file_cores = 15;	/* this process goes before all others on its core, so it loses nothing to them there */
-static struct { unsigned int order, view, since; int open; } times;	/* now_us() of the last photo. view: 0 until live view has a picture. since: l.corrected before that. open: nothing was said about it yet */
+static struct times { unsigned int number, order, light, dark, view, since; int open; } times, followed;	/* now_us() of the last photo. view: 0 until live view has a picture. since: l.corrected before that. open: nothing was said about it yet. followed: the one before, if it is still developed */
 
 static void folder_prepare(int shutter)
 {
@@ -372,6 +372,13 @@ static int place_free(void)
 	return queue_free(&queue);
 }
 
+static void times_say(struct times *t, unsigned int developed)
+{
+	if (t->open)
+		printf("times: order %u, light %u, dark %u, live view %u, developed %u\n", t->order / 1000, (t->light - t->order) / 1000, (t->dark - t->order) / 1000, (t->view - t->order) / 1000, developed ? (developed - t->order) / 1000 : 0);
+	t->open = 0;
+}
+
 /* Says when everything of the last photo happened, as soon as all is over. */
 static void times_tell(const struct live *l)
 {
@@ -381,8 +388,7 @@ static void times_tell(const struct live *l)
 		times.view = now_us() | 1;
 	if (!times.view || photo_develops())
 		return;
-	times.open = 0;
-	printf("times: order %u, light %u, dark %u, live view %u, developed %u\n", times.order / 1000, (photo_times.light - times.order) / 1000, (photo_times.dark - times.order) / 1000, (times.view - times.order) / 1000, photo_times.developed ? (photo_times.developed - times.order) / 1000 : 0);
+	times_say(&times, photo_times.developed);
 }
 
 /* For photo_take(): which photo is developed behind this one */
@@ -396,8 +402,18 @@ static void photo_choose(struct development *d, int failed)
 static void photo_over(const struct development *d, int failed)
 {
 	ring_over(&queue, &ring, d, failed);
-	if (!d->last && d->photo)
+	if (d->photo == followed.number && followed.open)
+		times_say(&followed, now_us());
+	else if (!d->last && d->photo)
 		printf("photo %u developed at %x%s\n", d->photo, d->picture, failed ? ": NO" : "");
+}
+
+/* The next photo can begin before the last one is developed, but not one of three for HDR. The flash waits in main(). */
+static int photo_waits(unsigned int next, int parts)
+{
+	const volatile struct live_wish *w = &shared->photo[next % LIVE_PHOTOS];
+
+	return photo_develops() && !(queue.ring && !parts && w->range < RANGE_HDR && photo_may_follow());
 }
 
 /* Whether there is a place for the next photo. Without "ring" it becomes free while live view shows its pictures. */
@@ -407,7 +423,7 @@ static int photo_has_room(unsigned int next)
 
 	if (!queue.ring)
 		return queue_ready(&queue, taking.photo.raw);
-	return queue.taken - queue.done < LIVE_PHOTOS && ((w->range < RANGE_HDR && !w->flash) || ring_place(&queue, &ring, next) >= 0);
+	return queue.taken - queue.done < LIVE_PHOTOS && (w->range < RANGE_HDR || ring_place(&queue, &ring, next) >= 0);
 }
 
 /* Develops a photo that waits for it, if that is due. Returns 1 if live view was stopped for it. The lens needs live view's pictures while it looks for the focus, so this waits then. */
@@ -598,7 +614,7 @@ int main(int argc, char **argv)
 			ring_step(&queue, &ring);
 		if (queue.ring && shared->photo_wanted == number && !parts && !saving && l.corrected - since >= between && photo_later(&l, &lists))	/* if a photo is wanted, this can be done behind it */
 			since = l.corrected;
-		if ((shared->photo_wanted == number && !parts) || (!parts && l.corrected - wished < SEARCH_LONGEST && focus_awaited()) || saving || photo_develops() || !photo_has_room(number + !parts) || l.corrected < 20 || l.corrected - since < between ||
+		if ((shared->photo_wanted == number && !parts) || (!parts && l.corrected - wished < SEARCH_LONGEST && focus_awaited()) || saving || photo_waits(number + !parts, parts) || !photo_has_room(number + !parts) || l.corrected < 20 || l.corrected - since < between ||
 		    (!parts && strobe_awaited(&l, (const struct live_wish *)&shared->photo[(number + 1) % LIVE_PHOTOS], shared, now_us() - wanted))) {
 			unsigned int rest = photo_free(&l);
 
@@ -619,6 +635,10 @@ int main(int argc, char **argv)
 		shared->photo_began = number;
 		wake(&shared->newest);	/* whoever waits for a picture waits no longer */
 		strobe_plan(&l, &photo, shared);
+		while (strobe_photo.planned && queue.ring && (photo_develops() || ring_place(&queue, &ring, number) < 0)) {
+			live_step(&l);
+			queue_step(&queue, shared);
+		}
 		aperture_wait(&l, &photo);
 		glass->resting = 1;
 		if (strobe_photo.planned && !strobe_before(&l, &photo, shared)) {	/* without the flash it has another aperture */
@@ -626,6 +646,9 @@ int main(int argc, char **argv)
 			aperture_wait(&l, &photo);
 			glass->resting = 1;
 		}
+		if (photo_develops())
+			followed = times;
+		times.open = 0;
 		photo_stop(&l, &lists, &photo, &taking.details);
 		taking.number = number;
 		taking.photo = photo;
@@ -669,6 +692,9 @@ int main(int argc, char **argv)
 			hdr_end();	/* the new process has its own hold on the other two */
 		}
 		since = wished = times.since = l.corrected;
+		times.number = number;
+		times.light = photo_times.light;
+		times.dark = photo_times.dark;
 		times.order = wanted;
 		times.view = 0;
 		times.open = 1;

@@ -1,7 +1,7 @@
 /*
  * Photos in the middle of live view on a PC, as serve.c takes them: live view, the way back to it, the development and the talk with the power chip at the same time. tools/still_overlap.py builds it, runs it and compares what was at the same time with the recordings.
  * overlap_test LISTS TOGETHER LIGHT BUSY AT...	LISTS: of tools/still_replay.py. TOGETHER: photo_together in photo.h. LIGHT: the photos' time in us, 0: as live view thinks. AT: when each photo is wanted, in ms. BUSY: ms after a photo's order for which the photo before it needs the place of the picture
- * "ring" before the times: each photo has its own places, as with ring.h. Then "dAT" is a raw picture that waits for its development: from then on it is wanted in the middle of live view
+ * "ring" before the times: each photo has its own places, as with ring.h, and can begin while the last one is still developed. Then "dAT" is a raw picture that waits for its development: from then on it is wanted in the middle of live view
  *
  * The sensor, the capture chain and the correction are those of liveview_sim.h, which ends the test when live view does something too late or in the wrong place. The power chip is the one of shutter_test.c. Both have the same clock.
  * For each photo it prints the line that serve.c prints, and at last what live view has missed.
@@ -87,16 +87,27 @@ static int place_is_free(void) { return (int)(now_us() - busy_until_us) >= 0; }
 static volatile int answer;	/* what the process hears that makes the file: 1 there is a picture, 2 there is none */
 static int files;
 static int developed;	/* in the middle of live view */
+static struct shot { unsigned int order, light, dark, view, developed; volatile int answer; } shot[60];	/* with "ring" */
+static unsigned int taken;
+
+static void development_begins(struct development *d, int failed)
+{
+	d->photo = taken;
+	sim_trace(41, 0, 0, taken);
+}
 
 static void development_ends(const struct development *d, int failed)
 {
-	developed += !d->last && !failed;
-	(printf)("developed from %x at %x%s\n", d->raw, d->picture, d->last ? "" : ", in live view");
+	if (d->photo)
+		shot[d->photo].developed = now_us();
+	else
+		developed += !failed;
+	(printf)("developed from %x at %x%s\n", d->raw, d->picture, d->photo ? "" : ", in live view");
 }
 
 static void file_begins(void)
 {
-	answer = 0;
+	*photo_file.done = 0;
 	files++;
 }
 
@@ -138,10 +149,12 @@ int main(int argc, char **argv)
 	photo_file.free = place_is_free;
 	photo_file.begin = file_begins;
 	photo_file.done = &answer;
-	if (ring)
+	if (ring) {
 		photo_file.over = development_ends;
+		photo_file.choose = development_begins;
+	}
 	live_begin(&l);
-	while (n < photos || waits || now_us() < end) {
+	while (n < photos || waits || photo_develops() || now_us() < end) {
 		unsigned int ready = live_step(&l);
 
 		if (ready && waits && !view)
@@ -150,10 +163,10 @@ int main(int argc, char **argv)
 			gap = later && now_us() - seen > gap ? now_us() - seen : later ? gap : 0;
 			seen = now_us();
 		}
-		if (n < photos && argv[5 + n][0] == 'd' && !waits) {	/* as photo_later() in serve.c */
+		if (n < photos && argv[5 + n][0] == 'd' && !waits && (later || !photo_develops())) {	/* as photo_later() in serve.c */
 			if (!later && now_us() >= strtoul(argv[5 + n] + 1, 0, 10) * 1000) {
 				view = 0;
-				again = (struct development){ .photo = 1, .raw = ring_raw(n), .picture = spot_at[!(wanted & 1)], .white = { 664, 479 }, .bends = BEND_ALL };
+				again = (struct development){ .raw = ring_raw(n), .picture = spot_at[!(wanted & 1)], .white = { 664, 479 }, .bends = BEND_ALL };
 				later = 1;
 				sim_trace(41, 0, 0, n);
 				develop_between(&l, &lists, &again);
@@ -166,6 +179,11 @@ int main(int argc, char **argv)
 				end = now_us() + 300000;
 				continue;
 			}
+		}
+		if (ring && waits && view && photo_may_follow()) {
+			shot[n].view = view;
+			waits = 0;
+			end = now_us() + 300000;
 		}
 		if (waits && view && !photo_develops()) {
 			if (answer != (getenv("NOPHOTO") || getenv("NODEVELOP") ? PHOTO_FAILED : (int)photo_picture) || files != (int)n - wanted) {
@@ -191,6 +209,8 @@ int main(int argc, char **argv)
 		if (ring) {
 			photo_raw = ring_raw(n);
 			photo_picture = spot_at[n % SPOTS];
+			photo_file.done = &shot[taken = n].answer;
+			shot[n].order = order;
 		}
 		photo_stop(&l, &lists, &wish, &details);
 		if (!coming.capture)
@@ -198,13 +218,25 @@ int main(int argc, char **argv)
 		talk = coming.us;	/* the power chip closes the shutter after that */
 		asks_now = asks_of(talk);
 		status = photo_take_automatic(&l, &lists, &wish, &details);
-		if (status & 3 && !answer)	/* serve.c waits for that process now */
+		if (status & 3 && !*photo_file.done)	/* serve.c waits for that process now */
 			bad += (printf)("photo %u did not work, and its process waits for ever\n", n);
 		bad += (!!status && !getenv("NOPHOTO") && !getenv("NOBACK")) || step != CA_PLAIN || is_high(S2REQ) || is_high(READY) || is_high(READS);
+		shot[n].light = photo_times.light;
+		shot[n].dark = photo_times.dark;
 		since = l.corrected;
 		view = 0;
 		waits = 1;
 		live_begin(&l);
+	}
+	for (unsigned int i = 1, last = 0; ring && i <= n; i++) {
+		struct shot s = shot[i];
+
+		if (!s.order)
+			continue;
+		if (s.answer != (int)spot_at[i % SPOTS])
+			bad += (printf)("the file's process of photo %u heard %x\n", i, s.answer);
+		(printf)("times: order %u, light %u, dark %u, live view %u, developed %u, %u ms after the last one\n", s.order / 1000, (s.light - s.order) / 1000, (s.dark - s.order) / 1000, (s.view - s.order) / 1000, (s.developed - s.order) / 1000, last ? (s.light - last) / 1000 : 0);
+		last = s.light;
 	}
 	(printf)("%u pictures taken, %u corrected, %u late, %u jammed, %u slips, %d wrong in the talks, %d photos failed\n", l.taken, l.corrected, l.c.late, l.c.jammed, l.c.slips, wrong, bad);
 	if (developed != wanted)

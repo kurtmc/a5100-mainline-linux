@@ -19,6 +19,7 @@ Then each of these has to be in the recordings:
  4. each message to the power chip was sent in the same part of the photo, or when live view had stopped, as in all photos of ours so far. The questions while a long light falls were not in the recordings, so photos over 1/16 s do not count here
  5. the development and live view never use the same link. Units send pictures to each other through numbered links inside the chip. Two pictures on one link damage both, and nothing says so
  6. only the registers in PLACES lead a unit of a photo to memory, with the places of ring.h. Two photos in a row had their own ones in the recordings, too. Which of ours were not among those is said
+ 7. what follow.ops leaves out because the last photo has set it is written by nothing but the lists of photos
 The same for developments in the middle of live view, for raw pictures that wait (ring.h).
 Without the development beside live view, and without the talk beside both (photo_together = 0), nothing of this may be at the same time.
 What the hardware copied by itself for Sony's software was not recorded, so another write stands for it: 0xf3886074 for the DMA channel 0xf0103000 of the correction, and the request 0xfc0100fc for the settings of the front end, which come right before it."""
@@ -37,6 +38,7 @@ def stands_for(a):
     return 0xf3886074 if a >> 12 == 0xf0103 else 0xfc0100fc if 0xfc010100 <= a < 0xfc011d00 or 0xfc09a400 <= a < 0xfc09a900 else a
 KNOWN = {  # not in the recordings, and why it is good all the same
     (0xf3002000, 0x10): 'acknowledges an interrupt of the capture together with two others. Sony writes it only when it came',
+    (0xfc0a1be0, 0x1f): 'the last number of the curtain\'s table. 1e, 1f and 20 were recorded, one for each photo',
     (0xf3441200, 3): 'the reader of the screen. The kernel restarts another layer of it during photos since the first one'}
 STOP, PORT_GO, PIN = (0xfc080108, 0), (0xf2405600, 0x38000000), lambda bank, on: 0xf2910044 + (bank << 8) + (0 if on else 4)
 DEVELOPS = np.array([0xf310, 0xf311, 0xf389])
@@ -120,17 +122,20 @@ def ours(memory, wrong):
         o = np.fromfile(lists + '/develop.ops', '<u4').reshape(-1, 4); i = int(np.flatnonzero((o[:, 0] == 10) & (o[:, 3] == 15))[0]); m = o[i].copy(); m[1] = 0; np.concatenate([o[:1], [m], o[1:i], o[i + 1:]]).astype('<u4').tofile(lists + '/develop.ops')
     with open(BUILD + '/mem', 'wb') as f: f.truncate(1 << 32); f.seek(0x96100000); f.write(open(memory, 'rb').read()); f.seek(0x93022000); f.write(b'\x80\x60' * (640 * 360))
     subprocess.run(['gcc', '-O2', '-w', '-DSIMULATE', '-DMEM="%s/mem"' % BUILD, '-o', BUILD + '/test', 'mainline/initramfs/overlap_test.c', '-lm'], check=True)
+    written = lambda name: {int(x[2]) for x in np.fromfile(lists + name, '<u4').reshape(-1, 4) if x[0] < 8}; left_out = written('/shutter.ops') - written('/follow.ops'); assert len(left_out) > 1400
     cases = [(7, 20000, 0, str(at), str(at + 700)) for at in range(1500, 1540, 3)] + [(7, light, 0, '1500', '%d' % (2300 + light // 1000)) for light in (1000, 5000, 9000, 13000, 100000, 500000)] + [(7, 20000, 400, '1500', '2300'), (7, 20000, 250, '1510', '2300')]
+    cases += [(15, light, 0, 'ring', str(at), str(at + 1), str(at + 2), str(at + 3 + more)) for light in (1000, 5000, 9000, 20000, 60000) for at, more in ((1500, 0), (1507, 0), (1514, 980), (1521, 990), (1528, 1000), (1535, 1010))]
     cases += [(0, 20000, 0, '1500', '2300')] + [(7, 20000, 0, 'ring', '1500', *('d%d' % (1950 + 403 * i + at) for i in range(5)), '%d' % (4200 + at)) for at in range(0, 40, 4)]
     for n, c in enumerate(cases):
         trace = BUILD + '/trace'; r = subprocess.run([BUILD + '/test', lists] + [str(x) for x in c], env={**os.environ, 'TRACE': trace, **({'WRONG': '1'} if wrong else {})}, capture_output=True, text=True, errors='replace')
         said = [l for l in r.stdout.split('\n') if 'times:' in l]
         if r.returncode: sys.exit('photos %s: the program did something wrong\n%s%s' % (c, r.stdout[-600:], r.stderr[-300:]))
-        t = np.loadtxt(trace, dtype=np.int64, converters={3: lambda x: int(x, 16), 4: lambda x: int(x, 16)}, encoding=None); us, who, at, value = t[:, 0].astype(float), t[:, 1], t[:, 3], t[:, 4]; orders = us[who == 40]
-        orders = us[(who == 40) | (who == 41)]; photos = []  # of a photo, or of a development in the middle of live view
-        for i, o in enumerate(orders):
-            q = (us >= o) & (us < (orders[i + 1] if i + 1 < len(orders) else 1e12)) & (who < 30); photos.append(Photo('ours', us[q], at[q], value[q], who[q] == 10, us[q][0], us[q][who[q] == 10][-1]))
-        k = np.isin(who, (1, 30)); yield c, said, photos, talk(us[k], at[k], value[k])
+        t = np.loadtxt(trace, dtype=np.int64, converters={3: lambda x: int(x, 16), 4: lambda x: int(x, 16)}, encoding=None); us, who, at, value = t[:, 0].astype(float), t[:, 1], t[:, 3], t[:, 4]; photos = []
+        # With "ring" the next photo can begin before this one is developed, and a raw picture can be developed without a photo: there each development has its own mark
+        begins = us[who == (41 if 'ring' in c else 40)]; q = who < 30; u, w, a, v = us[q], who[q], at[q], value[q]; develops = u[w == 10]
+        for o, e in zip(begins, [*begins[1:], 1e12]): mine = develops[(develops >= o) & (develops < e)]; photos.append(Photo('ours', u, a, v, w == 10, o, mine[-1]))
+        if len(photos) != len(said) + sum(str(x)[0] == 'd' for x in c): sys.exit('photos %s: %d developments, and %d photos' % (c, len(photos), len(said)))
+        k = np.isin(who, (1, 30)); yield c, said, photos, talk(us[k], at[k], value[k]), {(int(a), int(w)) for w, a in zip(who, at) if w not in (1, 30, 40, 41) and int(a) in left_out}
 
 if __name__ == '__main__':
     wrong, everything = 'wrong' in sys.argv[4:], 'all' in sys.argv[4:]
@@ -151,8 +156,9 @@ if __name__ == '__main__':
     place = {k: set() for k in ('raw', 'developed')}; allowed = places()
     bad = collections.OrderedDict(); seen = collections.Counter(); took = []; registers = collections.defaultdict(list); excused = set()
     def miss(what, c): bad.setdefault(what, c)
-    for c, said, photos, said_to in ours(sys.argv[3], wrong):
+    for c, said, photos, said_to, lost in ours(sys.argv[3], wrong):
         took += [(c, l) for l in said]
+        for a, who in lost: miss('%08x is left out by follow.ops, but %d writes it between two photos' % (a, who), c)
         for p in photos:
             for part, l in p.writes().items():
                 for a, v in l.items():

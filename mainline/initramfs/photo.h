@@ -6,7 +6,7 @@
 
 /* shutter: capture with the mechanical shutter. Without that file there are no times below PHOTO_LEAST.
  * fix: the end of back.ops, it switches on the half of the raw engine that corrects pictures. develops: the entry of back.ops at which Sony's software begins with the development */
-struct photo_lists { struct list capture, shutter, develop, back, fix; unsigned int develops; };
+struct photo_lists { struct list capture, shutter, follow /* shutter.ops for a photo that begins while the last one is still developed */, develop, back, fix; unsigned int develops; };
 
 static struct list list_from(const char *dir, const char *name)
 {
@@ -26,6 +26,9 @@ static void photo_prepare(struct photo_lists *p, const char *dir)
 	snprintf(path, sizeof(path), "%s/shutter.ops", dir);
 	if (!access(path, 0))
 		p->shutter = list_load(path);
+	snprintf(path, sizeof(path), "%s/follow.ops", dir);
+	if (p->shutter.count && !access(path, 0))
+		p->follow = list_load(path);
 	p->develop = list_from(dir, "develop.ops");
 	p->back = list_from(dir, "back.ops");
 	for (unsigned int i = 0; i < p->develop.count; i++)
@@ -70,7 +73,7 @@ static void shutter_release(void)
 
 /* What of a photo goes on at the same time, as in Sony's software. tools/still_overlap.py proves that each overlap was recorded. serve's argument "together=" changes it, for tries on the camera. */
 enum { TOGETHER_BACK = 1 /* the development, with the way back to live view and with live view itself */, TOGETHER_TALK = 2 /* the talk with the power chip, with the end of live view and with the readout */,
-	TOGETHER_SYNC = 4 /* the way back begins with the last sync, and the first picture right behind it */, TOGETHER_ALL = 7 };
+	TOGETHER_SYNC = 4 /* the way back begins with the last sync, and the first picture right behind it */, TOGETHER_NEXT = 8 /* the next photo with the last strips of the development of this one */, TOGETHER_ALL = 15 };
 static int photo_together = TOGETHER_ALL;
 static int photo_beside;	/* serve.c: photo_take() may return while the development still runs. It goes on in live_step(). */
 
@@ -90,12 +93,15 @@ static struct {
 static unsigned int photo_raw = RAW_AT, photo_picture = PICTURE;	/* the places for the next photo */
 
 static unsigned int strip_begun;	/* now_us(), or 0 between the strips of the development */
+static int strips;		/* of this development that have begun */
+static int tables_are_in;	/* the last photo worked, so the chip has the tables that follow.ops leaves out */
 
 static int strip_call(int begins)
 {
 	if (begins && converting)	/* see STRIP_SAFE */
 		return 1;
 	strip_begun = begins ? now_us() | 1 : 0;
+	strips += begins;
 	return 0;
 }
 
@@ -167,7 +173,9 @@ static struct {
 } photo_file;
 #define PLACE_WAITS 10000000	/* us. Then something is wrong with the file before, and this photo takes its place */
 
-/* The raw picture. Returns 0 if it is there. */
+static int develop_step(void);
+
+/* The raw picture. Returns 0 if it is there. The photo before can still be developed meanwhile: where this list has nothing to do. */
 static int photo_capture(const struct list *l)
 {
 	struct player p;
@@ -184,6 +192,8 @@ static int photo_capture(const struct list *l)
 			photo_file.begin();
 			file = 0;
 		}
+		if (p.waits || player_rest(&p) > 300)
+			develop_step();
 		if (p.mark == 3 && !photo_times.dark) {
 			photo_times.dark = now_us();	/* the electronic shutter */
 			photo_times.light = photo_times.dark - coming.us;
@@ -208,6 +218,9 @@ static struct {
 
 static int photo_develops(void) { return !!developing.lists; }
 
+/* Whether the next photo may begin. In the recording Sony's software ended live view for the second photo in the second strip of the first one's development, the light fell in that strip, too, and the lines were read during the third. */
+static int photo_may_follow(void) { return !developing.lists || (photo_together & TOGETHER_NEXT && developing.lists->follow.count && tables_are_in && developing.back && developing.fixed && strips >= 2); }
+
 /* Before develop_begin(), while no other development runs: the list for this one. */
 static void develop_set(const struct photo_lists *p, const struct development *d)
 {
@@ -227,6 +240,7 @@ static void develop_set(const struct photo_lists *p, const struct development *d
 static void develop_begin(const struct photo_lists *p, const struct development *d, int failed)
 {
 	memset(&developing, 0, sizeof(developing));
+	strips = 0;
 	developing.lists = p;
 	developing.what = *d;
 	developing.failed = failed;
@@ -360,10 +374,18 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 		_exit(0);
 	}
 	request();
+	developing.what.last = 0;
+	while (photo_develops() && coming.capture != &p->follow)	/* only that list was recorded beside a development */
+		develop_step();
 	photo_times.dark = photo_times.light = photo_times.developed = 0;
 	failed = !!photo_capture(coming.capture);
+	tables_are_in = !failed;
 	if (!photo_times.dark)
 		photo_times.dark = photo_times.light = now_us();	/* it did not come so far */
+	while (photo_develops()) {	/* the photo before */
+		develop_step();
+		usleep(200);
+	}
 	while (photo_file.free && !photo_file.free() && now_us() - photo_times.dark < PLACE_WAITS)
 		usleep(300);
 	what.done = strobe_photo.fires || !photo_file.begin ? 0 : photo_file.done;	/* photo_file.begin() has set it */
@@ -425,6 +447,8 @@ static void photo_set(struct live *l, const struct photo_lists *p, const struct 
 		light.time = light.time < PHOTO_LEAST ? PHOTO_LEAST : light.time;
 		shutter.next = -1;	/* no talk */
 	}
+	if (capture == &p->shutter && photo_develops() && !strobe_photo.fires && photo_may_follow())
+		capture = &p->follow;
 	photo_light(capture, light);
 	finish_set(hdr_finish(finish_for(w->noise, w->range, x.gain)));
 	facts.us = light.time;
@@ -466,7 +490,7 @@ static void photo_meanwhile(struct live *l)
 	if (!coming.capture) {
 		if (quiet)
 			photo_set(l, stopping.lists, stopping.wish, stopping.exif);
-	} else if (coming.capture != &stopping.lists->shutter || strobe_photo.fires || !(photo_together & TOGETHER_TALK)) {
+	} else if ((coming.capture != &stopping.lists->shutter && coming.capture != &stopping.lists->follow) || strobe_photo.fires || !(photo_together & TOGETHER_TALK)) {
 		return;
 	} else if (!coming.held) {
 		if (quiet) {

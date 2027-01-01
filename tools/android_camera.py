@@ -28,7 +28,7 @@ from android_shell import EMPTY, ENVIRONMENT, INIT
 
 UPPER, QUARTER, SEED = 0xA0000000, 0x08000000, 0x5EED
 PICTURE, PICTURE_SIZE = 0xA9800000, 0x02E00000  # as in tools/build_reload.sh
-LISTS, LIST_FILES = P + "/build/fullphoto", ("capture.ops", "shutter.ops", "develop.ops", "back.ops", "table.bin")
+LISTS, LIST_FILES = P + "/build/fullphoto", ("capture.ops", "shutter.ops", "follow.ops", "develop.ops", "back.ops", "table.bin")
 ANDROID = "/mnt/A5100/ANDROID"
 CARD = "noatime,uid=1023,gid=1023,fmask=0117,dmask=0002"  # Android's group for shared storage may write, apps may only read the names (Names.java)
 

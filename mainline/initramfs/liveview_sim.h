@@ -171,13 +171,20 @@ static unsigned int *known(unsigned int a)
 /* A write of a list. what: its first mark. left: how many entries the list has from this one on */
 static void sim_op_write(unsigned int what, unsigned int size, unsigned int a, unsigned int v, unsigned int left)
 {
-	if (what == 1 && !photo_step) {
-		if (fix_until || colour_until || writer == 2 || *reg(0xfc0a2210)) FAIL("a photo while live view works");
-		photo_step = no_correction = 1;
+	static unsigned int rest;	/* entries that the development still has */
+
+	if (what == 10 && left > rest) {
+		if (photo_step == 1) FAIL("development before the capture is over");
 		measuring = 0;
 	}
+	if (what == 10)
+		rest = left;
+	if (what == 1 && !photo_step) {
+		if (measuring == 1) FAIL("a photo while the first pass over the last one runs");
+		if (fix_until || colour_until || writer == 2 || *reg(0xfc0a2210)) FAIL("a photo while live view works");
+		photo_step = no_correction = 1;
+	}
 	if (what == 10 && fix_until && a == 0xf3100810 && !measuring && !getenv("WRONG")) FAIL("the first pass begins while a picture is corrected");
-	if (what == 10 && photo_step == 1) FAIL("development before the capture is over");
 	if (what == 20 && !photo_step) FAIL("back without a photo");
 	if (what == 21 && measuring == 1 && !getenv("WRONG")) FAIL("the engine for the correction is set up during the first pass");
 	sim_trace(what, size, a, v);
