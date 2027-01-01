@@ -36,10 +36,6 @@ def main():
             to = f"{folder}/tree/vendor/lib/" + ("" if name == "libgallium_dri.so" else "egl/") + name
             os.makedirs(os.path.dirname(to), exist_ok=True)
             shutil.copyfile(f"{libraries}/{name}", to)
-        for path in ("lib/hw/gralloc.default.so", "lib/hw/hwcomposer.waydroid.so", "bin/hw/a5100-camera"):  # newer than on the card, perhaps
-            to = f"{folder}/tree/vendor/{path}"
-            os.makedirs(os.path.dirname(to), exist_ok=True)
-            shutil.copyfile(f"{p}/build/android/vendor-files/{path}", to)
         for d, _, files in os.walk(f"{folder}/tree"):
             for name in files: os.chmod(os.path.join(d, name), 0o755)
         subprocess.run(["mkfs.erofs", "--quiet", "--all-root", "-zlz4hc,12", "-C", "16384", "-Eztailpacking", "-T0", f"{out}.new", f"{folder}/tree"], check=True)
