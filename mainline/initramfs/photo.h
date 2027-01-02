@@ -96,10 +96,11 @@ static unsigned int photo_raw = RAW_AT, photo_picture = PICTURE;	/* the places f
 static unsigned int strip_begun;	/* now_us(), or 0 between the strips of the development */
 static int strips;		/* of this development that have begun */
 static int tables_are_in;	/* the last photo worked, so the chip has the tables that follow.ops leaves out */
+static int strip_rests;		/* the next photo comes: after the strip that runs now no other one is set up until its picture has begun, see photo_capture() */
 
 static int strip_call(int begins)
 {
-	if (begins && converting)	/* see STRIP_SAFE */
+	if (begins ? converting /* see STRIP_SAFE */ : strip_rests)
 		return 1;
 	strip_begun = begins ? now_us() | 1 : 0;
 	strips += begins;
@@ -183,22 +184,27 @@ static void file_begins_now(void)
 }
 
 static int develop_step(void);
+static void capture_is_late(const struct player *p);
 
 #define CAPTURE_PATIENCE	50000	/* us. In good photos no wait took longer than 0.11 ms. The power chip waits, too, and so the pins of a photo without a picture are not high for longer than those of a good one */
 
-/* The raw picture. Returns 0 if it is there. The photo before can still be developed meanwhile: where this list has nothing to do.
+/* The raw picture. Returns 0 if it is there. The photo before can still be developed meanwhile, but only when this picture has begun, and where this list has nothing to do.
+ * In the recording nothing was written to the units of the development from the end of live view until 2.4 ms after bit 24 of 0xf302042c, which says that the picture has begun. Here the next strip used to be set up and started in the 2.3 ms
+ * between the start of the picture's frame and that bit. 31 photos went well like that, and one waited for the bit in vain. That the one is the reason for the other is a guess.
  * If there is none, the power chip is told the rest all the same: it restarts the camera 29 s after a talk that broke off, and no photo works until then. */
 static int photo_capture(const struct list *l)
 {
 	struct player p;
-	int file = photo_file.begin && !strobe_photo.fires;
+	int file = photo_file.begin && !strobe_photo.fires, told = 0;
 
 	player_begin(&p, l);
 	p.patience = CAPTURE_PATIENCE;
 	while (player_step(&p, ~0u)) {
-		unsigned int rest = p.mark == 3 && !p.failed ? player_rest(&p) : 0;	/* 60 ms, while the lines are read */
+		unsigned int rest = p.mark == 3 && !p.failed && !p.waits ? player_rest(&p) : 0;	/* the picture has begun: 60 ms, while the lines are read */
 		int late = p.waits && (ticks() - p.since) / 2 > 1000;	/* what it waits for will not come. The talk goes on */
 
+		if (late && p.mark == 3 && !told++)
+			capture_is_late(&p);
 		if (file && rest > 20000) {	/* before the talk: that one can wait. What is not done when the lines are read costs live view a picture */
 			file_begins_now();
 			file = 0;
@@ -206,13 +212,16 @@ static int photo_capture(const struct list *l)
 			if (shutter_talk(&shutter) < 0)
 				player_fails(&p);
 		}
-		if (p.waits || player_rest(&p) > 300)
+		if (rest > 300) {
+			strip_rests = 0;
 			develop_step();
+		}
 		if (p.mark == 3 && !photo_times.dark) {
 			photo_times.dark = now_us();	/* the electronic shutter */
 			photo_times.light = photo_times.dark - coming.us;
 		}
 	}
+	strip_rests = 0;
 	if (play_talks || p.failed)
 		player_tell(&p);
 	if (p.failed && shutter.high) {
@@ -288,6 +297,13 @@ static void develop_over(void)
 	__sync_synchronize();
 	*done = developing.failed ? PHOTO_FAILED : (int)developing.what.picture;
 	wake(done);
+}
+
+/* What tells why a picture did not begin. Only reads, and only registers that live view reads, too. Bit 16 of DRIVE_START, CAPTURE and OUTPUT: it runs, bit 0: it waits for its start. So "sensor 1" is a frame that never began, and "sensor 10000, capture 1" one that the chain did not see. */
+static void capture_is_late(const struct player *p)
+{
+	printf("entry %u is late: sensor %x, capture %x, output %x, setup %x, front end %x %x, events %x; the development is at entry %d, strip %d for %u us\n", p->next, rd(DRIVE_START), rd(CAPTURE), rd(OUTPUT), rd(SETUP_DONE), rd(FE_REQUEST), rd(FE_STATUS), rd(0xf302042c),
+	       developing.lists ? (int)developing.list.next : -1, strips, strip_begun ? now_us() - strip_begun : 0);
 }
 
 /*
@@ -407,7 +423,7 @@ static int photo_take(struct live *l, const struct photo_lists *p)
 	}
 	request();
 	developing.what.last = 0;
-	while (photo_develops() && coming.capture != &p->follow)	/* only that list was recorded beside a development */
+	while (photo_develops() && (coming.capture != &p->follow || !strip_begun))	/* only that list was recorded beside a development, and not beside the setup of a strip, which takes 1.6 ms */
 		develop_step();
 	photo_times.dark = photo_times.light = photo_times.developed = 0;
 	failed = !!photo_capture(coming.capture);
@@ -488,6 +504,7 @@ static void photo_set(struct live *l, const struct photo_lists *p, const struct 
 	}
 	if (capture == &p->shutter && photo_develops() && !strobe_photo.fires && photo_may_follow())
 		capture = &p->follow;
+	strip_rests = capture == &p->follow;
 	photo_light(capture, light);
 	finish_set(hdr_finish(finish_for(w->noise, w->range, x.gain)));
 	facts.us = light.time;
