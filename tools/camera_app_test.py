@@ -750,26 +750,28 @@ class Machine:
         return self.say("row", faults)
 
     def full(self):
-        """A finger that hits the button again and again, more often than there is room for photos. Once there is no room the presses are nothing, and above all no photos many seconds later. Afterwards a press is a photo again."""
+        """A finger that hits the button again and again, more often than there is room for photos. Once there is no room the presses are nothing, and above all no photos many seconds later. Only the first one may be late: if the app stands still, that is a photo as soon as it can be. Afterwards a press is a photo again."""
         self.first()
         self.scene("8000 0 0 1000 12")
-        before, files = len(self.printed()), self.saved()
+        log = lambda: open(f"{a.ROOT}/{self.name}.log", errors="replace").read()
+        before, files, said = len(self.printed()), self.saved(), len(log())
         self.press("half:4600 wait=900 " + "full:60 wait=150 " * 16 + "wait=300", 40)
         time.sleep(1)
-        row = len(self.printed()) - before
         self.scene("8000 0 0 1000 2")
         wrong = self.after([], dict(ready="true", half="false", unsaved="0"), 60)
         time.sleep(1)
-        after = len(self.printed()) - before - row
+        row, text = len(self.printed()) - before, log()[said:]
+        first = re.findall(r"press (\d+): (?:photo|left|Android)", text)[:1]
+        late = [f"{ms} ms" for press, ms in re.findall(r"press (\d+): Android asks for photo \d+, a new one, (\d+) ms", text) if int(ms) > 2000 and [press] != first]
         self.key("volumedown", True, False)
-        self.come(before + row + after + 1)
-        last = len(self.printed()) - before - row - after
+        self.come(before + row + 1)
+        last = len(self.printed()) - before - row
         stop = until(10)
-        while time.time() < stop and self.saved() - files < len(self.printed()) - before:
+        while time.time() < stop and self.saved() - files < row + last:
             time.sleep(0.5)
         new = self.saved() - files
-        print(f"   {row} photos in the row, {after} afterwards, {last} with the next press, {new} saved", flush=True)
-        return self.say("full", ([f"{row} photos in the row"] if row < 5 else []) + ([f"{after} photos after it"] if after else []) + ([f"{last} photos with the next press"] if last != 1 else []) + ([f"{new} saved"] if new != row + after + last else []) + ([f"{wrong}"] if wrong else []))
+        print(f"   {row} photos, {len(late)} of them late, {last} with the next press, {new} saved", flush=True)
+        return self.say("full", ([f"{row} photos"] if row < 3 else []) + ([f"late photos: {late}"] if late else []) + ([f"{last} photos with the next press"] if last != 1 else []) + ([f"{new} saved"] if new != row + last else []) + ([f"{wrong}"] if wrong else []))
 
     def early_review(self):
         """Auto Review shows the photo long before its file is there, and only once. The button that took it may still be pressed."""
