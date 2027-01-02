@@ -287,6 +287,20 @@ static int reads(struct shutter *s, unsigned int us)
 	return r;
 }
 
+/* The picture is lost after so many steps, and shutter_finish() has to say the rest. The first four are the calls up to shutter_read(), each one behind them asks once whether the CA has something to say. -1: a good photo */
+static int lost = -1;
+
+static int loses(struct shutter *s)
+{
+	int r = 0;
+
+	for (int i = 0; i < lost && !r; i++)
+		r = i == 0 ? talks(s) : i == 1 ? shutter_light(s) : i == 2 ? shutter_dark(s) : i == 3 ? shutter_read(s) : shutter_talk(s) < 0;
+	while (!r && (r = shutter_finish(s)) > 0)
+		r = 0;
+	return !!r;
+}
+
 static int run(struct shutter *s, unsigned int time, int aperture)
 {
 	memset(pin_out, 0, sizeof(pin_out));
@@ -308,6 +322,8 @@ static int run(struct shutter *s, unsigned int time, int aperture)
 		return 2;
 	if (flash && (step = 0, before(s, flash_pre, flash_main)))
 		return 1;
+	if (lost >= 0)
+		return shutter_begin(s) || loses(s);
 	return shutter_begin(s) || talks(s) || shutter_light(s) || shutter_dark(s) || shutter_read(s) || reads(s, 67000) || shutter_end(s);
 }
 
@@ -455,6 +471,44 @@ static int asks_bad(struct shutter *s)
 	return bad;
 }
 
+static unsigned int writes;	/* a sum of all writes in their order */
+static void wr_sum(unsigned int addr, unsigned int v) { writes = ((writes ^ addr) * 16777619 ^ v) * 16777619; }
+
+/* A talk whose picture is lost has the same writes in the same order as a good one, which tools/shutter_check.py compares with the recordings, and the sensor's pin is high for the recorded time. If the CA is silent meanwhile, all pins are low again soon. */
+static int lost_bad(struct shutter *s)
+{
+	static const int places[] = { 0, 1, 2, 3, 4, 300, 3000, 30000 };
+	static const unsigned int times[] = { 244, 6207, 500000 };
+	int bad = 0;
+
+	wr_seen = wr_sum;
+	for (int i = 0; i < 6; i++) {
+		unsigned int good;
+
+		flash = i & 1;
+		if (flash && times[i / 2] < FLASH_LEAST)
+			continue;
+		lost = -1;
+		writes = 0;
+		bad += !!run(s, times[i / 2], 1536);
+		good = writes;
+		for (unsigned int k = 0; k < sizeof(places) / sizeof(*places); k++) {
+			lost = places[k];
+			writes = 0;
+			if (run(s, times[i / 2], 1536) || wrong || step != LAST || s->high || writes != good || longest[READS] < SHUTTER_READS || longest[READS] > SHUTTER_READS + 1000)
+				printf("%u us, flash %d, the picture is lost after step %d: wrong %d, message %d, pins %x, the writes are %s, the sensor's pin was high for %u us\n", times[i / 2], flash, lost, wrong, step, s->high, writes == good ? "the same" : "others", longest[READS]), bad++;
+			for (fault = lost ? CA_CAPTURE : CA_START; fault < CA_PLAIN; fault++)	/* only after the picture was lost */
+				if (lost < 5 && (run(s, times[i / 2], 1536) != 1 || is_high(S2REQ) || is_high(READY) || is_high(READS) || clock_us > 3 * times[i / 2] + 3000000))
+					printf("%u us, flash %d, the picture is lost after step %d, and the CA is silent from %d on: pins %x after %u us\n", times[i / 2], flash, lost, fault, s->high, clock_us), bad++;
+			fault = -1;
+		}
+	}
+	wr_seen = 0;
+	lost = -1;
+	flash = 0;
+	return bad;
+}
+
 int main(int n, char **arg)
 {
 	static struct shutter s;
@@ -493,6 +547,7 @@ int main(int n, char **arg)
 		printf("the state frames are read wrong\n"), bad++;
 	bad += flash_bad(&s);
 	bad += asks_bad(&s);
+	bad += lost_bad(&s);
 	for (int k = 0; k < 2 * FAULTS; k++) {
 		fault = k % FAULTS;
 		flash = k / FAULTS;

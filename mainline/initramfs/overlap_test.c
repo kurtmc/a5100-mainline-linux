@@ -4,6 +4,7 @@
  * "ring" before the times: each photo has its own places, as with ring.h, and can begin while the last one is still developed. Then "dAT" is a raw picture that waits for its development: from then on it is wanted in the middle of live view
  *
  * The sensor, the capture chain and the correction are those of liveview_sim.h, which ends the test when live view does something too late or in the wrong place. The power chip is the one of shutter_test.c. Both have the same clock.
+ * REFUSE=PHOTO,WAIT: this photo's picture does not come (liveview_sim.h). Then the power chip has to hear the rest of the talk all the same, or it restarts the camera 29 s later. It does not forget that talk here either: the next photo only works if it was complete.
  * For each photo it prints the line that serve.c prints, and at last what live view has missed.
  */
 #define SIM_CA
@@ -92,8 +93,9 @@ static unsigned int taken;
 
 static void development_begins(struct development *d, int failed)
 {
-	d->photo = taken;
-	sim_trace(41, 0, 0, taken);
+	d->photo = failed ? 0 : taken;	/* as photo_choose() in serve.c */
+	if (!failed)
+		sim_trace(41, 0, 0, taken);
 }
 
 static void development_ends(const struct development *d, int failed)
@@ -102,7 +104,7 @@ static void development_ends(const struct development *d, int failed)
 		shot[d->photo].developed = now_us();
 	else
 		developed += !failed;
-	(printf)("developed from %x at %x%s\n", d->raw, d->picture, d->photo ? "" : ", in live view");
+	(printf)(failed ? "a photo without a picture\n" : "developed from %x at %x%s\n", d->raw, d->picture, d->photo ? "" : ", in live view");
 }
 
 static void file_begins(void)
@@ -124,8 +126,12 @@ static void ca_begins(void)
 	flash = 0;
 }
 
+/* Everything was said, and all pins are low. */
+static int ca_rests(void) { return (!step || step == CA_PLAIN) && !header && !is_high(S2REQ) && !is_high(READY) && !is_high(READS); }
+
 int main(int argc, char **argv)
 {
+	const unsigned int lost = getenv("REFUSE") ? strtoul(getenv("REFUSE"), 0, 10) : 0;
 	unsigned int photos = argc - 5, n = 0, order = 0, view = 0, since = 0, end = 0, seen = 0, gap = 0;
 	static struct live_wish wish;
 	static struct exif details;
@@ -189,11 +195,12 @@ int main(int argc, char **argv)
 			end = now_us() + 300000;
 		}
 		if (waits && view && !photo_develops()) {
-			if (answer != (getenv("NOPHOTO") || getenv("NODEVELOP") ? PHOTO_FAILED : (int)photo_picture) || files != (int)n - wanted) {
+			if (answer != (n == lost || getenv("NOPHOTO") || getenv("NODEVELOP") ? PHOTO_FAILED : (int)photo_picture) || files != (int)n - wanted) {
 				(printf)("the file's process heard %d, and %d of them began for %u photos\n", answer, files, n);
 				bad++;
 			}
-			(printf)("times: order %u, light %u, dark %u, live view %u, developed %u\n", order / 1000, (photo_times.light - order) / 1000, (photo_times.dark - order) / 1000, (view - order) / 1000, (photo_times.developed - order) / 1000);
+			if (n != lost)
+				(printf)("times: order %u, light %u, dark %u, live view %u, developed %u\n", order / 1000, (photo_times.light - order) / 1000, (photo_times.dark - order) / 1000, (view - order) / 1000, (photo_times.developed - order) / 1000);
 			waits = 0;
 			end = now_us() + 300000;
 		}
@@ -207,7 +214,8 @@ int main(int argc, char **argv)
 		n++;
 		order = now_us();
 		busy_until_us = order + atoi(argv[4]) * 1000;
-		ca_begins();
+		if (ca_rests())
+			ca_begins();
 		sim_trace(40, 0, 0, n);
 		if (ring) {
 			photo_picture = spot_at[n % SPOTS];
@@ -222,7 +230,10 @@ int main(int argc, char **argv)
 		status = photo_take_automatic(&l, &lists, &wish, &details);
 		if (status & 3 && !*photo_file.done)	/* serve.c waits for that process now */
 			bad += (printf)("photo %u did not work, and its process waits for ever\n", n);
-		bad += (!!status && !getenv("NOPHOTO") && !getenv("NOBACK")) || step != CA_PLAIN || is_high(S2REQ) || is_high(READY) || is_high(READS);
+		if (n == lost ? !(status & 1) : status && !getenv("NOPHOTO") && !getenv("NOBACK"))
+			bad += !!(printf)("photo %u: %d\n", n, status);
+		if (step != CA_PLAIN || !ca_rests())
+			bad += !!(printf)("photo %u leaves the power chip in the middle of its talk, after message %d: the camera restarts soon\n", n, step);
 		shot[n].light = photo_times.light;
 		shot[n].dark = photo_times.dark;
 		since = l.corrected;
@@ -237,8 +248,10 @@ int main(int argc, char **argv)
 
 		if (!s.order)
 			continue;
-		if (s.answer != (int)spot_at[i % SPOTS])
-			bad += (printf)("the file's process of photo %u heard %x\n", i, s.answer);
+		if (s.answer != (i == lost ? PHOTO_FAILED : (int)spot_at[i % SPOTS]))
+			bad += !!(printf)("the file's process of photo %u heard %x\n", i, s.answer);
+		if (i == lost)
+			continue;
 		(printf)("times: order %u, light %u, dark %u, live view %u, developed %u, %u ms after the last one\n", s.order / 1000, (s.light - s.order) / 1000, (s.dark - s.order) / 1000, (s.view - s.order) / 1000, (s.developed - s.order) / 1000, last ? (s.light - last) / 1000 : 0);
 		last = s.light;
 	}

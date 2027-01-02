@@ -20,6 +20,9 @@
  *	  until all lines are read
  *	shutter_end(&s)		only now, the CA probably opens the shutter again after it
  *
+ * If the picture is lost anywhere on this way, the CA has to hear the rest all the same. Nothing was recorded that ends a talk earlier:
+ *	shutter_finish(&s)	instead of all that is still to come, until it returns 0
+ *
  * A photo with the built-in flash has four messages more. They come before shutter_begin, while live view still runs, because live view measures the light of the pre-flash:
  *	shutter_flash(&s, PRE)	after shutter_set. PRE: how strong the pre-flash is
  *	shutter_flash_step(&s)	one message each time. 1: call it again, 0: the CA waits for the signal from the sync unit now (flash.h), 300 ms at most, and then fires the pre-flash
@@ -53,6 +56,7 @@
 #define SHUTTER_PROVED	8000000		/* us. Longer ones are tried on a PC only */
 static unsigned int shutter_longest = SHUTTER_PROVED;	/* photos with more light than that have the electronic shutter */
 #define SHUTTER_TV(tv)	(4096 + 256 * (tv))	/* 1/2^tv s */
+#define SHUTTER_READS	67000		/* us. So long the sensor was read in all three recorded photos */
 #define CA_PERIOD	50000		/* us from one CA_STATE to the next while the light falls in */
 
 /* How long a pin may stay high, in us and without the time of the light. The CA gives up after 29 s by itself. */
@@ -494,4 +498,19 @@ static int shutter_end(struct shutter *s)
 		return shutter_failed(s, "the talk is not over", s->next, s->named);
 	shutter_pin_set(s, READS, 0);
 	return 0;
+}
+
+/* Goes on with a talk whose picture is lost, from wherever it is: the pins that are high say how far that is. The CA hears and sees the same as in a good photo, so the light falls in for its time and the lines have theirs.
+ * Returns 1 as long as there is more, and 0 if nothing is left to say, also after shutter_failed(): what the CA waits for then is not known. */
+static int shutter_finish(struct shutter *s)
+{
+	if (!s->high)
+		return 0;
+	if (s->next >= 0)
+		return shutter_talk(s) < 0 ? -1 : 1;
+	if (s->high >> S2REQ & 1)
+		return shutter_light(s) ? -1 : 1;
+	if (s->high >> READY & 1)
+		return shutter_dark(s) || shutter_read(s) ? -1 : 1;
+	return now_us() - s->since[READS] < SHUTTER_READS ? 1 : shutter_end(s);
 }

@@ -83,6 +83,7 @@ SUGILITE by Digital Media Professionals (DMP), an OpenGL ES 2.0 chip. Its regist
 - It is told a state at start: 7 = normal, 4 = update mode. In state 4 it never powers the screen (traced), which is why a kernel started from update mode has a dark screen. The sensor is probably the same (inferred).
 - States 1 and 3 switch off or restart. **Do not send it anything you have not traced.**
 - It also drives the shutter's magnets and the lens' power supply. A photo with the mechanical shutter is a talk of 10 steps with it (`shutter.h`). If the talk breaks off, it resets the main chip after about 29 s and Sony's software starts (measured).
+- So a photo whose picture is lost has to finish its talk, with the same pins and messages as a good one (`shutter_finish()`). Nothing was recorded that ends a talk earlier. If the power chip itself is silent or asks for something else, all pins go low, and whether it comes to rest then is not known.
 
 ## Lens
 
@@ -289,6 +290,7 @@ Times are in ms after the press, for the first photo. All of this is measured, t
 - The front end takes one picture for each request. With another full readout before the wanted one the chain got nothing, so that one probably used up the request.
 - Sony's analog gain field (the four values from offset 8 in block 0x0001 of the sensor message) works as 4096 / (4096 - value): 0 is ISO 100, 0xe12 is ISO 800.
 - Making the JPEG file takes 2.0 to 2.7 s on the four cores, the picture itself 0.48 s with its development.
+- **A picture that did not begin** (2 January 2027, the second photo of a quick row): bit 24 of 0xf302042c comes 2.3 ms after the start of the picture's frame, and once it never came. Nothing of ours clears that bit in this time, and the chain was still set up for a picture afterwards (0xf3002400 = 0x803). The photo before was still being developed, and its third strip was set up and started in just these 2.3 ms. That was so in 31 good photos, too, so it is only a guess that it disturbs the start. Sony's software does not touch the development from the end of live view until 2.4 ms after that bit, and since then ours does not either. If it happens again, the line "entry 2788 is late" in the log of `serve` says whether the sensor ran (sensor 10000) or not (sensor 1).
 
 ### Light
 
