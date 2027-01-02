@@ -7,6 +7,7 @@
  * WHITE=RED,BLUE: the scene is as grey as in the memory with these gains, and has more red or blue with higher ones.
  * A full-size photo is only its order here: the capture at a time when live view rests, and live view may touch nothing before the way back is over. The waits in its lists end when they did in the recording, only the syncs are those of this camera.
  * No correction while the first pass over the raw picture runs, and none before the end of back.ops. The developed picture is in the memory from the start. NOPHOTO, NODEVELOP, NOBACK: the capture, the development, the way back fails.
+ * REFUSE=PHOTO,WAIT: in this full-size photo the so many-th wait of the capture never ends, both counted from 1. In shutter.ops and follow.ops the waits 1 and 2 come before the light, 3 and 4 between light and dark, 5 is the start of the picture's frame, 6 bit 24 of 0xf302042c, and from 8 on the lines are read.
  * WRONG: these two rules do not count, to see whether tools/still_overlap.py finds it.
  * TRACE=FILE: all writes, for tools/still_overlap.py: time in us, what it belongs to (0 live view, 1 capture, 10 development, 20 way back, 21 its end), bytes, address, value.
  */
@@ -168,6 +169,15 @@ static unsigned int *known(unsigned int a)
 	return 0;
 }
 
+static unsigned int captures, waits_over;	/* full-size photos, and the waits of the last one that came to their end */
+
+static int refused(void)
+{
+	const char *s = getenv("REFUSE");
+
+	return s && strtoul(s, 0, 10) == captures && strtoul(strchr(s, ',') + 1, 0, 10) == waits_over + 1;
+}
+
 static unsigned int raw_is_in;	/* a bit for each place (ring.h) that a capture wrote its raw picture to */
 
 /* A write of a list. what: its first mark. left: how many entries the list has from this one on */
@@ -189,6 +199,8 @@ static void sim_op_write(unsigned int what, unsigned int size, unsigned int a, u
 		if (measuring == 1) FAIL("a photo while the first pass over the last one runs");
 		if (fix_until || colour_until || writer == 2 || *reg(0xfc0a2210)) FAIL("a photo while live view works");
 		photo_step = no_correction = 1;
+		captures++;
+		waits_over = 0;
 	}
 	if (what == 10 && fix_until && a == 0xf3100810 && !measuring && !getenv("WRONG")) FAIL("the first pass begins while a picture is corrected");
 	if (what == 20 && !photo_step) FAIL("back without a photo");
@@ -217,7 +229,10 @@ static int sim_op_true(unsigned int what, unsigned int a, unsigned int v, int se
 {
 	if (a == 0xf3c30004)
 		return ((*reg(a) & v) != 0) == set;
-	return !(what == 1 && getenv("NOPHOTO")) && !(what == 10 && getenv("NODEVELOP")) && !(what == 20 && getenv("NOBACK"));
+	if (what == 1 && (getenv("NOPHOTO") || refused()))
+		return 0;
+	waits_over += what == 1;
+	return !(what == 10 && getenv("NODEVELOP")) && !(what == 20 && getenv("NOBACK"));
 }
 
 static void wr(unsigned int a, unsigned int v)
