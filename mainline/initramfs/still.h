@@ -254,6 +254,7 @@ struct player {
 	unsigned int next, mark;	/* mark: the last one */
 	unsigned int begin, base, from;	/* the list's time "from" was at "base", in ticks */
 	unsigned int waits, since;	/* waits: it is in the middle of one */
+	unsigned int patience;		/* us. A wait that takes longer has failed */
 	unsigned int failed;		/* the number of the wait that never ended, or of the call that did not work */
 	struct { unsigned int entry, took; } wait[64];
 	unsigned int count;
@@ -263,6 +264,7 @@ static void player_begin(struct player *p, const struct list *l)
 {
 	memset(p, 0, sizeof(*p));
 	p->list = l;
+	p->patience = PATIENCE;
 	p->from = l->op[0].us;
 	p->begin = p->base = ticks();
 }
@@ -316,7 +318,7 @@ static int player_step(struct player *p, unsigned int most)
 				p->since = now;
 			p->waits = 1;
 			if (!op_true(p->list, o)) {
-				if ((now - p->since) / 2 < PATIENCE)
+				if ((now - p->since) / 2 < p->patience)
 					return 1;
 				printf("entry %u: %08x is not %s %x\n", p->next, o->at, o->kind == WAIT ? "one of" : "without", o->value);
 				player_fails(p);

@@ -184,20 +184,25 @@ static void file_begins_now(void)
 
 static int develop_step(void);
 
-/* The raw picture. Returns 0 if it is there. The photo before can still be developed meanwhile: where this list has nothing to do. */
+#define CAPTURE_PATIENCE	50000	/* us. In good photos no wait took longer than 0.11 ms. The power chip waits, too, and so the pins of a photo without a picture are not high for longer than those of a good one */
+
+/* The raw picture. Returns 0 if it is there. The photo before can still be developed meanwhile: where this list has nothing to do.
+ * If there is none, the power chip is told the rest all the same: it restarts the camera 29 s after a talk that broke off, and no photo works until then. */
 static int photo_capture(const struct list *l)
 {
 	struct player p;
 	int file = photo_file.begin && !strobe_photo.fires;
 
 	player_begin(&p, l);
+	p.patience = CAPTURE_PATIENCE;
 	while (player_step(&p, ~0u)) {
 		unsigned int rest = p.mark == 3 && !p.failed ? player_rest(&p) : 0;	/* 60 ms, while the lines are read */
+		int late = p.waits && (ticks() - p.since) / 2 > 1000;	/* what it waits for will not come. The talk goes on */
 
 		if (file && rest > 20000) {	/* before the talk: that one can wait. What is not done when the lines are read costs live view a picture */
 			file_begins_now();
 			file = 0;
-		} else if (photo_together & TOGETHER_TALK && shutter.next >= 0 && rest > 1500) {
+		} else if (photo_together & TOGETHER_TALK && shutter.next >= 0 && (rest > 1500 || late)) {
 			if (shutter_talk(&shutter) < 0)
 				player_fails(&p);
 		}
@@ -210,6 +215,13 @@ static int photo_capture(const struct list *l)
 	}
 	if (play_talks || p.failed)
 		player_tell(&p);
+	if (p.failed && shutter.high) {
+		int more;
+
+		while ((more = shutter_finish(&shutter)) > 0)
+			develop_step();
+		printf(more ? "the talk with the power chip broke off\n" : "no picture, but the power chip has heard everything\n");
+	}
 	if (file)
 		file_begins_now();
 	photo_times.read = now_us();
