@@ -168,10 +168,16 @@ static unsigned int *known(unsigned int a)
 	return 0;
 }
 
+static unsigned int raw_is_in;	/* a bit for each place (ring.h) that a capture wrote its raw picture to */
+
 /* A write of a list. what: its first mark. left: how many entries the list has from this one on */
 static void sim_op_write(unsigned int what, unsigned int size, unsigned int a, unsigned int v, unsigned int left)
 {
 	static unsigned int rest;	/* entries that the development still has */
+
+	if (what == 1 && a == 0xf30023a0)
+		raw_is_in |= 1u << (v - 0x97800000) / 0xc00000;
+	if (what == 10 && a == 0xf3102220 && !(raw_is_in >> (v - 0x97800000) / 0xc00000 & 1)) FAIL("the development reads %x, where no photo went", v);
 
 	if (what == 10 && left > rest) {
 		if (photo_step == 1) FAIL("development before the capture is over");

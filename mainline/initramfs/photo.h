@@ -532,9 +532,10 @@ static void photo_meanwhile(struct live *l)
 	}
 }
 
-/* Stops live view for a photo. photo_take_automatic() has to follow. */
-static void photo_stop(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e)
+/* Stops live view for a photo, whose raw picture goes to "raw". photo_take_automatic() has to follow. The capture's list gets that place while live view comes to its end, so it cannot be told later. */
+static void photo_stop(struct live *l, const struct photo_lists *p, const struct live_wish *w, struct exif *e, unsigned int raw)
 {
+	photo_raw = raw;
 	stopping.lists = p;
 	stopping.wish = w;
 	stopping.exif = e;

@@ -168,6 +168,7 @@ int main(int argc, char **argv)
 		if (n < photos && argv[5 + n][0] == 'd' && !waits && (later || !photo_develops())) {	/* as photo_later() in serve.c */
 			if (!later && now_us() >= strtoul(argv[5 + n] + 1, 0, 10) * 1000) {
 				view = 0;
+				raw_is_in |= 1u << (ring_raw(n) - RAW_AT) / RAW_NEXT;	/* as if its photo had been taken */
 				again = (struct development){ .raw = ring_raw(n), .picture = spot_at[!(wanted & 1)], .white = { 664, 479 }, .bends = BEND_ALL };
 				later = 1;
 				sim_trace(41, 0, 0, n);
@@ -209,12 +210,11 @@ int main(int argc, char **argv)
 		ca_begins();
 		sim_trace(40, 0, 0, n);
 		if (ring) {
-			photo_raw = ring_raw(n);
 			photo_picture = spot_at[n % SPOTS];
 			photo_file.done = &shot[taken = n].answer;
 			shot[n].order = order;
 		}
-		photo_stop(&l, &lists, &wish, &details);
+		photo_stop(&l, &lists, &wish, &details, ring ? ring_raw(n) : RAW_AT);
 		if (!coming.capture)
 			photo_set(&l, &lists, &wish, &details);
 		talk = coming.us;	/* the power chip closes the shutter after that */

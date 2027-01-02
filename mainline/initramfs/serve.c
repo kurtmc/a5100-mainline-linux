@@ -654,7 +654,7 @@ int main(int argc, char **argv)
 		if (photo_develops())
 			followed = times;
 		times.open = 0;
-		photo_stop(&l, &lists, &photo, &taking.details);
+		photo_stop(&l, &lists, &photo, &taking.details, queue.ring ? ring_raw(number) : RAW_AT);
 		taking.number = number;
 		taking.photo = photo;
 		taking.parts = parts;
@@ -662,7 +662,6 @@ int main(int argc, char **argv)
 		photo_file.begin = taking_begin;
 		photo_file.free = queue.ring ? 0 : place_free;
 		photo_file.choose = queue.ring ? photo_choose : 0;
-		photo_raw = queue.ring ? ring_raw(number) : RAW_AT;
 		photo_beside = 1;
 		status = photo_take_automatic(&l, &lists, &photo, &taking.details) & 3;	/* if the development still runs, its process hears how it ends */
 		photo_beside = 0;
