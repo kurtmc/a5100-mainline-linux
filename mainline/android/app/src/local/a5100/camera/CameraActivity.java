@@ -116,6 +116,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
     private int countdown;
     private static final int MOST_PHOTOS = 6; // as LIVE_PHOTOS in mainline/android/camera/shared.h
     private static final int EARLY = 3; // so many presses of the shutter button are remembered while the camera takes a photo
+    private static final int FORGOTTEN = 1000; // ms. An older press in a quick row is no photo any more, if it had to wait for the files of others: nobody expects one then
     private final ArrayDeque<Drive.Photo> waiting = new ArrayDeque<>(); // photos to come
     private int sent, taken, unsaved; // since the camera was opened: photos that it was asked for, those that need the sensor no more, and those without a finished file
     private boolean going, leaving; // going: photos follow each other. leaving: the camera gets closed when all photos are saved
@@ -789,7 +790,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             return;
         }
         if (filming()) return;
-        if (session == null || leaving || ahead() >= (settings.drive.value() == Drive.ONE ? EARLY : 1) && !isTaken(press)) { // a photo that is only waiting for its file keeps nobody from taking the next one
+        if (session == null || leaving || !isTaken(press) && (ahead() >= (settings.drive.value() == Drive.ONE ? EARLY : 1) || unsaved >= MOST_PHOTOS || isLate(press))) { // a photo that is only waiting for its file keeps nobody from taking the next one
             column.say("busy");
             return;
         }
@@ -800,6 +801,10 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             return;
         }
         go(press); // the camera itself waits until it has found the focus
+    }
+
+    private boolean isLate(int press) {
+        return settings.drive.value() == Drive.ONE && unsaved > 0 && press != 0 && (int) SystemClock.uptimeMillis() - press > FORGOTTEN;
     }
 
     /** The photographer does something else, or lets go of the half pressed button: of the presses that came before their time only one is still a photo. */
@@ -856,6 +861,7 @@ public class CameraActivity extends Activity implements SurfaceHolder.Callback, 
             return;
         }
         if (unsaved > 0 && taken < sent) return;
+        while (!waiting.isEmpty() && isLate(waiting.peek().press)) waiting.poll();
         if (waiting.isEmpty() && settings.drive.value() == Drive.MANY && pressed && !byCamera) waiting.add(new Drive.Photo());
         if (waiting.isEmpty()) {
             going = false;

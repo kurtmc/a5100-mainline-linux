@@ -270,7 +270,7 @@ DOES = {
 KEYS = {1: "DPAD_DOWN", 2: "DPAD_LEFT", 3: "DPAD_RIGHT", 4: "DPAD_CENTER", 5: "BACK"}
 # Ways into every situation, which half a press of the shutter button has to leave
 OPEN = {"DIAL": ["DPAD_RIGHT"], "FN": ["BACK"], "SPOT": pick("P", area=4) + ["DPAD_CENTER"], "CLOSER": pick("P", focus=MF) + ["DPAD_CENTER"], "MENU": ["MENU", "DPAD_DOWN"], "VALUES": ["MENU", "DPAD_CENTER", "DPAD_DOWN"], "FIELD": WHITE + ["DPAD_CENTER"]}
-OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "too-early", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review", "straight", "row", "early-review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
+OTHERS = ["cont", "quick", "away", "service", "presets", "ael", "closer", "peaking", "dmf", "af-s", "af-a", "face", "lock", "custom", "reset", "looks", "menu", "keys", "leave", "disp", "zebra", "full-card", "saved-settings", "too-early", "touch_shutter", "flash_sign", "buttons", "shutter", "sleep", "falling-asleep", "playing", "review", "straight", "row", "full", "early-review"]  # functions of Machine, "raw", "rawjpeg", "rawrow"]
 
 
 def near(got, want):
@@ -748,6 +748,28 @@ class Machine:
             if len(by_button) != got or claimed != by_button:
                 faults.append(f"{what}: taken {by_button}, asked for {claimed}")
         return self.say("row", faults)
+
+    def full(self):
+        """A finger that hits the button again and again, more often than there is room for photos. Once there is no room the presses are nothing, and above all no photos many seconds later. Afterwards a press is a photo again."""
+        self.first()
+        self.scene("8000 0 0 1000 12")
+        before, files = len(self.printed()), self.saved()
+        self.press("half:4600 wait=900 " + "full:60 wait=150 " * 16 + "wait=300", 40)
+        time.sleep(1)
+        row = len(self.printed()) - before
+        self.scene("8000 0 0 1000 2")
+        wrong = self.after([], dict(ready="true", half="false", unsaved="0"), 60)
+        time.sleep(1)
+        after = len(self.printed()) - before - row
+        self.key("volumedown", True, False)
+        self.come(before + row + after + 1)
+        last = len(self.printed()) - before - row - after
+        stop = until(10)
+        while time.time() < stop and self.saved() - files < len(self.printed()) - before:
+            time.sleep(0.5)
+        new = self.saved() - files
+        print(f"   {row} photos in the row, {after} afterwards, {last} with the next press, {new} saved", flush=True)
+        return self.say("full", ([f"{row} photos in the row"] if row < 5 else []) + ([f"{after} photos after it"] if after else []) + ([f"{last} photos with the next press"] if last != 1 else []) + ([f"{new} saved"] if new != row + after + last else []) + ([f"{wrong}"] if wrong else []))
 
     def early_review(self):
         """Auto Review shows the photo long before its file is there, and only once. The button that took it may still be pressed."""
