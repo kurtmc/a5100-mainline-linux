@@ -4,7 +4,7 @@ LineageOS 20 (Android 13) runs on the camera, on the mainline kernel of this rep
 
 | Part | State |
 |---|---|
-| Start | about a minute from the start script to the home screen, see [How fast it is](#how-fast-it-is) |
+| Start | about 50 seconds from the start script to the home screen, see [How fast it is](#how-fast-it-is) |
 | Touch, home screen, Settings, Files, Gallery | work |
 | Camera app of this repository | works, see [The camera app](#the-camera-app). A photo begins 0.08 s after the shutter button is pressed if the focus is still right, 0.3 s if the lens has to search. Its 24 megapixel file is ready about 3 s after the press |
 | Photo viewer of this repository ("Playback") | works |
@@ -39,12 +39,12 @@ The processor has four 504 MHz cores and no NEON, and a memory access that misse
 
 | | before | after |
 |---|---|---|
-| Android's start, from the start script to the home screen | 102 s | 56 s, five starts. The first one with a new image takes 63 to 66 s |
-| Flick through Settings, from one picture to the next | 34 ms | 21 ms. The screen shows 50 pictures a second |
-| Start of Settings, files in memory / from the card | 3.7 s / 4.9 s | 2.5 s / 3.5 s |
-| Start of Files | 3.0 s / 3.7 s | 2.1 s / 2.6 s |
-| Start of Gallery | 1.8 s / 2.7 s | 1.3 s / 1.7 s |
-| Start of the camera app | 1.7 s / 1.9 s | 1.4 s / 1.7 s |
+| Android's start, from the start script to the home screen | 102 s | 48 s, three starts. The first one with a new image took 51 s, and with Google's apps starts take 48 to 59 s |
+| Flick through Settings, from one picture to the next | 34 ms | 22 ms. The screen shows 50 pictures a second |
+| Start of Settings, files in memory / from the card | 3.7 s / 4.9 s | 2.5 s / 3.7 s |
+| Start of Files | 3.0 s / 3.7 s | 2.0 s / 2.6 s |
+| Start of Gallery | 1.8 s / 2.7 s | 1.2 s / 1.7 s |
+| Start of the camera app | 1.7 s / 1.9 s | 1.1 s / 1.2 s |
 | Shutter button pressed to the order for the photo | 0.26 s | 0.14 s |
 | File of a photo with 24 megapixels ready | 3.0 to 3.8 s | 1.6 to 1.9 s, the photos were 28% smaller |
 | Processors busy while nobody touches it | 2.5% | 1.2% |
